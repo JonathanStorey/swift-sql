@@ -27,10 +27,19 @@ public struct RowEncoder {
 
     public func encode<T: Encodable>(_ value: T) throws -> Row {
         let encoding: RowEncoding = RowEncoding(isIdentifiable: value is any Identifiable, jsonEncoder: jsonEncoder)
-        try value.encode(to: encoding)
+        do {
+            try value.encode(to: encoding)
+        } catch is NestedContainer {
+            // Only reaches here when the value itself is not keyed, or nests outside a column.
+            throw EncodingError.invalidValue(value, .init(codingPath: [], debugDescription: "A row must be a keyed container of columns; nesting is only supported inside a column."))
+        }
         return Row(columns: encoding.columns, values: encoding.values)
     }
 }
+
+/// Thrown by containers a row cannot hold, on first use. Cheap on purpose: a column catches it and stores
+/// its value as JSON instead, so building an `EncodingError` with context there would be wasted work.
+private struct NestedContainer: Error {}
 
 /// The top-level `Encoder`. A row is keyed by column, so only `container(keyedBy:)` succeeds.
 private final class RowEncoding: Encoder {
@@ -72,9 +81,7 @@ private struct RowKeyedEncodingContainer<Key: CodingKey>: KeyedEncodingContainer
     ///   taken from the static type that `encodeIfPresent` was called with.
     private func append<T: Encodable>(_ value: T, forKey key: Key, affinity: Row.Column.Affinity? = nil) throws {
         let path: [any CodingKey] = codingPath + [key]
-        guard let encoding else {
-            throw EncodingError.invalidValue(value, .init(codingPath: path, debugDescription: "A column cannot hold nested values."))
-        }
+        guard let encoding else { throw NestedContainer() }
         let name: String = key.stringValue
         guard !encoding.columns.contains(where: { $0.name == name }) else {
             throw EncodingError.invalidValue(value, .init(codingPath: path, debugDescription: "Column \(name) was encoded twice."))
@@ -213,9 +220,7 @@ final class ColumnEncoding: Encoder, SingleValueEncodingContainer, UnkeyedEncodi
 
     /// The single place every value lands.
     private func store(_ value: Row.Value, affinity: Row.Column.Affinity?) throws {
-        guard isSupported else {
-            throw EncodingError.invalidValue(value, .init(codingPath: codingPath, debugDescription: "A column holds a single value; arrays and nested values are not supported."))
-        }
+        guard isSupported else { throw NestedContainer() }
         self.value = value
         self.affinity = affinity
     }
@@ -246,30 +251,33 @@ final class ColumnEncoding: Encoder, SingleValueEncodingContainer, UnkeyedEncodi
 
     /// Primitives arriving generically (through `Optional` or a wrapper) are routed to their overloads,
     /// and Foundation types get a native column representation. Anything else encodes itself into this column.
+    ///
+    /// Callers in other modules reach this unspecialized, so the type is matched by comparing metatype
+    /// identities (a pointer comparison) instead of trying `as?` casts, each a runtime cast, until one fits.
     func encode<T: Encodable>(_ value: T) throws {
-        switch value {
-        case let value as Bool: try encode(value)
-        case let value as String: try encode(value)
-        case let value as Double: try encode(value)
-        case let value as Float: try encode(value)
-        case let value as Int: try encode(value)
-        case let value as Int8: try encode(value)
-        case let value as Int16: try encode(value)
-        case let value as Int32: try encode(value)
-        case let value as Int64: try encode(value)
-        case let value as UInt: try encode(value)
-        case let value as UInt8: try encode(value)
-        case let value as UInt16: try encode(value)
-        case let value as UInt32: try encode(value)
-        case let value as UInt64: try encode(value)
-        case let value as [UInt8]: try store(.blob(value), affinity: .blob)
-        case let value as Data: try store(.blob([UInt8](value)), affinity: .blob)
+        switch ObjectIdentifier(T.self) {
+        case ObjectIdentifier(Bool.self): try encode(value as! Bool)
+        case ObjectIdentifier(String.self): try encode(value as! String)
+        case ObjectIdentifier(Double.self): try encode(value as! Double)
+        case ObjectIdentifier(Float.self): try encode(value as! Float)
+        case ObjectIdentifier(Int.self): try encode(value as! Int)
+        case ObjectIdentifier(Int8.self): try encode(value as! Int8)
+        case ObjectIdentifier(Int16.self): try encode(value as! Int16)
+        case ObjectIdentifier(Int32.self): try encode(value as! Int32)
+        case ObjectIdentifier(Int64.self): try encode(value as! Int64)
+        case ObjectIdentifier(UInt.self): try encode(value as! UInt)
+        case ObjectIdentifier(UInt8.self): try encode(value as! UInt8)
+        case ObjectIdentifier(UInt16.self): try encode(value as! UInt16)
+        case ObjectIdentifier(UInt32.self): try encode(value as! UInt32)
+        case ObjectIdentifier(UInt64.self): try encode(value as! UInt64)
+        case ObjectIdentifier([UInt8].self): try store(.blob(value as! [UInt8]), affinity: .blob)
+        case ObjectIdentifier(Data.self): try store(.blob([UInt8](value as! Data)), affinity: .blob)
         // Affinity matches the default storage, seconds since 2001 as REAL.
-        case let value as Date: try store(.date(value), affinity: .real)
-        case let value as UUID: try store(.text(value.uuidString), affinity: .text)
-        case let value as URL: try store(.text(value.absoluteString), affinity: .text)
+        case ObjectIdentifier(Date.self): try store(.date(value as! Date), affinity: .real)
+        case ObjectIdentifier(UUID.self): try store(.text((value as! UUID).uuidString), affinity: .text)
+        case ObjectIdentifier(URL.self): try store(.text((value as! URL).absoluteString), affinity: .text)
         // Text keeps every digit; REAL would round to about 15 significant digits.
-        case let value as Decimal: try store(.text(value.description), affinity: .text)
+        case ObjectIdentifier(Decimal.self): try store(.text((value as! Decimal).description), affinity: .text)
         default:
             do {
                 try value.encode(to: self)

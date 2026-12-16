@@ -194,29 +194,31 @@ private struct ColumnDecoding: Decoder, SingleValueDecodingContainer {
 
     /// Primitives requested generically (through `Optional` or a wrapper) are routed to their overloads,
     /// and Foundation types are read back from their native column representation.
+    ///
+    /// Types are matched by metatype identity (a pointer comparison) rather than `is` casts; see `RowEncoder`.
     func decode<T: Decodable>(_ type: T.Type) throws -> T {
-        switch type {
-        case is Bool.Type: return try decode(Bool.self) as! T
-        case is String.Type: return try decode(String.self) as! T
-        case is Double.Type: return try decode(Double.self) as! T
-        case is Float.Type: return try decode(Float.self) as! T
-        case is Int.Type: return try decode(Int.self) as! T
-        case is Int8.Type: return try decode(Int8.self) as! T
-        case is Int16.Type: return try decode(Int16.self) as! T
-        case is Int32.Type: return try decode(Int32.self) as! T
-        case is Int64.Type: return try decode(Int64.self) as! T
-        case is UInt.Type: return try decode(UInt.self) as! T
-        case is UInt8.Type: return try decode(UInt8.self) as! T
-        case is UInt16.Type: return try decode(UInt16.self) as! T
-        case is UInt32.Type: return try decode(UInt32.self) as! T
-        case is UInt64.Type: return try decode(UInt64.self) as! T
-        case is [UInt8].Type:
+        switch ObjectIdentifier(type) {
+        case ObjectIdentifier(Bool.self): return try decode(Bool.self) as! T
+        case ObjectIdentifier(String.self): return try decode(String.self) as! T
+        case ObjectIdentifier(Double.self): return try decode(Double.self) as! T
+        case ObjectIdentifier(Float.self): return try decode(Float.self) as! T
+        case ObjectIdentifier(Int.self): return try decode(Int.self) as! T
+        case ObjectIdentifier(Int8.self): return try decode(Int8.self) as! T
+        case ObjectIdentifier(Int16.self): return try decode(Int16.self) as! T
+        case ObjectIdentifier(Int32.self): return try decode(Int32.self) as! T
+        case ObjectIdentifier(Int64.self): return try decode(Int64.self) as! T
+        case ObjectIdentifier(UInt.self): return try decode(UInt.self) as! T
+        case ObjectIdentifier(UInt8.self): return try decode(UInt8.self) as! T
+        case ObjectIdentifier(UInt16.self): return try decode(UInt16.self) as! T
+        case ObjectIdentifier(UInt32.self): return try decode(UInt32.self) as! T
+        case ObjectIdentifier(UInt64.self): return try decode(UInt64.self) as! T
+        case ObjectIdentifier([UInt8].self):
             guard case .blob(let bytes) = value else { throw mismatch(type) }
             return bytes as! T
-        case is Data.Type:
+        case ObjectIdentifier(Data.self):
             guard case .blob(let bytes) = value else { throw mismatch(type) }
             return Data(bytes) as! T
-        case is Date.Type:
+        case ObjectIdentifier(Date.self):
             switch value {
             case .date(let date): return date as! T
             // A raw stored date: seconds since 2001, Date's own value.
@@ -224,17 +226,17 @@ private struct ColumnDecoding: Decoder, SingleValueDecodingContainer {
             case .integer(let seconds): return Date(timeIntervalSinceReferenceDate: Double(seconds)) as! T
             default: throw mismatch(type)
             }
-        case is UUID.Type:
+        case ObjectIdentifier(UUID.self):
             guard let uuid: UUID = UUID(uuidString: try decode(String.self)) else {
                 throw DecodingError.dataCorrupted(.init(codingPath: codingPath, debugDescription: "Invalid UUID: \(value)."))
             }
             return uuid as! T
-        case is URL.Type:
+        case ObjectIdentifier(URL.self):
             guard let url: URL = URL(string: try decode(String.self)) else {
                 throw DecodingError.dataCorrupted(.init(codingPath: codingPath, debugDescription: "Invalid URL: \(value)."))
             }
             return url as! T
-        case is Decimal.Type:
+        case ObjectIdentifier(Decimal.self):
             let decimal: Decimal?
             switch value {
             case .text(let text): decimal = Decimal(string: text)
