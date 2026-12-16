@@ -9,7 +9,7 @@ import Testing
 
 /// Temporary: splits the insert path into stages to see where the time goes.
 @Suite(.enabled(if: ProcessInfo.processInfo.environment["BENCHMARK"] != nil))
-struct Probe {
+struct BenchmarksProbe {
     let count: Int = 50_000
 
     @Test func stages() throws {
