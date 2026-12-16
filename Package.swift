@@ -14,22 +14,14 @@ let swiftSettings: [SwiftSetting] = [
 
 let package = Package(
     name: "swift-sql",
-    // Synchronization.Mutex requires these minimums.
-    platforms: [.macOS(.v15), .iOS(.v18), .tvOS(.v18), .watchOS(.v11), .visionOS(.v2)],
+    // The 26 releases ship SQLite 3.51, which includes JSONB (3.45+); they also cover Synchronization.Mutex.
+    platforms: [.macOS(.v26), .iOS(.v26), .tvOS(.v26), .watchOS(.v26), .visionOS(.v26)],
     products: [
         .library(name: "SQL", targets: ["SQL"]),
     ],
     targets: [
-        // Apple platforms ship SQLite as the `SQLite3` module. Linux links the system library through this
-        // target instead (`apt-get install libsqlite3-dev`).
-        .systemLibrary(
-            name: "CSQLite",
-            pkgConfig: "sqlite3",
-            providers: [.apt(["libsqlite3-dev"])]
-        ),
         .target(
             name: "SQL",
-            dependencies: [.target(name: "CSQLite", condition: .when(platforms: [.linux]))],
             swiftSettings: swiftSettings
         ),
         .testTarget(
