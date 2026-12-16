@@ -71,6 +71,22 @@ struct DatabaseTests {
         }
     }
 
+    @Test func columnBecomesJSONAfterNull() throws {
+        try withDatabase { (database: Database, path: String) in
+            // The first row has `previous == nil`, so its statement binds that column with a plain `?`. The second row
+            // holds JSON there, which needs `jsonb(?)`: the statement must be rebuilt rather than reused.
+            var second: AllTypes = allTypes
+            second.id = UUID()
+            second.previous = second.address
+            try database.perform([.insert(allTypes), .insert(second)])
+
+            #expect(try scalar("SELECT count(*) FROM AllTypes", in: path) == "2")
+            #expect(try scalar("SELECT json_extract(previous, '$.city') FROM AllTypes WHERE previous IS NOT NULL", in: path) == "Paris")
+            let type: String = sqlite3_libversion_number() >= 3_045_000 ? "blob" : "text"
+            #expect(try scalar("SELECT typeof(previous) FROM AllTypes WHERE previous IS NOT NULL", in: path) == type)
+        }
+    }
+
     @Test func failedBatchRollsBackEverything() throws {
         try withDatabase { (database: Database, path: String) in
             // The second insert repeats the primary key, so the whole batch, table creation included, is undone.

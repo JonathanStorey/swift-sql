@@ -81,11 +81,18 @@ extension Database {
         // each value's `encode(to:)`. Code under the lock is only this file's, so a caller can never re-enter the
         // lock (a crash on Apple platforms, a deadlock on Linux), and the lock is held only for SQLite's own work.
         let encoder: RowEncoder = RowEncoder()
+        // `String(describing:)` costs about a microsecond, so each type's name is computed once per call.
+        var typeNames: [ObjectIdentifier: String] = [:]
         let rows: [(table: String, row: Row)] = try operations.map { (operation: Operation) -> (table: String, row: Row) in
             switch operation {
             case .insert(let value, let table):
                 let row: Row = try encoder.encode(value)
-                return (table ?? String(describing: type(of: value)), row)
+                if let table: String = table { return (table, row) }
+                let identifier: ObjectIdentifier = ObjectIdentifier(type(of: value))
+                if let name: String = typeNames[identifier] { return (name, row) }
+                let name: String = String(describing: type(of: value))
+                typeNames[identifier] = name
+                return (name, row)
             }
         }
 
@@ -104,6 +111,11 @@ extension Database {
                 // Some failures (SQLITE_FULL, SQLITE_IOERR, SQLITE_NOMEM) already rolled back; then this is a no-op.
                 _ = sqlite3_exec(state.connection, "ROLLBACK", nil, nil, nil)
                 state.tables = tables
+                // Drop the statements of tables that no longer exist.
+                for (table, insert) in state.inserts where !tables.contains(table) {
+                    sqlite3_finalize(insert.statement)
+                    state.inserts[table] = nil
+                }
                 throw error
             }
         }
@@ -124,8 +136,8 @@ extension Database {
         /// The SQLite connection handle (`sqlite3 *`).
         let connection: OpaquePointer
 
-        /// Prepared statements (`sqlite3_stmt *`) keyed by their SQL, reused across calls.
-        var statements: [String: OpaquePointer] = [:]
+        /// One prepared INSERT per table, reused for every row with the same columns.
+        var inserts: [String: Insert] = [:]
 
         /// Tables known to exist, so `CREATE TABLE IF NOT EXISTS` runs once per table per connection.
         var tables: Set<String> = []
@@ -139,10 +151,18 @@ extension Database {
         }
 
         deinit {
-            for statement: OpaquePointer in statements.values {
-                sqlite3_finalize(statement)
+            for insert: Insert in inserts.values {
+                sqlite3_finalize(insert.statement)
             }
             sqlite3_close_v2(connection)
+        }
+
+        /// A prepared INSERT (`sqlite3_stmt *`) for one table, and the columns it was built for.
+        struct Insert {
+            let statement: OpaquePointer
+            let names: [String]
+            /// Columns bound through `jsonb(?)` or `json(?)` instead of a plain `?`.
+            let json: [Bool]
         }
 
         /// Runs SQL that takes no parameters and returns no rows (`BEGIN`, `COMMIT`, `CREATE …`, `PRAGMA …`).
@@ -172,24 +192,41 @@ extension Database {
                 tables.insert(table)
             }
 
-            // JSON goes through jsonb(?) or json(?), which validate it and (for jsonb) convert it to binary.
-            let names: String = row.columns.map(\.name.sqlIdentifier).joined(separator: ", ")
-            let storesJSONB: Bool = self.storesJSONB
-            let placeholders: String = row.values.map { (value: Row.Value) -> String in
-                guard case .json = value else { return "?" }
-                return storesJSONB ? "jsonb(?)" : "json(?)"
-            }.joined(separator: ", ")
-            let sql: String = "INSERT INTO \(table.sqlIdentifier) (\(names)) VALUES (\(placeholders))"
+            // Reuse the table's statement while rows keep its columns. Building and hashing the SQL for every row
+            // cost more than SQLite's own work, so the check is by column name, without any SQL.
+            let cached: Insert? = inserts[table]
+            var isReusable: Bool = cached.map { $0.names.elementsEqual(row.columns.lazy.map(\.name)) } ?? false
+            if isReusable, let cached: Insert = cached {
+                // A column that held NULL when the statement was built (an optional nested value) may now hold JSON.
+                for (offset, value) in row.values.enumerated() where !cached.json[offset] {
+                    if case .json = value { isReusable = false; break }
+                }
+            }
 
-            // Prepare once per distinct SQL; SQLITE_PREPARE_PERSISTENT tells SQLite the statement will be reused.
             let statement: OpaquePointer
-            if let cached: OpaquePointer = statements[sql] {
-                statement = cached
+            if isReusable, let cached: Insert = cached {
+                statement = cached.statement
             } else {
+                // JSON columns go through jsonb(?) or json(?), which validate it and (for jsonb) convert it to binary.
+                // NULL passes through either unchanged, so a column stays a JSON column once it has held JSON.
+                let names: [String] = row.columns.map(\.name)
+                var json: [Bool] = row.values.map { (value: Row.Value) -> Bool in
+                    if case .json = value { true } else { false }
+                }
+                if let cached: Insert = cached, cached.names == names {
+                    json = zip(json, cached.json).map { $0 || $1 }
+                }
+                let function: String = storesJSONB ? "jsonb(?)" : "json(?)"
+                let columns: String = names.map(\.sqlIdentifier).joined(separator: ", ")
+                let placeholders: String = json.map { $0 ? function : "?" }.joined(separator: ", ")
+                let sql: String = "INSERT INTO \(table.sqlIdentifier) (\(columns)) VALUES (\(placeholders))"
+
+                // SQLITE_PREPARE_PERSISTENT tells SQLite the statement will be reused many times.
                 var prepared: OpaquePointer? = nil
                 let code: Int32 = sqlite3_prepare_v3(connection, sql, -1, UInt32(SQLITE_PREPARE_PERSISTENT), &prepared, nil)
                 guard code == SQLITE_OK, let prepared else { throw SQLError(code: code, connection: connection) }
-                statements[sql] = prepared
+                if let cached: Insert = cached { sqlite3_finalize(cached.statement) }
+                inserts[table] = Insert(statement: prepared, names: names, json: json)
                 statement = prepared
             }
             // Leave the statement ready for its next use, whether or not this one succeeds.
@@ -253,6 +290,7 @@ extension SQLError {
 extension String {
     /// The string as a quoted SQL identifier: `User` becomes `"User"`, and embedded quotes are doubled.
     fileprivate var sqlIdentifier: String {
-        "\"\(replacing("\"", with: "\"\""))\""
+        // `replacing(_:with:)` is slow (about 1 µs), and identifiers almost never contain a quote.
+        utf8.contains(UInt8(ascii: "\"")) ? "\"\(replacing("\"", with: "\"\""))\"" : "\"\(self)\""
     }
 }
