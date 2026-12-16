@@ -81,6 +81,13 @@ import Testing
     #expect(try RowDecoder().decode(Event.self, from: row).at == Date(timeIntervalSinceReferenceDate: 787_654_321.5))
 }
 
+@Test func allTypesRoundTrip() throws {
+    let row: Row = try RowEncoder().encode(allTypes)
+    #expect(row["createdAt"] == .date(allTypes.createdAt))
+    #expect(row["address"].map { if case .json = $0 { true } else { false } } == true)
+    #expect(try RowDecoder().decode(AllTypes.self, from: row) == allTypes)
+}
+
 @Test func roundTrips() throws {
     let row: Row = try RowEncoder().encode(user)
     #expect(try RowDecoder().decode(User.self, from: row) == user)

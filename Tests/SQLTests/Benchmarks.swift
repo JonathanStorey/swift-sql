@@ -2,8 +2,10 @@ import Foundation
 import SQL
 import Testing
 
-/// Time per row for encoding and decoding `User`, next to `JSONEncoder`/`JSONDecoder` on the same values in the
-/// same run. Shared CI runners swing by 30% or more between runs, so track the ratio, not the absolute time.
+/// Time per row for encoding and decoding, next to `JSONEncoder`/`JSONDecoder` on the same values in the same run.
+/// Shared CI runners swing by 30% or more between runs, so track the ratio, not the absolute time.
+///
+/// `User` is a typical flat row; `AllTypes` covers every supported value, including dates and nested JSON.
 ///
 /// Opt in with `BENCHMARK=1`; run in release for real numbers:
 ///
@@ -13,40 +15,36 @@ struct Benchmarks {
     let count: Int = 50_000
     let passes: Int = 5
 
-    @Test func encode() throws {
-        let users: [User] = Array(repeating: user, count: count)
-        let rowEncoder: RowEncoder = RowEncoder()
-        let jsonEncoder: JSONEncoder = JSONEncoder()
-        // Totals keep the optimizer from discarding the work.
-        var columns: Int = 0
-        var bytes: Int = 0
-
-        let row: Duration = try fastest {
-            for user: User in users { columns += try rowEncoder.encode(user).count }
-        }
-        let json: Duration = try fastest {
-            for user: User in users { bytes += try jsonEncoder.encode(user).count }
-        }
-        report("encode", row, against: "JSONEncoder", json)
-        #expect(columns > 0 && bytes > 0)
+    @Test func user() throws {
+        try measure(SQLTests.user)
     }
 
-    @Test func decode() throws {
-        // Rows of one table share their columns, as fetched rows will.
-        let rows: [Row] = Array(repeating: try RowEncoder().encode(user), count: count)
-        let documents: [Data] = Array(repeating: try JSONEncoder().encode(user), count: count)
-        let rowDecoder: RowDecoder = RowDecoder()
-        let jsonDecoder: JSONDecoder = JSONDecoder()
-        var ages: Int = 0
+    @Test func allTypes() throws {
+        try measure(SQLTests.allTypes)
+    }
 
-        let row: Duration = try fastest {
-            for row: Row in rows { ages += try rowDecoder.decode(User.self, from: row).age }
-        }
-        let json: Duration = try fastest {
-            for document: Data in documents { ages += try jsonDecoder.decode(User.self, from: document).age }
-        }
-        report("decode", row, against: "JSONDecoder", json)
-        #expect(ages > 0)
+    /// Encodes and decodes `count` copies of `value` with the row coders and the JSON coders, then reports both.
+    private func measure<T: Codable>(_ value: T) throws {
+        let values: [T] = Array(repeating: value, count: count)
+        // Rows of one table share their columns, as fetched rows will.
+        let rows: [Row] = Array(repeating: try RowEncoder().encode(value), count: count)
+        let documents: [Data] = Array(repeating: try JSONEncoder().encode(value), count: count)
+        let rowEncoder: RowEncoder = RowEncoder()
+        let rowDecoder: RowDecoder = RowDecoder()
+        let jsonEncoder: JSONEncoder = JSONEncoder()
+        let jsonDecoder: JSONDecoder = JSONDecoder()
+        // Totals and the last decoded value keep the optimizer from discarding the work.
+        var size: Int = 0
+        var decoded: T? = nil
+
+        let rowEncode: Duration = try fastest { for value: T in values { size += try rowEncoder.encode(value).count } }
+        let jsonEncode: Duration = try fastest { for value: T in values { size += try jsonEncoder.encode(value).count } }
+        let rowDecode: Duration = try fastest { for row: Row in rows { decoded = try rowDecoder.decode(T.self, from: row) } }
+        let jsonDecode: Duration = try fastest { for document: Data in documents { decoded = try jsonDecoder.decode(T.self, from: document) } }
+
+        report("\(T.self) encode", rowEncode, against: "JSONEncoder", jsonEncode)
+        report("\(T.self) decode", rowDecode, against: "JSONDecoder", jsonDecode)
+        #expect(size > 0 && decoded != nil)
     }
 
     /// The fastest of `passes` runs: the one least disturbed by other work on the machine.
