@@ -19,9 +19,13 @@ let package = Package(
     products: [
         .library(name: "SQL", targets: ["SQL"]),
     ],
+    dependencies: [
+        .package(url: "https://github.com/JonathanStorey/swift-versioning", from: "0.6.3"),
+    ],
     targets: [
         .target(
             name: "SQL",
+            dependencies: [.product(name: "Versioning", package: "swift-versioning")],
             swiftSettings: swiftSettings
         ),
         // The system SQLite on Linux (libsqlite3-dev). Apple platforms use the SDK's SQLite3 module.
