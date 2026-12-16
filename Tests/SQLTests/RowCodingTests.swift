@@ -45,7 +45,7 @@ private var user: User {
     let columns: [Row.Column] = try RowEncoder().encode(user).columns
     #expect(columns[0] == Row.Column("id", affinity: .text, options: [.primaryKey, .notNull]))
     #expect(columns[1] == Row.Column("ssn", affinity: .text, options: [.indexed, .notNull]))
-    #expect(columns[4] == Row.Column("nickname"))
+    #expect(columns[4] == Row.Column("nickname", affinity: .text))
     #expect(columns[5] == Row.Column("age", affinity: .integer, options: [.notNull]))
     #expect(columns[7] == Row.Column("createdAt", affinity: .real, options: [.notNull]))
 }
@@ -55,6 +55,30 @@ private var user: User {
     nicknamed.nickname = "Countess"
     let column: Row.Column = try RowEncoder().encode(nicknamed).columns[4]
     #expect(column == Row.Column("nickname", affinity: .text))
+}
+
+@Test func nilOptionalsKeepTheirAffinity() throws {
+    enum Status: String, Codable { case active }
+    struct Optionals: Codable {
+        var name: String?
+        var count: Int?
+        var date: Date?
+        var identifier: UUID?
+        var status: Status?
+        var bytes: Data?
+    }
+    let columns: [Row.Column] = try RowEncoder().encode(Optionals()).columns
+    #expect(columns.map(\.affinity) == [.text, .integer, .real, .text, .text, .blob])
+    #expect(columns.allSatisfy { $0.options.isEmpty })
+}
+
+@Test func rawRepresentableEnumsEncodeAsRawValues() throws {
+    enum Status: String, Codable { case active }
+    struct Account: Codable, Equatable { var status: Status }
+    let row: Row = try RowEncoder().encode(Account(status: .active))
+    #expect(row.columns == [Row.Column("status", affinity: .text, options: [.notNull])])
+    #expect(row.values == [.text("active")])
+    #expect(try RowDecoder().decode(Account.self, from: row) == Account(status: .active))
 }
 
 @Test func roundTrips() throws {

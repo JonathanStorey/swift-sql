@@ -6,7 +6,8 @@ import Foundation
 ///
 /// Besides each value, the encoder records what a table needs on ``Row/Column``:
 /// - `affinity` from the Swift type: integers and `Bool` are `.integer`, `Double`/`Float`/`Date` are `.real`,
-///   `String`/`UUID`/`URL` are `.text`, `Data`/`[UInt8]` are `.blob`. A `nil` value leaves it untyped.
+///   `String`/`UUID`/`URL` are `.text`, `Data`/`[UInt8]` are `.blob`. A `nil` optional keeps the affinity
+///   of its declared type, and `RawRepresentable` enums use their raw value's.
 /// - `.notNull` unless the property is `Optional` or its value is `nil`.
 /// - `.primaryKey` on the `id` column of an `Identifiable` value.
 /// - `.indexed` for properties wrapped in ``Indexed``.
@@ -57,7 +58,9 @@ private struct RowKeyedEncodingContainer<Key: CodingKey>: KeyedEncodingContainer
     let encoding: RowEncoding?
     let codingPath: [any CodingKey]
 
-    private func append<T: Encodable>(_ value: T, forKey key: Key) throws {
+    /// - Parameter affinity: The column's affinity when `value` turns out to be `nil`,
+    ///   taken from the static type that `encodeIfPresent` was called with.
+    private func append<T: Encodable>(_ value: T, forKey key: Key, affinity: Row.Column.Affinity? = nil) throws {
         let path: [any CodingKey] = codingPath + [key]
         guard let encoding else {
             throw EncodingError.invalidValue(value, .init(codingPath: path, debugDescription: "A column cannot hold nested values."))
@@ -78,7 +81,7 @@ private struct RowKeyedEncodingContainer<Key: CodingKey>: KeyedEncodingContainer
         if !isOptional && rowValue != .null { options.insert(.notNull) }
         if encoding.isIdentifiable && name == "id" { options.insert(.primaryKey) }
 
-        encoding.columns.append(Row.Column(name, affinity: column.affinity, options: options))
+        encoding.columns.append(Row.Column(name, affinity: column.affinity ?? affinity, options: options))
         encoding.values.append(rowValue)
     }
 
@@ -99,21 +102,23 @@ private struct RowKeyedEncodingContainer<Key: CodingKey>: KeyedEncodingContainer
     func encode(_ value: UInt64, forKey key: Key) throws { try append(value, forKey: key) }
     func encode<T: Encodable>(_ value: T, forKey key: Key) throws { try append(value, forKey: key) }
 
-    func encodeIfPresent(_ value: Bool?, forKey key: Key) throws { try append(value, forKey: key) }
-    func encodeIfPresent(_ value: String?, forKey key: Key) throws { try append(value, forKey: key) }
-    func encodeIfPresent(_ value: Double?, forKey key: Key) throws { try append(value, forKey: key) }
-    func encodeIfPresent(_ value: Float?, forKey key: Key) throws { try append(value, forKey: key) }
-    func encodeIfPresent(_ value: Int?, forKey key: Key) throws { try append(value, forKey: key) }
-    func encodeIfPresent(_ value: Int8?, forKey key: Key) throws { try append(value, forKey: key) }
-    func encodeIfPresent(_ value: Int16?, forKey key: Key) throws { try append(value, forKey: key) }
-    func encodeIfPresent(_ value: Int32?, forKey key: Key) throws { try append(value, forKey: key) }
-    func encodeIfPresent(_ value: Int64?, forKey key: Key) throws { try append(value, forKey: key) }
-    func encodeIfPresent(_ value: UInt?, forKey key: Key) throws { try append(value, forKey: key) }
-    func encodeIfPresent(_ value: UInt8?, forKey key: Key) throws { try append(value, forKey: key) }
-    func encodeIfPresent(_ value: UInt16?, forKey key: Key) throws { try append(value, forKey: key) }
-    func encodeIfPresent(_ value: UInt32?, forKey key: Key) throws { try append(value, forKey: key) }
-    func encodeIfPresent(_ value: UInt64?, forKey key: Key) throws { try append(value, forKey: key) }
-    func encodeIfPresent<T: Encodable>(_ value: T?, forKey key: Key) throws { try append(value, forKey: key) }
+    func encodeIfPresent(_ value: Bool?, forKey key: Key) throws { try append(value, forKey: key, affinity: .integer) }
+    func encodeIfPresent(_ value: String?, forKey key: Key) throws { try append(value, forKey: key, affinity: .text) }
+    func encodeIfPresent(_ value: Double?, forKey key: Key) throws { try append(value, forKey: key, affinity: .real) }
+    func encodeIfPresent(_ value: Float?, forKey key: Key) throws { try append(value, forKey: key, affinity: .real) }
+    func encodeIfPresent(_ value: Int?, forKey key: Key) throws { try append(value, forKey: key, affinity: .integer) }
+    func encodeIfPresent(_ value: Int8?, forKey key: Key) throws { try append(value, forKey: key, affinity: .integer) }
+    func encodeIfPresent(_ value: Int16?, forKey key: Key) throws { try append(value, forKey: key, affinity: .integer) }
+    func encodeIfPresent(_ value: Int32?, forKey key: Key) throws { try append(value, forKey: key, affinity: .integer) }
+    func encodeIfPresent(_ value: Int64?, forKey key: Key) throws { try append(value, forKey: key, affinity: .integer) }
+    func encodeIfPresent(_ value: UInt?, forKey key: Key) throws { try append(value, forKey: key, affinity: .integer) }
+    func encodeIfPresent(_ value: UInt8?, forKey key: Key) throws { try append(value, forKey: key, affinity: .integer) }
+    func encodeIfPresent(_ value: UInt16?, forKey key: Key) throws { try append(value, forKey: key, affinity: .integer) }
+    func encodeIfPresent(_ value: UInt32?, forKey key: Key) throws { try append(value, forKey: key, affinity: .integer) }
+    func encodeIfPresent(_ value: UInt64?, forKey key: Key) throws { try append(value, forKey: key, affinity: .integer) }
+    func encodeIfPresent<T: Encodable>(_ value: T?, forKey key: Key) throws {
+        try append(value, forKey: key, affinity: Row.Column.Affinity(for: T.self))
+    }
 
     func nestedContainer<NestedKey: CodingKey>(keyedBy keyType: NestedKey.Type, forKey key: Key) -> KeyedEncodingContainer<NestedKey> {
         KeyedEncodingContainer(RowKeyedEncodingContainer<NestedKey>(encoding: nil, codingPath: codingPath + [key]))
@@ -242,6 +247,31 @@ final class ColumnEncoding: Encoder, SingleValueEncodingContainer, UnkeyedEncodi
         case let value as UUID: try store(.text(value.uuidString), affinity: .text)
         case let value as URL: try store(.text(value.absoluteString), affinity: .text)
         default: try value.encode(to: self)
+        }
+    }
+}
+
+extension Row.Column.Affinity {
+    /// The affinity ``RowEncoder`` gives values of `type`, or `nil` for types it cannot know without a value.
+    ///
+    /// `RawRepresentable` types (such as `enum Status: String`) use their raw value's affinity.
+    fileprivate init?(for type: Any.Type) {
+        switch type {
+        case is Bool.Type, is Int.Type, is Int8.Type, is Int16.Type, is Int32.Type, is Int64.Type,
+            is UInt.Type, is UInt8.Type, is UInt16.Type, is UInt32.Type, is UInt64.Type:
+            self = .integer
+        case is Double.Type, is Float.Type, is Date.Type:
+            self = .real
+        case is String.Type, is UUID.Type, is URL.Type:
+            self = .text
+        case is [UInt8].Type, is Data.Type:
+            self = .blob
+        case let rawRepresentable as any RawRepresentable.Type:
+            // Opens the existential metatype to reach its associated `RawValue`.
+            func rawValueType<R: RawRepresentable>(of type: R.Type) -> Any.Type { R.RawValue.self }
+            self.init(for: rawValueType(of: rawRepresentable))
+        default:
+            return nil
         }
     }
 }
