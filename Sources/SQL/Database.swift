@@ -19,10 +19,14 @@ public final class Database: Sendable {
     private let connection: Mutex<OpaquePointer?>
     /// The schema of each table, kept apart from the connection so inferring one never blocks the database.
     let registered: Mutex<Schemas> = Mutex([:])
-    /// For a context's drafts: the on-disk database that owns the schemas. Nil for an on-disk database itself.
-    /// Held strongly: a context's drafts are useless without the database they commit to, and a database never
-    /// refers to its contexts, so there is no cycle.
-    let container: Database?
+    /// For a context's drafts: the database that owns the schemas. Nil for that database itself.
+    ///
+    /// Unowned, as the container owns its main context's drafts; drafts of any other context are reached only
+    /// through a `Context`, which holds the container strongly. Either way the container outlives its drafts.
+    unowned let container: Database?
+    /// The main context's drafts, created with the database. Nil for a context's drafts, which have no context
+    /// of their own.
+    let mainDrafts: Mutex<Database?> = Mutex(nil)
 
     /// Opens the database file at `url`, creating it if it does not exist.
     public convenience init(at url: URL) throws {
@@ -51,6 +55,10 @@ public final class Database: Sendable {
         }
         connection = Mutex(handle)
         self.container = container
+        if container == nil {
+            let drafts: Database = try Database(inMemoryFor: self)
+            mainDrafts.withLock { $0 = drafts }
+        }
     }
 
     deinit {

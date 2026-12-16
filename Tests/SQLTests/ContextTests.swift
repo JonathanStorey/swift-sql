@@ -38,6 +38,26 @@ import Versioning
         #expect(context.database.isOpen)
     }
 
+    @Test func mainContextIsTheSameOnEveryAccess() throws {
+        let database: Database = try Database()
+        let first: Database.Context = database.mainContext
+        let second: Database.Context = database.mainContext
+        #expect(first.database === database)
+        #expect(first.drafts === second.drafts)
+        #expect(first.drafts.container === database)
+        #expect(try Database.Context(database).drafts !== first.drafts)
+    }
+
+    @Test func mainContextMakesNoCycle() throws {
+        weak var weakDatabase: Database? = nil
+        do {
+            let database: Database = try Database()
+            weakDatabase = database
+            _ = database.mainContext
+        }
+        #expect(weakDatabase == nil)
+    }
+
     @Test func eachContextHasItsOwnDrafts() throws {
         let database: Database = try Database()
         let first: Database.Context = try Database.Context(database)
