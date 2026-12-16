@@ -9,22 +9,12 @@ import Versioning
         let before: Date = Date()
         let row: Database.Row = try Database.Row(model)
         #expect(row.id == .string("E621E1F8-C36C-495A-93FC-0C247A3E6E5F"))
-        #expect(row.schema == (try JSONSchema(for: Person.self).id))
+        #expect(row.schema == nil)
         #expect(row.modified >= before && row.modified <= Date())
         #expect(row.errorMessage == nil)
         #expect(row.base == nil)
         #expect(row.tag == nil)
         #expect(try row.decode(Person.self) == model)
-    }
-
-    @Test func schemaIsPerType() throws {
-        // The second row of a type reuses the cached schema; another type has its own.
-        let first: Database.Row = try Database.Row(SQLTests.person)
-        let second: Database.Row = try Database.Row(SQLTests.person)
-        let order: Database.Row = try Database.Row(SQLTests.order)
-        #expect(first.schema == second.schema)
-        #expect(order.schema == (try JSONSchema(for: Order.self).id))
-        #expect(order.schema != first.schema)
     }
 
     @Test func idIsTheJSONScalar() throws {

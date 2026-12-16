@@ -1,6 +1,5 @@
 public import Foundation
 public import Versioning
-import Synchronization
 
 extension Database {
     /// One stored document and its sync state, independent of any model type.
@@ -20,8 +19,7 @@ extension Database {
         public typealias ID = JSONRepresentation
 
         public var id: ID
-        /// The version of the model type that wrote `value`; nil when written from raw data and not yet read
-        /// by a type.
+        /// The version of the model type that wrote `value`; nil until the database stamps it when writing.
         public var schema: UUID?
         /// When `value` last changed on this device.
         public var modified: Date
@@ -34,15 +32,13 @@ extension Database {
         /// The server's metadata for `base`, such as an ETag or `CKRecord` system fields; nil means never synced.
         public var tag: Data?
 
-        /// A new row holding `value`, as an app creates one: keyed by its `id`, stamped with its type's schema, and
-        /// modified now.
+        /// A new row holding `value`, as an app creates one: keyed by its `id` and modified now.
         ///
-        /// The schema is inferred from `T`'s `Decodable` conformance once per type and then cached, so only the
-        /// first row of each type pays for inference.
+        /// `schema` stays nil until the database writes the row and stamps it with the schema of the table's type.
         public init<T: Codable & Identifiable>(_ value: T) throws where T.ID: Codable {
             self.init(
                 id: try JSONRepresentation(value.id),
-                schema: try Row.schema(of: T.self),
+                schema: nil,
                 modified: Date(),
                 value: try JSONBEncoder().encode(value)
             )
@@ -57,19 +53,6 @@ extension Database {
             self.value = value
             self.base = base
             self.tag = tag
-        }
-
-        /// The schema ids already inferred, by type.
-        private static let schemas: Mutex<[ObjectIdentifier: UUID]> = Mutex([:])
-
-        /// The id of the schema `JSONSchema(for:)` infers for `type`, inferred once per type.
-        private static func schema<T: Decodable>(of type: T.Type) throws -> UUID {
-            let key: ObjectIdentifier = ObjectIdentifier(type)
-            if let schema: UUID = schemas.withLock({ $0[key] }) { return schema }
-            // Inferred outside the lock: two threads may both infer a new type, and both get the same id.
-            let schema: UUID = try JSONSchema(for: type).id
-            schemas.withLock { $0[key] = schema }
-            return schema
         }
 
         /// Whether the row is a tombstone for a deleted document.
