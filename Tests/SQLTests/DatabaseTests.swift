@@ -90,22 +90,20 @@ struct DatabaseTests {
         // A value whose encode(to:) writes to the same database. Encoding runs before the lock is taken, so the inner
         // perform completes on its own instead of re-entering the lock.
         struct Reentrant: Encodable, Sendable {
+            enum Key: CodingKey { case value }
             let database: Database
 
             func encode(to encoder: any Encoder) throws {
                 try database.perform(.insert(user))
-                var container: SingleValueEncodingContainer = encoder.singleValueContainer()
-                try container.encode(1)
+                var container: KeyedEncodingContainer<Key> = encoder.container(keyedBy: Key.self)
+                try container.encode(1, forKey: .value)
             }
-        }
-        struct Wrapper: Encodable, Sendable {
-            let value: Reentrant
         }
 
         try withDatabase { (database: Database, path: String) in
-            try database.perform(.insert(Wrapper(value: Reentrant(database: database))))
+            try database.perform(.insert(Reentrant(database: database), into: "Reentrant"))
             #expect(try scalar("SELECT count(*) FROM User", in: path) == "1")
-            #expect(try scalar("SELECT count(*) FROM Wrapper", in: path) == "1")
+            #expect(try scalar("SELECT value FROM Reentrant", in: path) == "1")
         }
     }
 
