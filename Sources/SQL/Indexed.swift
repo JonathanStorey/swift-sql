@@ -1,6 +1,6 @@
 /// Marks a property's column for a `CREATE INDEX`.
 ///
-///     struct User: RowRepresentable {
+///     struct User: Codable, Identifiable {
 ///         var id: UUID
 ///         @Indexed var ssn: String
 ///     }

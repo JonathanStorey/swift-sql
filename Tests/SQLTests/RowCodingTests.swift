@@ -2,7 +2,7 @@ import Foundation
 import SQL
 import Testing
 
-private struct User: RowRepresentable, Equatable {
+private struct User: Codable, Identifiable, Equatable {
     var id: UUID
     @Indexed var ssn: String
     var firstName: String
@@ -24,10 +24,6 @@ private var user: User {
         isActive: true,
         createdAt: Date(timeIntervalSince1970: 1_700_000_000)
     )
-}
-
-@Test func tableNameDefaultsToTypeName() {
-    #expect(User.tableName == "User")
 }
 
 @Test func encodesOneColumnPerPropertyInOrder() throws {
