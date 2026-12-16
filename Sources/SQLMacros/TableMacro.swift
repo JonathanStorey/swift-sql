@@ -27,7 +27,7 @@ struct TableMacro: ExtensionMacro {
         if let argument: LabeledExprSyntax = node.arguments?.as(LabeledExprListSyntax.self)?.first {
             name = argument.expression.trimmed
         } else {
-            let typeName: String = declaration.asProtocol(NamedDeclSyntax.self)?.name.text ?? type.trimmedDescription
+            let typeName: String = declaration.asProtocol((any NamedDeclSyntax).self)?.name.text ?? type.trimmedDescription
             name = ExprSyntax(StringLiteralExprSyntax(content: typeName))
         }
 
