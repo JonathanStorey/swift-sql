@@ -2,7 +2,7 @@ import Foundation
 import SQL
 import Testing
 
-/// Encoding and decoding speed against `JSONEncoder` and `JSONDecoder`. Run with `BENCHMARK=1 swift test -c release --filter Benchmarks`.
+/// Encoding and decoding speed against `JSONEncoder` and `JSONDecoder`. Run with `BENCHMARK=1 swift test -c release -Xswiftc -enable-testing --filter Benchmarks` (testing is enabled because some suites use `@testable import`).
 ///
 /// Three ways to get a value into SQLite as JSON, and the same three back out:
 /// - `JSONBEncoder`: JSONB, ready to bind as a BLOB.
