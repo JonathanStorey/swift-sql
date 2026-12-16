@@ -57,6 +57,15 @@ import Testing
     #expect(try RowDecoder().decode(Account.self, from: row) == Account(status: .active))
 }
 
+@Test func decimalsKeepEveryDigit() throws {
+    struct Price: Codable, Equatable { var amount: Decimal }
+    let price: Price = Price(amount: Decimal(string: "12345678901234567890.123456789")!)
+    let row: Row = try RowEncoder().encode(price)
+    #expect(row.columns == [Row.Column("amount", affinity: .text, options: [.notNull])])
+    #expect(row.values == [.text("12345678901234567890.123456789")])
+    #expect(try RowDecoder().decode(Price.self, from: row) == price)
+}
+
 @Test func roundTrips() throws {
     let row: Row = try RowEncoder().encode(user)
     #expect(try RowDecoder().decode(User.self, from: row) == user)

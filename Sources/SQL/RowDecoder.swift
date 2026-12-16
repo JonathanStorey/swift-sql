@@ -218,6 +218,17 @@ private struct ColumnDecoding: Decoder, SingleValueDecodingContainer {
                 throw DecodingError.dataCorrupted(.init(codingPath: codingPath, debugDescription: "Invalid URL: \(value)."))
             }
             return url as! T
+        case is Decimal.Type:
+            let decimal: Decimal?
+            switch value {
+            case .text(let text): decimal = Decimal(string: text)
+            case .integer(let integer): decimal = Decimal(integer)
+            default: throw mismatch(type)
+            }
+            guard let decimal else {
+                throw DecodingError.dataCorrupted(.init(codingPath: codingPath, debugDescription: "Invalid decimal: \(value)."))
+            }
+            return decimal as! T
         default:
             return try T(from: self)
         }

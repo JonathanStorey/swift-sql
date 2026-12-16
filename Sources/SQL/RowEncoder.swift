@@ -6,7 +6,7 @@ import Foundation
 ///
 /// Besides each value, the encoder records what a table needs on ``Row/Column``:
 /// - `affinity` from the Swift type: integers and `Bool` are `.integer`, `Double`/`Float`/`Date` are `.real`,
-///   `String`/`UUID`/`URL` are `.text`, `Data`/`[UInt8]` are `.blob`. A `nil` optional keeps the affinity
+///   `String`/`UUID`/`URL`/`Decimal` are `.text`, `Data`/`[UInt8]` are `.blob`. A `nil` optional keeps the affinity
 ///   of its declared type, and `RawRepresentable` enums use their raw value's.
 /// - `.notNull` unless the property is `Optional` or its value is `nil`.
 /// - `.primaryKey` on the `id` column of an `Identifiable` value.
@@ -246,6 +246,8 @@ final class ColumnEncoding: Encoder, SingleValueEncodingContainer, UnkeyedEncodi
         case let value as Date: try store(.real(value.timeIntervalSince1970), affinity: .real)
         case let value as UUID: try store(.text(value.uuidString), affinity: .text)
         case let value as URL: try store(.text(value.absoluteString), affinity: .text)
+        // Text keeps every digit; REAL would round to about 15 significant digits.
+        case let value as Decimal: try store(.text(value.description), affinity: .text)
         default: try value.encode(to: self)
         }
     }
@@ -262,7 +264,7 @@ extension Row.Column.Affinity {
             self = .integer
         case is Double.Type, is Float.Type, is Date.Type:
             self = .real
-        case is String.Type, is UUID.Type, is URL.Type:
+        case is String.Type, is UUID.Type, is URL.Type, is Decimal.Type:
             self = .text
         case is [UInt8].Type, is Data.Type:
             self = .blob
