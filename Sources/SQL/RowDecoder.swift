@@ -210,7 +210,7 @@ private struct ColumnDecoding: Decoder, SingleValueDecodingContainer {
             guard case .blob(let bytes) = value else { throw mismatch(type) }
             return Data(bytes) as! T
         case is Date.Type:
-            return Date(timeIntervalSince1970: try decode(Double.self)) as! T
+            return Date(timeIntervalSinceReferenceDate: try decode(Double.self)) as! T
         case is UUID.Type:
             guard let uuid: UUID = UUID(uuidString: try decode(String.self)) else {
                 throw DecodingError.dataCorrupted(.init(codingPath: codingPath, debugDescription: "Invalid UUID: \(value)."))
@@ -235,9 +235,7 @@ private struct ColumnDecoding: Decoder, SingleValueDecodingContainer {
         default:
             // Nested values were stored as JSON by RowEncoder.
             if case .json(let json) = value {
-                let decoder: JSONDecoder = JSONDecoder()
-                decoder.dateDecodingStrategy = .secondsSince1970
-                return try decoder.decode(T.self, from: Data(json.utf8))
+                return try JSONDecoder().decode(T.self, from: Data(json.utf8))
             }
             return try T(from: self)
         }

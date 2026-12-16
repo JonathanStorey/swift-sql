@@ -5,7 +5,8 @@ import Foundation
 ///     let row: Row = try RowEncoder().encode(user)
 ///
 /// Besides each value, the encoder records what a table needs on ``Row/Column``:
-/// - `affinity` from the Swift type: integers and `Bool` are `.integer`, `Double`/`Float`/`Date` are `.real`,
+/// - `affinity` from the Swift type: integers and `Bool` are `.integer`, `Double`/`Float` are `.real`,
+///   `Date` is `.real` seconds since 2001-01-01 (`timeIntervalSinceReferenceDate`, for exact round trips),
 ///   `String`/`UUID`/`URL`/`Decimal` are `.text`, `Data`/`[UInt8]` are `.blob`. A `nil` optional keeps the affinity
 ///   of its declared type, and `RawRepresentable` enums use their raw value's.
 /// - `.notNull` unless the property is `Optional` or its value is `nil`.
@@ -14,7 +15,7 @@ import Foundation
 ///
 /// A property that encodes as a keyed or unkeyed container, such as a struct, an array or a dictionary,
 /// is stored as a ``Row/Value/json(_:)`` column with `.blob` affinity. Its JSON uses sorted keys
-/// and seconds since 1970 for dates, matching ``RowDecoder``.
+/// and Date's own representation, matching ``RowDecoder``.
 public struct RowEncoder {
     public init() {}
 
@@ -251,7 +252,8 @@ final class ColumnEncoding: Encoder, SingleValueEncodingContainer, UnkeyedEncodi
         case let value as UInt64: try encode(value)
         case let value as [UInt8]: try store(.blob(value), affinity: .blob)
         case let value as Data: try store(.blob([UInt8](value)), affinity: .blob)
-        case let value as Date: try store(.real(value.timeIntervalSince1970), affinity: .real)
+        // Date's own stored value, so every Date round-trips bit for bit, exactly as Date's Codable conformance does.
+        case let value as Date: try store(.real(value.timeIntervalSinceReferenceDate), affinity: .real)
         case let value as UUID: try store(.text(value.uuidString), affinity: .text)
         case let value as URL: try store(.text(value.absoluteString), affinity: .text)
         // Text keeps every digit; REAL would round to about 15 significant digits.
@@ -266,7 +268,6 @@ final class ColumnEncoding: Encoder, SingleValueEncodingContainer, UnkeyedEncodi
             if isNested && self.value == nil {
                 let encoder: JSONEncoder = JSONEncoder()
                 encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-                encoder.dateEncodingStrategy = .secondsSince1970
                 try store(.json(String(decoding: try encoder.encode(value), as: UTF8.self)), affinity: .blob)
             }
         }
