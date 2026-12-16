@@ -40,7 +40,11 @@ let package = Package(
         ),
         .testTarget(
             name: "SQLTests",
-            dependencies: ["SQL", .target(name: "CSQLite", condition: .when(platforms: [.linux]))],
+            dependencies: [
+                "SQL",
+                .product(name: "Versioning", package: "swift-versioning"),
+                .target(name: "CSQLite", condition: .when(platforms: [.linux])),
+            ],
             swiftSettings: swiftSettings
         ),
     ],

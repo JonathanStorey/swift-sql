@@ -1,7 +1,7 @@
 import Foundation
 
 /// A typical flat record.
-struct Person: Codable, Equatable {
+struct Person: Codable, Equatable, Identifiable {
     var id: UUID
     var firstName: String
     var lastName: String
@@ -24,7 +24,7 @@ var person: Person {
 }
 
 /// A nested document: objects inside arrays inside objects.
-struct Order: Codable, Equatable {
+struct Order: Codable, Equatable, Identifiable {
     struct Line: Codable, Equatable {
         var sku: String
         var quantity: Int
