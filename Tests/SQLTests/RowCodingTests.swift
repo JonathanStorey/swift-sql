@@ -2,30 +2,6 @@ import Foundation
 import SQL
 import Testing
 
-private struct User: Codable, Identifiable, Equatable {
-    var id: UUID
-    @Indexed var ssn: String
-    var firstName: String
-    var lastName: String
-    var nickname: String?
-    var age: Int
-    var isActive: Bool
-    var createdAt: Date
-}
-
-private var user: User {
-    User(
-        id: UUID(uuidString: "E621E1F8-C36C-495A-93FC-0C247A3E6E5F")!,
-        ssn: "123-45-6789",
-        firstName: "Ada",
-        lastName: "Lovelace",
-        nickname: nil,
-        age: 36,
-        isActive: true,
-        createdAt: Date(timeIntervalSince1970: 1_700_000_000)
-    )
-}
-
 @Test func encodesOneColumnPerPropertyInOrder() throws {
     let row: Row = try RowEncoder().encode(user)
     #expect(row.columns.map(\.name) == ["id", "ssn", "firstName", "lastName", "nickname", "age", "isActive", "createdAt"])
