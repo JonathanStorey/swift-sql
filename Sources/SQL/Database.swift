@@ -98,7 +98,7 @@ extension Database {
 
         try state.withLock { state in
             // Tables created by this transaction are forgotten again if it rolls back.
-            let tables: Set<String> = state.tables
+            let tables: [String: Row.Schema] = state.tables
             // IMMEDIATE takes the write lock now, instead of upgrading from a read lock mid-transaction (which can fail
             // with SQLITE_BUSY when another connection is writing). The busy timeout makes it wait for that connection.
             try state.execute("BEGIN IMMEDIATE")
@@ -112,7 +112,7 @@ extension Database {
                 _ = sqlite3_exec(state.connection, "ROLLBACK", nil, nil, nil)
                 state.tables = tables
                 // Drop the statements of tables that no longer exist.
-                for (table, insert) in state.inserts where !tables.contains(table) {
+                for (table, insert) in state.inserts where tables[table] == nil {
                     sqlite3_finalize(insert.statement)
                     state.inserts[table] = nil
                 }
@@ -139,8 +139,13 @@ extension Database {
         /// One prepared INSERT per table, reused for every row with the same columns.
         var inserts: [String: Insert] = [:]
 
-        /// Tables known to exist, so `CREATE TABLE IF NOT EXISTS` runs once per table per connection.
-        var tables: Set<String> = []
+        /// The catalog: each table this connection knows, by name, with its schema. Keyed by table name, never by
+        /// Swift type, so a hand-built schema fits as well as an encoded one.
+        ///
+        /// Filled when a table is first written, so `CREATE TABLE IF NOT EXISTS` runs once per table per connection,
+        /// and restored on rollback. A table that already existed in the file is recorded with the schema of the first
+        /// row written to it; reading the file's own definition (`PRAGMA table_info`) comes with migrations.
+        var tables: [String: Row.Schema] = [:]
 
         /// Stores JSON as binary JSONB when SQLite supports it (3.45+), otherwise as minified text.
         /// Apple ships 3.43 on iOS 18 and macOS 15. Either form reads back through `json(column)`.
@@ -171,7 +176,7 @@ extension Database {
 
         /// Inserts an encoded row into `table`, creating the table on first sight.
         mutating func insert(_ row: Row, into table: String) throws {
-            if !tables.contains(table) {
+            if tables[table] == nil {
                 // Column definitions come straight from the encoded row: affinity and constraints per column.
                 let definitions: [String] = row.schema.map { (column: Row.Column) -> String in
                     var definition: String = column.name.sqlIdentifier
@@ -187,7 +192,7 @@ extension Database {
                     let index: String = "\(table)_\(column.name)".sqlIdentifier
                     try execute("CREATE INDEX IF NOT EXISTS \(index) ON \(table.sqlIdentifier) (\(column.name.sqlIdentifier))")
                 }
-                tables.insert(table)
+                tables[table] = row.schema
             }
 
             // Reuse the table's statement while rows keep its columns. Rows of one type normally have equal columns;
