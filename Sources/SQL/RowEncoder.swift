@@ -6,7 +6,7 @@ import Foundation
 ///
 /// Besides each value, the encoder records what a table needs on ``Row/Column``:
 /// - `affinity` from the Swift type: integers and `Bool` are `.integer`, `Double`/`Float` are `.real`,
-///   `Date` is `.real` seconds since 2001-01-01 (`timeIntervalSinceReferenceDate`, for exact round trips),
+///   `Date` is a ``Row/Value/date(_:)`` value with `.real` affinity,
 ///   `String`/`UUID`/`URL`/`Decimal` are `.text`, `Data`/`[UInt8]` are `.blob`. A `nil` optional keeps the affinity
 ///   of its declared type, and `RawRepresentable` enums use their raw value's.
 /// - `.notNull` unless the property is `Optional` or its value is `nil`.
@@ -252,8 +252,8 @@ final class ColumnEncoding: Encoder, SingleValueEncodingContainer, UnkeyedEncodi
         case let value as UInt64: try encode(value)
         case let value as [UInt8]: try store(.blob(value), affinity: .blob)
         case let value as Data: try store(.blob([UInt8](value)), affinity: .blob)
-        // Date's own stored value, so every Date round-trips bit for bit, exactly as Date's Codable conformance does.
-        case let value as Date: try store(.real(value.timeIntervalSinceReferenceDate), affinity: .real)
+        // Affinity matches the default storage, seconds since 2001 as REAL.
+        case let value as Date: try store(.date(value), affinity: .real)
         case let value as UUID: try store(.text(value.uuidString), affinity: .text)
         case let value as URL: try store(.text(value.absoluteString), affinity: .text)
         // Text keeps every digit; REAL would round to about 15 significant digits.

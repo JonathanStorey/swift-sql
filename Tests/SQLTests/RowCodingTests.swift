@@ -13,7 +13,7 @@ import Testing
         .null,
         .integer(36),
         .integer(1),
-        .real(721_692_800),  // 1_700_000_000 seconds since 1970, as seconds since 2001
+        .date(Date(timeIntervalSince1970: 1_700_000_000)),
     ])
 }
 
@@ -71,8 +71,14 @@ import Testing
     let date: Date = Date(timeIntervalSinceReferenceDate: 787_654_321.123456789)
     let event: Event = Event(at: date, history: [date])
     let row: Row = try RowEncoder().encode(event)
-    #expect(row["at"] == .real(787_654_321.123456789))
+    #expect(row["at"] == .date(date))
     #expect(try RowDecoder().decode(Event.self, from: row) == event)
+}
+
+@Test func datesDecodeFromStoredSeconds() throws {
+    struct Event: Codable, Equatable { var at: Date }
+    let row: Row = ["at": .real(787_654_321.5)]
+    #expect(try RowDecoder().decode(Event.self, from: row).at == Date(timeIntervalSinceReferenceDate: 787_654_321.5))
 }
 
 @Test func roundTrips() throws {

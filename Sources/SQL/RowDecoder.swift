@@ -210,7 +210,13 @@ private struct ColumnDecoding: Decoder, SingleValueDecodingContainer {
             guard case .blob(let bytes) = value else { throw mismatch(type) }
             return Data(bytes) as! T
         case is Date.Type:
-            return Date(timeIntervalSinceReferenceDate: try decode(Double.self)) as! T
+            switch value {
+            case .date(let date): return date as! T
+            // A raw stored date: seconds since 2001, Date's own value.
+            case .real(let seconds): return Date(timeIntervalSinceReferenceDate: seconds) as! T
+            case .integer(let seconds): return Date(timeIntervalSinceReferenceDate: Double(seconds)) as! T
+            default: throw mismatch(type)
+            }
         case is UUID.Type:
             guard let uuid: UUID = UUID(uuidString: try decode(String.self)) else {
                 throw DecodingError.dataCorrupted(.init(codingPath: codingPath, debugDescription: "Invalid UUID: \(value)."))

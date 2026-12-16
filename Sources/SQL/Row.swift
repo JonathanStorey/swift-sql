@@ -1,3 +1,5 @@
+public import Foundation
+
 /// One row of a SQL table: an ordered list of columns, each paired with a value.
 ///
 ///     let row: Row = ["id": 1, "name": "Ada", "nickname": nil]
@@ -8,7 +10,8 @@
 /// Rows of the same table share one `columns` buffer through copy-on-write,
 /// so each row only stores its own `values`.
 public struct Row: Sendable, Hashable {
-    /// A value in one of SQLite's five storage classes, plus JSON.
+    /// A value in one of SQLite's five storage classes, plus two logical values, JSON and dates,
+    /// whose storage a database decides.
     public enum Value: Sendable, Hashable {
         case null
         case integer(Int64)
@@ -18,6 +21,9 @@ public struct Row: Sendable, Hashable {
         /// JSON text for a nested value, such as a struct or an array. A database stores it as binary JSONB
         /// (`jsonb(?)`) and reads it back as text (`json(column)`), so SQLite's `json_*` functions can query it.
         case json(String)
+        /// A date, kept exactly. A database chooses its storage, by default `.real` seconds since 2001-01-01
+        /// (`timeIntervalSinceReferenceDate`, Date's own value), so it round-trips bit for bit.
+        case date(Date)
     }
 
     /// The definition of a column: the same for every row of a table.
