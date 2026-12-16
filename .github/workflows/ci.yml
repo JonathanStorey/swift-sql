@@ -8,7 +8,8 @@ on:
 jobs:
   linux:
     runs-on: ubuntu-latest
-    container: swift:6.2
+    # Docker Hub's official image, pulled through the AWS public mirror (Docker Hub pulls failed with auth errors).
+    container: public.ecr.aws/docker/library/swift:6.2
     steps:
       - uses: actions/checkout@v4
       - run: swift build --build-tests
