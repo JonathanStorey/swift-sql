@@ -1,4 +1,5 @@
 public import Versioning
+import Synchronization
 
 extension Database {
     /// The schema of the model type each table holds, by table name.
