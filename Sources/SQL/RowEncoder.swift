@@ -51,7 +51,7 @@ public struct RowEncoder {
             return Row(schema: schema, values: encoding.values)
         }
         // A schema that ran out of keys early still describes the columns that were encoded.
-        let columns: Row.Schema = encoding.schema.map { Array($0.prefix(encoding.values.count)) } ?? encoding.columns
+        let columns: Row.Schema = encoding.schema.map { Row.Schema($0.prefix(encoding.values.count)) } ?? encoding.columns
         Self.schemas.withLock { schemas in schemas[type] = columns }
         return Row(schema: columns, values: encoding.values)
     }
@@ -127,7 +127,7 @@ private struct RowKeyedEncodingContainer<Key: CodingKey>: KeyedEncodingContainer
             if position < schema.count, schema[position].name == name {
                 known = schema[position]
             } else {
-                encoding.columns = Array(schema.prefix(position))
+                encoding.columns = Row.Schema(schema.prefix(position))
                 encoding.schema = nil
             }
         }
@@ -155,7 +155,7 @@ private struct RowKeyedEncodingContainer<Key: CodingKey>: KeyedEncodingContainer
                 encoding.values.append(rowValue)
                 return
             }
-            encoding.columns = Array(schema.prefix(position))
+            encoding.columns = Row.Schema(schema.prefix(position))
             encoding.schema = nil
         }
 

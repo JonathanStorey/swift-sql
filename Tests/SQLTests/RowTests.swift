@@ -32,3 +32,17 @@ import Testing
     #expect(row[1].column == Row.Column("name"))
     #expect(row[1].value == .text("Ada"))
 }
+
+@Test func schemaCanBeBuiltByHand() {
+    var schema: Row.Schema = [Row.Column("id", affinity: .text, options: [.primaryKey, .notNull])]
+    schema.append(Row.Column("name", affinity: .text))
+    schema.insert(Row.Column("age", affinity: .integer), at: 1)
+    #expect(schema.map(\.name) == ["id", "age", "name"])
+    #expect(schema["age"]?.affinity == .integer)
+    #expect(schema["missing"] == nil)
+
+    schema.remove(at: 1)
+    let row: Row = Row(schema: schema, values: [.text("E621"), .text("Ada")])
+    #expect(row["name"] == .text("Ada"))
+    #expect(row.schema == [Row.Column("id", affinity: .text, options: [.primaryKey, .notNull]), Row.Column("name", affinity: .text)])
+}

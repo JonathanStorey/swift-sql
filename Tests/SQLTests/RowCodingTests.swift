@@ -18,7 +18,7 @@ import Testing
 }
 
 @Test func recordsColumnFacts() throws {
-    let columns: [Row.Column] = try RowEncoder().encode(user).schema
+    let columns: Row.Schema = try RowEncoder().encode(user).schema
     #expect(columns[0] == Row.Column("id", affinity: .text, options: [.primaryKey, .notNull]))
     #expect(columns[1] == Row.Column("ssn", affinity: .text, options: [.indexed, .notNull]))
     #expect(columns[4] == Row.Column("nickname", affinity: .text))
@@ -43,7 +43,7 @@ import Testing
         var status: Status?
         var bytes: Data?
     }
-    let columns: [Row.Column] = try RowEncoder().encode(Optionals()).schema
+    let columns: Row.Schema = try RowEncoder().encode(Optionals()).schema
     #expect(columns.map(\.affinity) == [.text, .integer, .real, .text, .text, .blob])
     #expect(columns.allSatisfy { $0.options.isEmpty })
 }
@@ -163,8 +163,8 @@ import Testing
     let second: Row = try RowEncoder().encode(other)
     #expect(first.schema == second.schema)
     // The second row reuses the first row's columns buffer instead of building its own.
-    let firstBuffer: UnsafePointer<Row.Column>? = first.schema.withUnsafeBufferPointer { $0.baseAddress }
-    let secondBuffer: UnsafePointer<Row.Column>? = second.schema.withUnsafeBufferPointer { $0.baseAddress }
+    let firstBuffer: UnsafePointer<Row.Column>? = first.schema.columns.withUnsafeBufferPointer { $0.baseAddress }
+    let secondBuffer: UnsafePointer<Row.Column>? = second.schema.columns.withUnsafeBufferPointer { $0.baseAddress }
     #expect(firstBuffer == secondBuffer)
 }
 

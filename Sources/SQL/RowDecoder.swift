@@ -43,7 +43,7 @@ private final class RowDecoding: Decoder {
     /// `decode` sequence of an optional) and the one after it are checked first, making a whole row O(n).
     /// Any other order falls back to a scan.
     func index(of name: String) -> Int? {
-        let columns: [Row.Column] = row.schema
+        let columns: Row.Schema = row.schema
         if lastIndex >= 0 && columns[lastIndex].name == name {
             return lastIndex
         }

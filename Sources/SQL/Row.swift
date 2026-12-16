@@ -26,11 +26,57 @@ public struct Row: Sendable, Hashable {
         case date(Date)
     }
 
-    /// The columns of a row, in order: what a table needs to know about its rows.
+    /// The shape of a row: its columns, in order. ``RowEncoder`` learns one per Swift type and shares it with
+    /// every row of that type; a schema can also be built by hand:
     ///
-    /// A plain array, named for its role. ``RowEncoder`` learns one per Swift type and shares it with every row
-    /// of that type.
-    public typealias Schema = [Column]
+    ///     var schema: Row.Schema = [Row.Column("id", affinity: .text, options: [.primaryKey, .notNull])]
+    ///     schema.append(Row.Column("name", affinity: .text))
+    ///
+    /// It behaves like the array of columns it holds (like `String` and `Data`, a struct that is a standard
+    /// collection), and costs the same: one array, compared by `Array`'s `==`, which returns at once for a shared
+    /// buffer. A table name is not part of it: the same shape can be stored in several tables.
+    public struct Schema: Sendable, Hashable, RandomAccessCollection, RangeReplaceableCollection, ExpressibleByArrayLiteral {
+        /// The columns, in row order.
+        public private(set) var columns: [Column]
+
+        public init() {
+            columns = []
+        }
+
+        public init(_ columns: [Column]) {
+            self.columns = columns
+        }
+
+        public init(arrayLiteral columns: Column...) {
+            self.columns = columns
+        }
+
+        public var startIndex: Int { columns.startIndex }
+        public var endIndex: Int { columns.endIndex }
+
+        public subscript(position: Int) -> Column {
+            columns[position]
+        }
+
+        /// The column named `name`, or `nil` when the schema has none.
+        public subscript(name: String) -> Column? {
+            columns.first { $0.name == name }
+        }
+
+        public mutating func replaceSubrange(_ range: Range<Int>, with newColumns: some Collection<Column>) {
+            columns.replaceSubrange(range, with: newColumns)
+        }
+
+        // Forwarded so they keep `Array`'s speed; the defaults would go through `replaceSubrange`
+        // (and `reserveCapacity` would do nothing).
+        public mutating func append(_ column: Column) {
+            columns.append(column)
+        }
+
+        public mutating func reserveCapacity(_ minimumCapacity: Int) {
+            columns.reserveCapacity(minimumCapacity)
+        }
+    }
 
     /// The definition of a column: the same for every row of a table.
     public struct Column: Sendable, Hashable {
@@ -135,7 +181,7 @@ extension Row: ExpressibleByDictionaryLiteral {
     /// Untyped schema in literal order. Duplicate names trap, like a `Dictionary` literal.
     public init(dictionaryLiteral elements: (String, Value)...) {
         precondition(Set(elements.map { $0.0 }).count == elements.count, "Duplicate column names in a Row literal.")
-        self.init(schema: elements.map { Column($0.0) }, values: elements.map { $0.1 })
+        self.init(schema: Schema(elements.map { Column($0.0) }), values: elements.map { $0.1 })
     }
 }
 
