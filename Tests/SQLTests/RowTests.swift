@@ -29,5 +29,6 @@ import Testing
     #expect(row.count == 2)
     #expect(row.map(\.column.name) == ["id", "name"])
     #expect(row.map(\.value) == [.integer(1), .text("Ada")])
-    #expect(row[1] == Row.Field(column: Row.Column("name"), value: .text("Ada")) )
+    #expect(row[1].column == Row.Column("name"))
+    #expect(row[1].value == .text("Ada"))
 }
