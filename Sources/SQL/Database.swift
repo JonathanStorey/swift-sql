@@ -5,6 +5,7 @@ import CSQLite
 #endif
 public import Foundation
 import Synchronization
+import Versioning
 
 /// A connection to a SQLite database, in a file or in memory.
 ///
@@ -16,6 +17,8 @@ import Synchronization
 public final class Database: Sendable {
     /// The SQLite connection, or nil once closed.
     private let connection: Mutex<OpaquePointer?>
+    /// The schema of each table, kept apart from the connection so inferring one never blocks the database.
+    let registered: Mutex<Schemas> = Mutex([:])
 
     /// Opens the database file at `url`, creating it if it does not exist.
     public convenience init(at url: URL) throws {
