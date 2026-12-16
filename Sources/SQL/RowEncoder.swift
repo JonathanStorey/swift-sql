@@ -37,9 +37,7 @@ public struct RowEncoder {
 
     public func encode<T: Encodable>(_ value: T) throws -> Row {
         let type: ObjectIdentifier = ObjectIdentifier(T.self)
-        let schema: Row.Schema? = Self.schemas.withLock { (schemas: inout [ObjectIdentifier: Row.Schema]) -> Row.Schema? in
-            schemas[type]
-        }
+        let schema: Row.Schema? = Self.schemas.withLock { schemas in schemas[type] }
         let encoding: RowEncoding = RowEncoding(type: T.self, schema: schema, jsonEncoder: jsonEncoder)
         do {
             try value.encode(to: encoding)
@@ -54,9 +52,7 @@ public struct RowEncoder {
         }
         // A schema that ran out of keys early still describes the columns that were encoded.
         let columns: Row.Schema = encoding.schema.map { Array($0.prefix(encoding.values.count)) } ?? encoding.columns
-        Self.schemas.withLock { (schemas: inout [ObjectIdentifier: Row.Schema]) -> Void in
-            schemas[type] = columns
-        }
+        Self.schemas.withLock { schemas in schemas[type] = columns }
         return Row(columns: columns, values: encoding.values)
     }
 }
