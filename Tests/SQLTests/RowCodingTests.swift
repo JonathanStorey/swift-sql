@@ -154,3 +154,67 @@ import Testing
     let row: Row = ["value": "text"]
     #expect(throws: DecodingError.self) { try RowDecoder().decode(Number.self, from: row) }
 }
+
+@Test func rowsOfOneTypeShareTheirSchema() throws {
+    var other: User = user
+    other.id = UUID()
+    other.nickname = "Countess"
+    let first: Row = try RowEncoder().encode(user)
+    let second: Row = try RowEncoder().encode(other)
+    #expect(first.columns == second.columns)
+    // The second row reuses the first row's columns buffer instead of building its own.
+    let firstBuffer: UnsafePointer<Row.Column>? = first.columns.withUnsafeBufferPointer { $0.baseAddress }
+    let secondBuffer: UnsafePointer<Row.Column>? = second.columns.withUnsafeBufferPointer { $0.baseAddress }
+    #expect(firstBuffer == secondBuffer)
+}
+
+@Test func schemaFollowsTheKeysActuallyEncoded() throws {
+    // A custom encode(to:) whose keys change with the value: each row must describe its own keys.
+    struct Flexible: Encodable {
+        enum Key: CodingKey { case a, b, c }
+        var reversed: Bool
+        var includesB: Bool
+
+        func encode(to encoder: any Encoder) throws {
+            var container: KeyedEncodingContainer<Key> = encoder.container(keyedBy: Key.self)
+            if reversed {
+                try container.encode(3, forKey: .c)
+                try container.encode(1, forKey: .a)
+            } else {
+                try container.encode(1, forKey: .a)
+                if includesB { try container.encode(2, forKey: .b) }
+                try container.encode(3, forKey: .c)
+            }
+        }
+    }
+    let encoder: RowEncoder = RowEncoder()
+    #expect(try encoder.encode(Flexible(reversed: false, includesB: true)).columns.map(\.name) == ["a", "b", "c"])
+    #expect(try encoder.encode(Flexible(reversed: false, includesB: false)).columns.map(\.name) == ["a", "c"])
+    #expect(try encoder.encode(Flexible(reversed: true, includesB: false)).columns.map(\.name) == ["c", "a"])
+    #expect(try encoder.encode(Flexible(reversed: false, includesB: true)).values == [1, 2, 3])
+}
+
+@Test func valueThatDoesNotFitTheSchemaRebuildsIt() throws {
+    // A custom optional-like column: NULL first (no NOT NULL), then a value; then a type whose column holds JSON
+    // in one row and text in another.
+    struct Shifting: Encodable {
+        enum Key: CodingKey { case value }
+        var json: Bool
+
+        func encode(to encoder: any Encoder) throws {
+            var container: KeyedEncodingContainer<Key> = encoder.container(keyedBy: Key.self)
+            if json {
+                try container.encode(["x"], forKey: .value)
+            } else {
+                try container.encode("x", forKey: .value)
+            }
+        }
+    }
+    let encoder: RowEncoder = RowEncoder()
+    let text: Row = try encoder.encode(Shifting(json: false))
+    let json: Row = try encoder.encode(Shifting(json: true))
+    #expect(text.values == [.text("x")])
+    #expect(json.values == [.json(#"["x"]"#)])
+    #expect(json.columns[0].options.contains(.json))
+    #expect(!text.columns[0].options.contains(.json))
+}

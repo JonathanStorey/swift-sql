@@ -26,6 +26,12 @@ public struct Row: Sendable, Hashable {
         case date(Date)
     }
 
+    /// The columns of a row, in order: what a table needs to know about its rows.
+    ///
+    /// A plain array, named for its role. ``RowEncoder`` learns one per Swift type and shares it with every row
+    /// of that type.
+    public typealias Schema = [Column]
+
     /// The definition of a column: the same for every row of a table.
     public struct Column: Sendable, Hashable {
         /// SQLite's declared column types. A column without one is untyped, which SQLite allows.
@@ -74,7 +80,7 @@ public struct Row: Sendable, Hashable {
     }
 
     /// Always the same length as `values`.
-    public private(set) var columns: [Column]
+    public private(set) var columns: Schema
     public private(set) var values: [Value]
 
     public init() {
@@ -83,7 +89,7 @@ public struct Row: Sendable, Hashable {
     }
 
     /// - Precondition: `columns.count == values.count`.
-    public init(columns: [Column], values: [Value]) {
+    public init(columns: Schema, values: [Value]) {
         precondition(columns.count == values.count, "A row needs exactly one value per column.")
         self.columns = columns
         self.values = values

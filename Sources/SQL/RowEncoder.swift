@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// Encodes a flat `Encodable` value into a ``Row``, one column per top-level key.
 ///
@@ -18,6 +19,14 @@ import Foundation
 /// type with no native column (anything but the types above) gets the same column, so its rows match. Its JSON uses sorted keys
 /// and Date's own representation, matching ``RowDecoder``.
 public struct RowEncoder {
+    /// Each type's schema, learned from its first encoded value and shared by every later row of that type.
+    ///
+    /// Static because a schema depends only on the type, not on any encoder or database. Later encodes of the type
+    /// only produce values, checking each key against the schema; anything that does not match (a custom
+    /// `encode(to:)` with different keys, a NULL in a `NOT NULL` column) falls back to the full path, whose result
+    /// replaces the schema. The lock is held only for a dictionary lookup or store, never while encoding.
+    private static let schemas: Mutex<[ObjectIdentifier: Row.Schema]> = Mutex([:])
+
     /// Shared by every nested value this encoder stores as JSON; creating one per value is costly.
     private let jsonEncoder: JSONEncoder
 
@@ -27,14 +36,28 @@ public struct RowEncoder {
     }
 
     public func encode<T: Encodable>(_ value: T) throws -> Row {
-        let encoding: RowEncoding = RowEncoding(isIdentifiable: value is any Identifiable, jsonEncoder: jsonEncoder)
+        let type: ObjectIdentifier = ObjectIdentifier(T.self)
+        let schema: Row.Schema? = Self.schemas.withLock { (schemas: inout [ObjectIdentifier: Row.Schema]) -> Row.Schema? in
+            schemas[type]
+        }
+        let encoding: RowEncoding = RowEncoding(type: T.self, schema: schema, jsonEncoder: jsonEncoder)
         do {
             try value.encode(to: encoding)
         } catch is NestedContainer {
             // Only reaches here when the value itself is not keyed, or nests outside a column.
             throw EncodingError.invalidValue(value, .init(codingPath: [], debugDescription: "A row must be a keyed container of columns; nesting is only supported inside a column."))
         }
-        return Row(columns: encoding.columns, values: encoding.values)
+
+        // Every key matched the schema: the row shares it.
+        if let schema: Row.Schema = encoding.schema, encoding.values.count == schema.count {
+            return Row(columns: schema, values: encoding.values)
+        }
+        // A schema that ran out of keys early still describes the columns that were encoded.
+        let columns: Row.Schema = encoding.schema.map { Array($0.prefix(encoding.values.count)) } ?? encoding.columns
+        Self.schemas.withLock { (schemas: inout [ObjectIdentifier: Row.Schema]) -> Void in
+            schemas[type] = columns
+        }
+        return Row(columns: columns, values: encoding.values)
     }
 }
 
@@ -44,22 +67,30 @@ private struct NestedContainer: Error {}
 
 /// The top-level `Encoder`. A row is keyed by column, so only `container(keyedBy:)` succeeds.
 private final class RowEncoding: Encoder {
-    let isIdentifiable: Bool
+    /// The encoded type, to find out (only on the full path) whether `id` is its primary key.
+    let type: Any.Type
+    /// The type's known schema while every key so far has matched it; `nil` once encoding takes the full path.
+    var schema: Row.Schema?
     let jsonEncoder: JSONEncoder
-    var columns: [Row.Column] = []
+    /// Built on the full path only; with a schema, the row uses the schema's columns.
+    var columns: Row.Schema = []
     var values: [Row.Value] = []
     /// Encodes every column in turn, reset before each one: one allocation per row instead of one per column.
     let column: ColumnEncoding
     let codingPath: [any CodingKey] = []
     let userInfo: [CodingUserInfoKey: Any] = [:]
 
-    init(isIdentifiable: Bool, jsonEncoder: JSONEncoder) {
-        self.isIdentifiable = isIdentifiable
+    /// Whether `id` is the primary key. A runtime conformance check, so only made when a schema is being built.
+    lazy var isIdentifiable: Bool = type is any Identifiable.Type
+
+    init(type: Any.Type, schema: Row.Schema?, jsonEncoder: JSONEncoder) {
+        self.type = type
+        self.schema = schema
         self.jsonEncoder = jsonEncoder
         column = ColumnEncoding(jsonEncoder: jsonEncoder)
-        // Room for typical rows up front, instead of regrowing each array four or five times while appending.
-        columns.reserveCapacity(16)
-        values.reserveCapacity(16)
+        // Room up front, instead of regrowing the arrays four or five times while appending.
+        values.reserveCapacity(schema?.count ?? 16)
+        if schema == nil { columns.reserveCapacity(16) }
     }
 
     func container<Key: CodingKey>(keyedBy type: Key.Type) -> KeyedEncodingContainer<Key> {
@@ -90,15 +121,46 @@ private struct RowKeyedEncodingContainer<Key: CodingKey>: KeyedEncodingContainer
     private func append<T: Encodable>(_ value: T, forKey key: Key, affinity: Row.Column.Affinity? = nil, isJSON: Bool = false) throws {
         guard let encoding else { throw NestedContainer() }
         let name: String = key.stringValue
-        guard !encoding.columns.contains(where: { $0.name == name }) else {
+        let column: ColumnEncoding = encoding.column
+        let position: Int = encoding.values.count
+
+        // With a known schema, the column at this position must have this key's name. If it does not, the columns
+        // so far are copied from the schema, and this key and the rest take the full path.
+        var known: Row.Column? = nil
+        if let schema: Row.Schema = encoding.schema {
+            if position < schema.count, schema[position].name == name {
+                known = schema[position]
+            } else {
+                encoding.columns = Array(schema.prefix(position))
+                encoding.schema = nil
+            }
+        }
+        // Names in a schema are unique, so only the full path can meet a duplicate.
+        if known == nil, encoding.columns.contains(where: { $0.name == name }) {
             throw EncodingError.invalidValue(value, .init(codingPath: codingPath + [key], debugDescription: "Column \(name) was encoded twice."))
         }
 
-        let column: ColumnEncoding = encoding.column
+        // Encoded exactly once on either path, so a value's `encode(to:)` never runs twice.
         column.reset(key: key)
         try column.encode(value)
         guard let rowValue: Row.Value = column.value else {
             throw EncodingError.invalidValue(value, .init(codingPath: codingPath + [key], debugDescription: "No value was encoded for column \(name)."))
+        }
+
+        // Fast path: the value fits the known column (no NULL in a NOT NULL column, JSON only in a JSON column),
+        // so the row needs only the value. Otherwise the schema no longer describes this row: switch to the full path.
+        if let known: Row.Column = known, let schema: Row.Schema = encoding.schema {
+            let fits: Bool = switch rowValue {
+            case .null: !known.options.contains(.notNull)
+            case .json: known.options.contains(.json)
+            default: !known.options.contains(.json)
+            }
+            if fits {
+                encoding.values.append(rowValue)
+                return
+            }
+            encoding.columns = Array(schema.prefix(position))
+            encoding.schema = nil
         }
 
         var options: Row.Column.Options = column.options
