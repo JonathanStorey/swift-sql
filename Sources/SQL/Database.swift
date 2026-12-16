@@ -80,6 +80,7 @@ extension Database {
         // Everything the caller supplies runs here, before the lock: iterating the sequence (which may be lazy) and
         // each value's `encode(to:)`. Code under the lock is only this file's, so a caller can never re-enter the
         // lock (a crash on Apple platforms, a deadlock on Linux), and the lock is held only for SQLite's own work.
+        let probeStart: ContinuousClock.Instant = .now
         let encoder: RowEncoder = RowEncoder()
         // `String(describing:)` costs about a microsecond, so each type's name is computed once per call.
         var typeNames: [ObjectIdentifier: String] = [:]
@@ -96,6 +97,15 @@ extension Database {
             }
         }
 
+        let probeEncoded: ContinuousClock.Instant = .now
+        var probeInsert: Duration = .zero
+        var probeCommit: Duration = .zero
+        defer {
+            if ProcessInfo.processInfo.environment["BENCHMARK"] != nil, rows.count > 1000 {
+                let n: Int = rows.count
+                print("PROBE encode \(((probeEncoded - probeStart) / n) / .nanoseconds(1)) ns/row, insert \((probeInsert / n) / .nanoseconds(1)) ns/row, commit \((probeCommit / n) / .nanoseconds(1)) ns/row, total \(((ContinuousClock.now - probeStart) / n) / .nanoseconds(1)) ns/row")
+            }
+        }
         try state.withLock { state in
             // Tables created by this transaction are forgotten again if it rolls back.
             let tables: Set<String> = state.tables
@@ -103,10 +113,14 @@ extension Database {
             // with SQLITE_BUSY when another connection is writing). The busy timeout makes it wait for that connection.
             try state.execute("BEGIN IMMEDIATE")
             do {
+                let a: ContinuousClock.Instant = .now
                 for (table, row) in rows {
                     try state.insert(row, into: table)
                 }
+                let b: ContinuousClock.Instant = .now
                 try state.execute("COMMIT")
+                probeInsert = b - a
+                probeCommit = .now - b
             } catch {
                 // Some failures (SQLITE_FULL, SQLITE_IOERR, SQLITE_NOMEM) already rolled back; then this is a no-op.
                 _ = sqlite3_exec(state.connection, "ROLLBACK", nil, nil, nil)
