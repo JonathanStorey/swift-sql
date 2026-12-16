@@ -8,10 +8,13 @@ import Foundation
 /// throws `DecodingError.valueNotFound`. Values convert back the same way ``RowEncoder`` stores them,
 /// including nested values from ``Row/Value/json(_:)`` columns.
 public struct RowDecoder {
+    /// Shared by every nested JSON value this decoder reads; creating one per value is costly.
+    private let jsonDecoder: JSONDecoder = JSONDecoder()
+
     public init() {}
 
     public func decode<T: Decodable>(_ type: T.Type, from row: Row) throws -> T {
-        try T(from: RowDecoding(row: row))
+        try T(from: RowDecoding(row: row, jsonDecoder: jsonDecoder))
     }
 }
 
@@ -26,8 +29,11 @@ private final class RowDecoding: Decoder {
     /// The index of the most recently found column; `-1` before the first lookup.
     private var lastIndex: Int = -1
 
-    init(row: Row) {
+    let jsonDecoder: JSONDecoder
+
+    init(row: Row, jsonDecoder: JSONDecoder) {
         self.row = row
+        self.jsonDecoder = jsonDecoder
     }
 
     /// The index of the column named `name`, or `nil` when the row has no such column.
@@ -80,7 +86,7 @@ private struct RowKeyedDecodingContainer<Key: CodingKey>: KeyedDecodingContainer
 
     /// A missing column reads as `.null`.
     private func column(_ key: Key) -> ColumnDecoding {
-        ColumnDecoding(value: value(key) ?? .null, key: key)
+        ColumnDecoding(value: value(key) ?? .null, key: key, jsonDecoder: decoding.jsonDecoder)
     }
 
     func decode(_ type: Bool.Type, forKey key: Key) throws -> Bool { try column(key).decode(type) }
@@ -121,6 +127,7 @@ private struct RowKeyedDecodingContainer<Key: CodingKey>: KeyedDecodingContainer
 private struct ColumnDecoding: Decoder, SingleValueDecodingContainer {
     let value: Row.Value
     let key: any CodingKey
+    let jsonDecoder: JSONDecoder
     /// Built only when read, which in practice means only when reporting an error.
     var codingPath: [any CodingKey] { [key] }
     var userInfo: [CodingUserInfoKey: Any] { [:] }
@@ -241,7 +248,7 @@ private struct ColumnDecoding: Decoder, SingleValueDecodingContainer {
         default:
             // Nested values were stored as JSON by RowEncoder.
             if case .json(let json) = value {
-                return try JSONDecoder().decode(T.self, from: Data(json.utf8))
+                return try jsonDecoder.decode(T.self, from: Data(json.utf8))
             }
             return try T(from: self)
         }

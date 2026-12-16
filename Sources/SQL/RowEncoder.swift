@@ -17,10 +17,16 @@ import Foundation
 /// is stored as a ``Row/Value/json(_:)`` column with `.blob` affinity. Its JSON uses sorted keys
 /// and Date's own representation, matching ``RowDecoder``.
 public struct RowEncoder {
-    public init() {}
+    /// Shared by every nested value this encoder stores as JSON; creating one per value is costly.
+    private let jsonEncoder: JSONEncoder
+
+    public init() {
+        jsonEncoder = JSONEncoder()
+        jsonEncoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+    }
 
     public func encode<T: Encodable>(_ value: T) throws -> Row {
-        let encoding: RowEncoding = RowEncoding(isIdentifiable: value is any Identifiable)
+        let encoding: RowEncoding = RowEncoding(isIdentifiable: value is any Identifiable, jsonEncoder: jsonEncoder)
         try value.encode(to: encoding)
         return Row(columns: encoding.columns, values: encoding.values)
     }
@@ -29,13 +35,15 @@ public struct RowEncoder {
 /// The top-level `Encoder`. A row is keyed by column, so only `container(keyedBy:)` succeeds.
 private final class RowEncoding: Encoder {
     let isIdentifiable: Bool
+    let jsonEncoder: JSONEncoder
     var columns: [Row.Column] = []
     var values: [Row.Value] = []
     let codingPath: [any CodingKey] = []
     let userInfo: [CodingUserInfoKey: Any] = [:]
 
-    init(isIdentifiable: Bool) {
+    init(isIdentifiable: Bool, jsonEncoder: JSONEncoder) {
         self.isIdentifiable = isIdentifiable
+        self.jsonEncoder = jsonEncoder
     }
 
     func container<Key: CodingKey>(keyedBy type: Key.Type) -> KeyedEncodingContainer<Key> {
@@ -72,7 +80,7 @@ private struct RowKeyedEncodingContainer<Key: CodingKey>: KeyedEncodingContainer
             throw EncodingError.invalidValue(value, .init(codingPath: path, debugDescription: "Column \(name) was encoded twice."))
         }
 
-        let column: ColumnEncoding = ColumnEncoding(codingPath: path)
+        let column: ColumnEncoding = ColumnEncoding(codingPath: path, jsonEncoder: encoding.jsonEncoder)
         try column.encode(value)
         guard let rowValue: Row.Value = column.value else {
             throw EncodingError.invalidValue(value, .init(codingPath: path, debugDescription: "No value was encoded for column \(name)."))
@@ -159,8 +167,12 @@ final class ColumnEncoding: Encoder, SingleValueEncodingContainer, UnkeyedEncodi
     /// Unkeyed containers are never supported, so nothing is ever counted.
     var count: Int { 0 }
 
-    init(codingPath: [any CodingKey], isSupported: Bool = true) {
+    /// Stores nested values as JSON; `nil` only for unsupported containers, which never store anything.
+    private let jsonEncoder: JSONEncoder?
+
+    init(codingPath: [any CodingKey], jsonEncoder: JSONEncoder? = nil, isSupported: Bool = true) {
         self.codingPath = codingPath
+        self.jsonEncoder = jsonEncoder
         self.isSupported = isSupported
     }
 
@@ -265,10 +277,8 @@ final class ColumnEncoding: Encoder, SingleValueEncodingContainer, UnkeyedEncodi
                 // The value needs a nested container; it is stored as JSON below.
             }
             // `self.value` is already set when a wrapper such as `Optional` re-entered and stored the JSON.
-            if isNested && self.value == nil {
-                let encoder: JSONEncoder = JSONEncoder()
-                encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-                try store(.json(String(decoding: try encoder.encode(value), as: UTF8.self)), affinity: .blob)
+            if isNested && self.value == nil, let jsonEncoder {
+                try store(.json(String(decoding: try jsonEncoder.encode(value), as: UTF8.self)), affinity: .blob)
             }
         }
     }
