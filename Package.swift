@@ -26,7 +26,8 @@ let package = Package(
         ),
         .testTarget(
             name: "SQLTests",
-            dependencies: ["SQL"],
+            // The tests read back what Database wrote through their own SQLite connection.
+            dependencies: ["SQL", .target(name: "CSQLite", condition: .when(platforms: [.linux]))],
             swiftSettings: swiftSettings
         ),
     ],

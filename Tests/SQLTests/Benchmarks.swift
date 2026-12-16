@@ -6,6 +6,7 @@ import Testing
 /// Shared CI runners swing by 30% or more between runs, so track the ratio, not the absolute time.
 ///
 /// `User` is a typical flat row; `AllTypes` covers every supported value, including dates and nested JSON.
+/// `insert` measures a whole `Database` write path in one transaction.
 ///
 /// Opt in with `BENCHMARK=1`; run in release for real numbers:
 ///
@@ -21,6 +22,25 @@ struct Benchmarks {
 
     @Test func allTypes() throws {
         try measure(SQLTests.allTypes)
+    }
+
+    /// Inserts `count` users into a fresh in-memory database in one transaction, next to encoding them alone,
+    /// so the ratio is the cost SQLite adds on top of `RowEncoder`.
+    @Test func insert() throws {
+        let operations: [Database.Operation] = (0..<count).map { (_: Int) -> Database.Operation in
+            var value: User = SQLTests.user
+            value.id = UUID()  // Distinct primary keys.
+            return .insert(value)
+        }
+        let values: [User] = Array(repeating: SQLTests.user, count: count)
+        let rowEncoder: RowEncoder = RowEncoder()
+        var size: Int = 0
+
+        let insert: Duration = try fastest { try Database().perform(operations) }
+        let encode: Duration = try fastest { for value: User in values { size += try rowEncoder.encode(value).count } }
+
+        report("User insert", insert, against: "RowEncoder", encode)
+        #expect(size > 0)
     }
 
     /// Encodes and decodes `count` copies of `value` with the row coders and the JSON coders, then reports both.
