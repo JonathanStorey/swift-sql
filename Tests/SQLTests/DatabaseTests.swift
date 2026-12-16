@@ -108,7 +108,7 @@ struct DatabaseTests {
     }
 
     @Test func concurrentWritersAllCommit() throws {
-        try withDatabase { (database: Database, path: String) in
+        try withDatabase { (database: Database, path: String) throws in
             DispatchQueue.concurrentPerform(iterations: 8) { (_: Int) in
                 let operations: [Database.Operation] = (0..<100).map { (_: Int) -> Database.Operation in
                     var value: User = user
