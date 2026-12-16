@@ -40,6 +40,9 @@ public final class Database: Sendable {
 
         // From here on, `State.deinit` closes the connection if anything throws.
         let state: State = State(connection: handle)
+        // When another connection (another `Database`, process, widget or extension) holds the write lock, SQLite
+        // retries for up to 5 seconds before failing with SQLITE_BUSY, instead of failing at once.
+        sqlite3_busy_timeout(handle, 5_000)
         // In-memory databases ignore WAL and stay in "memory" mode, which is not an error.
         try state.execute("PRAGMA journal_mode = WAL")
         self.state = Mutex(state)
@@ -69,23 +72,36 @@ extension Database {
     /// Either every operation is applied or, if any throws, none are. One transaction is also the fast path:
     /// outside a transaction SQLite commits (and syncs to disk) after every statement.
     ///
+    /// Concurrent calls wait for each other: transactions never interleave, but the order in which waiting callers
+    /// run is not guaranteed. To order writes, put them in one call.
+    ///
     /// - Throws: ``SQLError`` from SQLite, or `EncodingError` from encoding a value. Nothing is written either way.
     public func perform(_ operations: some Sequence<Operation>) throws {
+        // Everything the caller supplies runs here, before the lock: iterating the sequence (which may be lazy) and
+        // each value's `encode(to:)`. Code under the lock is only this file's, so a caller can never re-enter the
+        // lock (a crash on Apple platforms, a deadlock on Linux), and the lock is held only for SQLite's own work.
+        let encoder: RowEncoder = RowEncoder()
+        let rows: [(table: String, row: Row)] = try operations.map { (operation: Operation) -> (table: String, row: Row) in
+            switch operation {
+            case .insert(let value, let table):
+                let row: Row = try encoder.encode(value)
+                return (table ?? String(describing: type(of: value)), row)
+            }
+        }
+
         try state.withLock { state in
             // Tables created by this transaction are forgotten again if it rolls back.
             let tables: Set<String> = state.tables
             // IMMEDIATE takes the write lock now, instead of upgrading from a read lock mid-transaction (which can fail
-            // with SQLITE_BUSY when another connection is writing).
+            // with SQLITE_BUSY when another connection is writing). The busy timeout makes it wait for that connection.
             try state.execute("BEGIN IMMEDIATE")
             do {
-                for operation: Operation in operations {
-                    switch operation {
-                    case .insert(let value, let table):
-                        try state.insert(value, into: table)
-                    }
+                for (table, row) in rows {
+                    try state.insert(row, into: table)
                 }
                 try state.execute("COMMIT")
             } catch {
+                // Some failures (SQLITE_FULL, SQLITE_IOERR, SQLITE_NOMEM) already rolled back; then this is a no-op.
                 _ = sqlite3_exec(state.connection, "ROLLBACK", nil, nil, nil)
                 state.tables = tables
                 throw error
@@ -114,9 +130,6 @@ extension Database {
         /// Tables known to exist, so `CREATE TABLE IF NOT EXISTS` runs once per table per connection.
         var tables: Set<String> = []
 
-        /// Shared by every insert. Lives here so it is only used under the lock.
-        let encoder: RowEncoder = RowEncoder()
-
         /// Stores JSON as binary JSONB when SQLite supports it (3.45+), otherwise as minified text.
         /// Apple ships 3.43 on iOS 18 and macOS 15. Either form reads back through `json(column)`.
         let storesJSONB: Bool = sqlite3_libversion_number() >= 3_045_000
@@ -138,11 +151,8 @@ extension Database {
             guard code == SQLITE_OK else { throw SQLError(code: code, connection: connection) }
         }
 
-        /// Encodes `value` and inserts it into `table` (default: its type name), creating the table on first sight.
-        mutating func insert(_ value: any Encodable, into table: String?) throws {
-            let row: Row = try encoder.encode(value)
-            let table: String = table ?? String(describing: type(of: value))
-
+        /// Inserts an encoded row into `table`, creating the table on first sight.
+        mutating func insert(_ row: Row, into table: String) throws {
             if !tables.contains(table) {
                 // Column definitions come straight from the encoded row: affinity and constraints per column.
                 let definitions: [String] = row.columns.map { (column: Row.Column) -> String in

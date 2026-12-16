@@ -86,6 +86,68 @@ struct DatabaseTests {
         }
     }
 
+    @Test func encodingMayUseTheDatabase() throws {
+        // A value whose encode(to:) writes to the same database. Encoding runs before the lock is taken, so the inner
+        // perform completes on its own instead of re-entering the lock.
+        struct Reentrant: Encodable, Sendable {
+            let database: Database
+
+            func encode(to encoder: any Encoder) throws {
+                try database.perform(.insert(user))
+                var container: SingleValueEncodingContainer = encoder.singleValueContainer()
+                try container.encode(1)
+            }
+        }
+        struct Wrapper: Encodable, Sendable {
+            let value: Reentrant
+        }
+
+        try withDatabase { (database: Database, path: String) in
+            try database.perform(.insert(Wrapper(value: Reentrant(database: database))))
+            #expect(try scalar("SELECT count(*) FROM User", in: path) == "1")
+            #expect(try scalar("SELECT count(*) FROM Wrapper", in: path) == "1")
+        }
+    }
+
+    @Test func concurrentWritersAllCommit() throws {
+        try withDatabase { (database: Database, path: String) in
+            DispatchQueue.concurrentPerform(iterations: 8) { (_: Int) in
+                let operations: [Database.Operation] = (0..<100).map { (_: Int) -> Database.Operation in
+                    var value: User = user
+                    value.id = UUID()
+                    return .insert(value)
+                }
+                do {
+                    try database.perform(operations)
+                } catch {
+                    Issue.record(error)
+                }
+            }
+            #expect(try scalar("SELECT count(*) FROM User", in: path) == "800")
+        }
+    }
+
+    @Test func waitsForAnotherConnectionsWriteLock() throws {
+        try withDatabase { (database: Database, path: String) in
+            // A second connection takes the write lock and releases it 200 ms later.
+            var handle: OpaquePointer? = nil
+            #expect(sqlite3_open_v2(path, &handle, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK)
+            nonisolated(unsafe) let other: OpaquePointer? = handle
+            defer { sqlite3_close_v2(other) }
+            #expect(sqlite3_exec(other, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK)
+            let released: DispatchSemaphore = DispatchSemaphore(value: 0)
+            DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(200)) {
+                sqlite3_exec(other, "COMMIT", nil, nil, nil)
+                released.signal()
+            }
+
+            // Without the busy timeout this would fail at once with SQLITE_BUSY.
+            try database.perform(.insert(user))
+            released.wait()
+            #expect(try scalar("SELECT count(*) FROM User", in: path) == "1")
+        }
+    }
+
     /// Opens a `Database` in a fresh temporary directory, which is removed afterwards along with the WAL files.
     private func withDatabase(_ body: (Database, String) throws -> Void) throws {
         let directory: URL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
