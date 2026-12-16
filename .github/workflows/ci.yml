@@ -11,6 +11,7 @@ jobs:
     container: swift:6.2
     steps:
       - uses: actions/checkout@v4
+      - run: apt-get update && apt-get install -y libsqlite3-dev
       - run: swift build --build-tests
       - run: swift test --skip-build
       - run: BENCHMARK=1 swift test -c release --filter Benchmarks
