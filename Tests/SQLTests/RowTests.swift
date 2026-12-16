@@ -3,7 +3,7 @@ import Testing
 
 @Test func literalKeepsColumnOrder() {
     let row: Row = ["id": 1, "name": "Ada", "score": 9.5, "isActive": true, "nickname": nil]
-    #expect(row.columns.map(\.name) == ["id", "name", "score", "isActive", "nickname"])
+    #expect(row.schema.map(\.name) == ["id", "name", "score", "isActive", "nickname"])
     #expect(row.values == [.integer(1), .text("Ada"), .real(9.5), .integer(1), .null])
 }
 
@@ -20,7 +20,7 @@ import Testing
     #expect(row.values == [.integer(2), .text("Ada")])
 
     row["id"] = nil
-    #expect(row.columns.map(\.name) == ["name"])
+    #expect(row.schema.map(\.name) == ["name"])
     #expect(row.values == [.text("Ada")])
 }
 

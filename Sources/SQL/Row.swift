@@ -7,7 +7,7 @@ public import Foundation
 ///     row["nickname"]   // .null: the column exists and is NULL
 ///     row["missing"]    // nil: the row has no such column
 ///
-/// Rows of the same table share one `columns` buffer through copy-on-write,
+/// Rows of the same table share one `schema` buffer through copy-on-write,
 /// so each row only stores its own `values`.
 public struct Row: Sendable, Hashable {
     /// A value in one of SQLite's five storage classes, plus two logical values, JSON and dates,
@@ -80,18 +80,18 @@ public struct Row: Sendable, Hashable {
     }
 
     /// Always the same length as `values`.
-    public private(set) var columns: Schema
+    public private(set) var schema: Schema
     public private(set) var values: [Value]
 
     public init() {
-        columns = []
+        schema = []
         values = []
     }
 
-    /// - Precondition: `columns.count == values.count`.
-    public init(columns: Schema, values: [Value]) {
-        precondition(columns.count == values.count, "A row needs exactly one value per column.")
-        self.columns = columns
+    /// - Precondition: `schema.count == values.count`.
+    public init(schema: Schema, values: [Value]) {
+        precondition(schema.count == values.count, "A row needs exactly one value per column.")
+        self.schema = schema
         self.values = values
     }
 
@@ -102,18 +102,18 @@ public struct Row: Sendable, Hashable {
     public subscript(name: String) -> Value? {
         get {
             // A linear scan on purpose: rows are narrow, and scanning a contiguous array beats hashing at that size.
-            columns.firstIndex { $0.name == name }.map { values[$0] }
+            schema.firstIndex { $0.name == name }.map { values[$0] }
         }
         set {
-            let index: Int? = columns.firstIndex { $0.name == name }
+            let index: Int? = schema.firstIndex { $0.name == name }
             switch (index, newValue) {
             case let (index?, value?):
                 values[index] = value
             case let (index?, nil):
-                columns.remove(at: index)
+                schema.remove(at: index)
                 values.remove(at: index)
             case let (nil, value?):
-                columns.append(Column(name))
+                schema.append(Column(name))
                 values.append(value)
             case (nil, nil):
                 break
@@ -127,15 +127,15 @@ extension Row: RandomAccessCollection {
     public var endIndex: Int { values.count }
 
     public subscript(position: Int) -> Field {
-        Field(column: columns[position], value: values[position])
+        Field(column: schema[position], value: values[position])
     }
 }
 
 extension Row: ExpressibleByDictionaryLiteral {
-    /// Untyped columns in literal order. Duplicate names trap, like a `Dictionary` literal.
+    /// Untyped schema in literal order. Duplicate names trap, like a `Dictionary` literal.
     public init(dictionaryLiteral elements: (String, Value)...) {
         precondition(Set(elements.map { $0.0 }).count == elements.count, "Duplicate column names in a Row literal.")
-        self.init(columns: elements.map { Column($0.0) }, values: elements.map { $0.1 })
+        self.init(schema: elements.map { Column($0.0) }, values: elements.map { $0.1 })
     }
 }
 

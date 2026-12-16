@@ -43,7 +43,7 @@ private final class RowDecoding: Decoder {
     /// `decode` sequence of an optional) and the one after it are checked first, making a whole row O(n).
     /// Any other order falls back to a scan.
     func index(of name: String) -> Int? {
-        let columns: [Row.Column] = row.columns
+        let columns: [Row.Column] = row.schema
         if lastIndex >= 0 && columns[lastIndex].name == name {
             return lastIndex
         }
@@ -74,7 +74,7 @@ private final class RowDecoding: Decoder {
 private struct RowKeyedDecodingContainer<Key: CodingKey>: KeyedDecodingContainerProtocol {
     let decoding: RowDecoding
     var codingPath: [any CodingKey] { [] }
-    var allKeys: [Key] { decoding.row.columns.compactMap { Key(stringValue: $0.name) } }
+    var allKeys: [Key] { decoding.row.schema.compactMap { Key(stringValue: $0.name) } }
 
     /// The column's value, or `nil` when the row has no such column.
     private func value(_ key: Key) -> Row.Value? {

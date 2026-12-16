@@ -48,12 +48,12 @@ public struct RowEncoder {
 
         // Every key matched the schema: the row shares it.
         if let schema: Row.Schema = encoding.schema, encoding.values.count == schema.count {
-            return Row(columns: schema, values: encoding.values)
+            return Row(schema: schema, values: encoding.values)
         }
         // A schema that ran out of keys early still describes the columns that were encoded.
         let columns: Row.Schema = encoding.schema.map { Array($0.prefix(encoding.values.count)) } ?? encoding.columns
         Self.schemas.withLock { schemas in schemas[type] = columns }
-        return Row(columns: columns, values: encoding.values)
+        return Row(schema: columns, values: encoding.values)
     }
 }
 

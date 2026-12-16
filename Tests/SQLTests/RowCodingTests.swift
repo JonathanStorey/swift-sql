@@ -4,7 +4,7 @@ import Testing
 
 @Test func encodesOneColumnPerPropertyInOrder() throws {
     let row: Row = try RowEncoder().encode(user)
-    #expect(row.columns.map(\.name) == ["id", "ssn", "firstName", "lastName", "nickname", "age", "isActive", "createdAt"])
+    #expect(row.schema.map(\.name) == ["id", "ssn", "firstName", "lastName", "nickname", "age", "isActive", "createdAt"])
     #expect(row.values == [
         .text("E621E1F8-C36C-495A-93FC-0C247A3E6E5F"),
         .text("123-45-6789"),
@@ -18,7 +18,7 @@ import Testing
 }
 
 @Test func recordsColumnFacts() throws {
-    let columns: [Row.Column] = try RowEncoder().encode(user).columns
+    let columns: [Row.Column] = try RowEncoder().encode(user).schema
     #expect(columns[0] == Row.Column("id", affinity: .text, options: [.primaryKey, .notNull]))
     #expect(columns[1] == Row.Column("ssn", affinity: .text, options: [.indexed, .notNull]))
     #expect(columns[4] == Row.Column("nickname", affinity: .text))
@@ -29,7 +29,7 @@ import Testing
 @Test func optionalWithValueIsNullable() throws {
     var nicknamed: User = user
     nicknamed.nickname = "Countess"
-    let column: Row.Column = try RowEncoder().encode(nicknamed).columns[4]
+    let column: Row.Column = try RowEncoder().encode(nicknamed).schema[4]
     #expect(column == Row.Column("nickname", affinity: .text))
 }
 
@@ -43,7 +43,7 @@ import Testing
         var status: Status?
         var bytes: Data?
     }
-    let columns: [Row.Column] = try RowEncoder().encode(Optionals()).columns
+    let columns: [Row.Column] = try RowEncoder().encode(Optionals()).schema
     #expect(columns.map(\.affinity) == [.text, .integer, .real, .text, .text, .blob])
     #expect(columns.allSatisfy { $0.options.isEmpty })
 }
@@ -52,7 +52,7 @@ import Testing
     enum Status: String, Codable { case active }
     struct Account: Codable, Equatable { var status: Status }
     let row: Row = try RowEncoder().encode(Account(status: .active))
-    #expect(row.columns == [Row.Column("status", affinity: .text, options: [.notNull])])
+    #expect(row.schema == [Row.Column("status", affinity: .text, options: [.notNull])])
     #expect(row.values == [.text("active")])
     #expect(try RowDecoder().decode(Account.self, from: row) == Account(status: .active))
 }
@@ -61,7 +61,7 @@ import Testing
     struct Price: Codable, Equatable { var amount: Decimal }
     let price: Price = Price(amount: Decimal(string: "12345678901234567890.123456789")!)
     let row: Row = try RowEncoder().encode(price)
-    #expect(row.columns == [Row.Column("amount", affinity: .text, options: [.notNull])])
+    #expect(row.schema == [Row.Column("amount", affinity: .text, options: [.notNull])])
     #expect(row.values == [.text("12345678901234567890.123456789")])
     #expect(try RowDecoder().decode(Price.self, from: row) == price)
 }
@@ -95,7 +95,7 @@ import Testing
     }
     let account: Account = Account(email: "ada@example.com", phone: nil)
     let row: Row = try RowEncoder().encode(account)
-    #expect(row.columns == [
+    #expect(row.schema == [
         Row.Column("email", affinity: .text, options: [.unique, .notNull]),
         Row.Column("phone", options: [.unique]),
     ])
@@ -142,10 +142,10 @@ import Testing
     #expect(row["missing"] == Row.Value.null)
     #expect(row["tags"] == .json(#"["a","b"]"#))
     #expect(row["scores"] == .json(#"{"math":90}"#))
-    #expect(row.columns[0] == Row.Column("address", affinity: .blob, options: [.notNull, .json]))
+    #expect(row.schema[0] == Row.Column("address", affinity: .blob, options: [.notNull, .json]))
     // A nil nested value gets the same column facts as a present one, so the rows of one type match.
-    #expect(row.columns[2] == Row.Column("missing", affinity: .blob, options: [.json]))
-    #expect(row.columns[1] == Row.Column("previous", affinity: .blob, options: [.json]))
+    #expect(row.schema[2] == Row.Column("missing", affinity: .blob, options: [.json]))
+    #expect(row.schema[1] == Row.Column("previous", affinity: .blob, options: [.json]))
     #expect(try RowDecoder().decode(Customer.self, from: row) == customer)
 }
 
@@ -161,10 +161,10 @@ import Testing
     other.nickname = "Countess"
     let first: Row = try RowEncoder().encode(user)
     let second: Row = try RowEncoder().encode(other)
-    #expect(first.columns == second.columns)
+    #expect(first.schema == second.schema)
     // The second row reuses the first row's columns buffer instead of building its own.
-    let firstBuffer: UnsafePointer<Row.Column>? = first.columns.withUnsafeBufferPointer { $0.baseAddress }
-    let secondBuffer: UnsafePointer<Row.Column>? = second.columns.withUnsafeBufferPointer { $0.baseAddress }
+    let firstBuffer: UnsafePointer<Row.Column>? = first.schema.withUnsafeBufferPointer { $0.baseAddress }
+    let secondBuffer: UnsafePointer<Row.Column>? = second.schema.withUnsafeBufferPointer { $0.baseAddress }
     #expect(firstBuffer == secondBuffer)
 }
 
@@ -188,9 +188,9 @@ import Testing
         }
     }
     let encoder: RowEncoder = RowEncoder()
-    #expect(try encoder.encode(Flexible(reversed: false, includesB: true)).columns.map(\.name) == ["a", "b", "c"])
-    #expect(try encoder.encode(Flexible(reversed: false, includesB: false)).columns.map(\.name) == ["a", "c"])
-    #expect(try encoder.encode(Flexible(reversed: true, includesB: false)).columns.map(\.name) == ["c", "a"])
+    #expect(try encoder.encode(Flexible(reversed: false, includesB: true)).schema.map(\.name) == ["a", "b", "c"])
+    #expect(try encoder.encode(Flexible(reversed: false, includesB: false)).schema.map(\.name) == ["a", "c"])
+    #expect(try encoder.encode(Flexible(reversed: true, includesB: false)).schema.map(\.name) == ["c", "a"])
     #expect(try encoder.encode(Flexible(reversed: false, includesB: true)).values == [1, 2, 3])
 }
 
@@ -215,6 +215,6 @@ import Testing
     let json: Row = try encoder.encode(Shifting(json: true))
     #expect(text.values == [.text("x")])
     #expect(json.values == [.json(#"["x"]"#)])
-    #expect(json.columns[0].options.contains(.json))
-    #expect(!text.columns[0].options.contains(.json))
+    #expect(json.schema[0].options.contains(.json))
+    #expect(!text.schema[0].options.contains(.json))
 }

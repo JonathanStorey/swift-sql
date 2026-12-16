@@ -160,7 +160,7 @@ extension Database {
         /// A prepared INSERT (`sqlite3_stmt *`) for one table, and the columns it was built for.
         struct Insert {
             let statement: OpaquePointer
-            let columns: [Row.Column]
+            let schema: Row.Schema
         }
 
         /// Runs SQL that takes no parameters and returns no rows (`BEGIN`, `COMMIT`, `CREATE …`, `PRAGMA …`).
@@ -173,7 +173,7 @@ extension Database {
         mutating func insert(_ row: Row, into table: String) throws {
             if !tables.contains(table) {
                 // Column definitions come straight from the encoded row: affinity and constraints per column.
-                let definitions: [String] = row.columns.map { (column: Row.Column) -> String in
+                let definitions: [String] = row.schema.map { (column: Row.Column) -> String in
                     var definition: String = column.name.sqlIdentifier
                     if let affinity: Row.Column.Affinity = column.affinity { definition += " \(affinity.rawValue)" }
                     if column.options.contains(.primaryKey) { definition += " PRIMARY KEY" }
@@ -183,7 +183,7 @@ extension Database {
                 }
                 try execute("CREATE TABLE IF NOT EXISTS \(table.sqlIdentifier) (\(definitions.joined(separator: ", ")))")
                 // Indexes are named "<table>_<column>".
-                for column: Row.Column in row.columns where column.options.contains(.indexed) {
+                for column: Row.Column in row.schema where column.options.contains(.indexed) {
                     let index: String = "\(table)_\(column.name)".sqlIdentifier
                     try execute("CREATE INDEX IF NOT EXISTS \(index) ON \(table.sqlIdentifier) (\(column.name.sqlIdentifier))")
                 }
@@ -193,14 +193,14 @@ extension Database {
             // Reuse the table's statement while rows keep its columns. Rows of one type normally have equal columns;
             // a type whose custom `encode(to:)` changes its keys gets a new statement when they change.
             let statement: OpaquePointer
-            if let cached: Insert = inserts[table], cached.columns == row.columns {
+            if let cached: Insert = inserts[table], cached.schema == row.schema {
                 statement = cached.statement
             } else {
                 // JSON columns go through jsonb(?) or json(?), which validate it and (for jsonb) convert it to binary.
                 // NULL passes through either one unchanged.
                 let function: String = storesJSONB ? "jsonb(?)" : "json(?)"
-                let names: String = row.columns.map(\.name.sqlIdentifier).joined(separator: ", ")
-                let placeholders: String = row.columns.map { (column: Row.Column) -> String in
+                let names: String = row.schema.map(\.name.sqlIdentifier).joined(separator: ", ")
+                let placeholders: String = row.schema.map { (column: Row.Column) -> String in
                     column.options.contains(.json) ? function : "?"
                 }.joined(separator: ", ")
                 let sql: String = "INSERT INTO \(table.sqlIdentifier) (\(names)) VALUES (\(placeholders))"
@@ -210,7 +210,7 @@ extension Database {
                 let code: Int32 = sqlite3_prepare_v3(connection, sql, -1, UInt32(SQLITE_PREPARE_PERSISTENT), &prepared, nil)
                 guard code == SQLITE_OK, let prepared else { throw SQLError(code: code, connection: connection) }
                 if let cached: Insert = inserts[table] { sqlite3_finalize(cached.statement) }
-                inserts[table] = Insert(statement: prepared, columns: row.columns)
+                inserts[table] = Insert(statement: prepared, schema: row.schema)
                 statement = prepared
             }
             // Leave the statement ready for its next use, whether or not this one succeeds.
