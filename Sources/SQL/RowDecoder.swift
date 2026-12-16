@@ -1,0 +1,188 @@
+import Foundation
+
+/// Decodes a `Decodable` value from a ``Row``, reading one column per top-level key.
+///
+///     let user: User = try RowDecoder().decode(User.self, from: row)
+///
+/// A missing column decodes like `NULL`, so `Optional` properties become `nil` and anything else
+/// throws `DecodingError.valueNotFound`. Values convert back the same way ``RowEncoder`` stores them.
+public struct RowDecoder {
+    public init() {}
+
+    public func decode<T: Decodable>(_ type: T.Type, from row: Row) throws -> T {
+        try T(from: RowDecoding(row: row))
+    }
+}
+
+/// The top-level `Decoder`. A row is keyed by column, so only `container(keyedBy:)` succeeds.
+private struct RowDecoding: Decoder {
+    let row: Row
+    let codingPath: [any CodingKey] = []
+    let userInfo: [CodingUserInfoKey: Any] = [:]
+
+    func container<Key: CodingKey>(keyedBy type: Key.Type) throws -> KeyedDecodingContainer<Key> {
+        KeyedDecodingContainer(RowKeyedDecodingContainer<Key>(row: row))
+    }
+
+    func unkeyedContainer() throws -> any UnkeyedDecodingContainer {
+        throw DecodingError.typeMismatch(Row.self, .init(codingPath: [], debugDescription: "A row can only be decoded as a keyed container."))
+    }
+
+    func singleValueContainer() throws -> any SingleValueDecodingContainer {
+        throw DecodingError.typeMismatch(Row.self, .init(codingPath: [], debugDescription: "A row can only be decoded as a keyed container."))
+    }
+}
+
+/// Reads one column per key. Every `decode` overload hands its column to a ``ColumnDecoding``.
+private struct RowKeyedDecodingContainer<Key: CodingKey>: KeyedDecodingContainerProtocol {
+    let row: Row
+    var codingPath: [any CodingKey] { [] }
+    var allKeys: [Key] { row.columns.compactMap { Key(stringValue: $0.name) } }
+
+    func contains(_ key: Key) -> Bool { row[key.stringValue] != nil }
+    func decodeNil(forKey key: Key) throws -> Bool { (row[key.stringValue] ?? .null) == .null }
+
+    /// A missing column reads as `.null`.
+    private func column(_ key: Key) -> ColumnDecoding {
+        ColumnDecoding(value: row[key.stringValue] ?? .null, codingPath: [key])
+    }
+
+    func decode(_ type: Bool.Type, forKey key: Key) throws -> Bool { try column(key).decode(type) }
+    func decode(_ type: String.Type, forKey key: Key) throws -> String { try column(key).decode(type) }
+    func decode(_ type: Double.Type, forKey key: Key) throws -> Double { try column(key).decode(type) }
+    func decode(_ type: Float.Type, forKey key: Key) throws -> Float { try column(key).decode(type) }
+    func decode(_ type: Int.Type, forKey key: Key) throws -> Int { try column(key).decode(type) }
+    func decode(_ type: Int8.Type, forKey key: Key) throws -> Int8 { try column(key).decode(type) }
+    func decode(_ type: Int16.Type, forKey key: Key) throws -> Int16 { try column(key).decode(type) }
+    func decode(_ type: Int32.Type, forKey key: Key) throws -> Int32 { try column(key).decode(type) }
+    func decode(_ type: Int64.Type, forKey key: Key) throws -> Int64 { try column(key).decode(type) }
+    func decode(_ type: UInt.Type, forKey key: Key) throws -> UInt { try column(key).decode(type) }
+    func decode(_ type: UInt8.Type, forKey key: Key) throws -> UInt8 { try column(key).decode(type) }
+    func decode(_ type: UInt16.Type, forKey key: Key) throws -> UInt16 { try column(key).decode(type) }
+    func decode(_ type: UInt32.Type, forKey key: Key) throws -> UInt32 { try column(key).decode(type) }
+    func decode(_ type: UInt64.Type, forKey key: Key) throws -> UInt64 { try column(key).decode(type) }
+    func decode<T: Decodable>(_ type: T.Type, forKey key: Key) throws -> T { try column(key).decode(type) }
+
+    func nestedContainer<NestedKey: CodingKey>(keyedBy type: NestedKey.Type, forKey key: Key) throws -> KeyedDecodingContainer<NestedKey> {
+        try column(key).container(keyedBy: type)
+    }
+
+    func nestedUnkeyedContainer(forKey key: Key) throws -> any UnkeyedDecodingContainer {
+        try column(key).unkeyedContainer()
+    }
+
+    func superDecoder() throws -> any Decoder {
+        throw DecodingError.typeMismatch(Row.self, .init(codingPath: [], debugDescription: "Rows do not support super decoders."))
+    }
+
+    func superDecoder(forKey key: Key) throws -> any Decoder {
+        throw DecodingError.typeMismatch(Row.self, .init(codingPath: [key], debugDescription: "Rows do not support super decoders."))
+    }
+}
+
+/// Decodes one column's value. It is its own single-value container, so `Optional` and ``Indexed``
+/// re-enter through `singleValueContainer()` and read the same column.
+private struct ColumnDecoding: Decoder, SingleValueDecodingContainer {
+    let value: Row.Value
+    let codingPath: [any CodingKey]
+    var userInfo: [CodingUserInfoKey: Any] { [:] }
+
+    // MARK: Decoder
+
+    func container<Key: CodingKey>(keyedBy type: Key.Type) throws -> KeyedDecodingContainer<Key> {
+        throw DecodingError.typeMismatch(type, .init(codingPath: codingPath, debugDescription: "A column cannot hold nested values."))
+    }
+
+    func unkeyedContainer() throws -> any UnkeyedDecodingContainer {
+        throw DecodingError.typeMismatch([Any].self, .init(codingPath: codingPath, debugDescription: "A column cannot hold arrays."))
+    }
+
+    func singleValueContainer() throws -> any SingleValueDecodingContainer {
+        self
+    }
+
+    // MARK: Values
+
+    /// `valueNotFound` for NULL, `typeMismatch` for any other storage class.
+    private func mismatch(_ type: Any.Type) -> DecodingError {
+        let context: DecodingError.Context = .init(codingPath: codingPath, debugDescription: "Expected \(type), found \(value).")
+        return value == .null ? .valueNotFound(type, context) : .typeMismatch(type, context)
+    }
+
+    /// Every integer type lands here, with an exact range check.
+    private func decode<I: FixedWidthInteger>(integer type: I.Type) throws -> I {
+        guard case .integer(let integer) = value else { throw mismatch(type) }
+        guard let result: I = I(exactly: integer) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: codingPath, debugDescription: "\(integer) does not fit in \(type)."))
+        }
+        return result
+    }
+
+    func decodeNil() -> Bool { value == .null }
+    func decode(_ type: Bool.Type) throws -> Bool { try decode(integer: Int64.self) != 0 }
+    func decode(_ type: Int.Type) throws -> Int { try decode(integer: type) }
+    func decode(_ type: Int8.Type) throws -> Int8 { try decode(integer: type) }
+    func decode(_ type: Int16.Type) throws -> Int16 { try decode(integer: type) }
+    func decode(_ type: Int32.Type) throws -> Int32 { try decode(integer: type) }
+    func decode(_ type: Int64.Type) throws -> Int64 { try decode(integer: type) }
+    func decode(_ type: UInt.Type) throws -> UInt { try decode(integer: type) }
+    func decode(_ type: UInt8.Type) throws -> UInt8 { try decode(integer: type) }
+    func decode(_ type: UInt16.Type) throws -> UInt16 { try decode(integer: type) }
+    func decode(_ type: UInt32.Type) throws -> UInt32 { try decode(integer: type) }
+    func decode(_ type: UInt64.Type) throws -> UInt64 { try decode(integer: type) }
+    func decode(_ type: Float.Type) throws -> Float { Float(try decode(Double.self)) }
+
+    func decode(_ type: Double.Type) throws -> Double {
+        switch value {
+        case .real(let real): real
+        case .integer(let integer): Double(integer)  // SQLite can hand back whole numbers as integers.
+        default: throw mismatch(type)
+        }
+    }
+
+    func decode(_ type: String.Type) throws -> String {
+        guard case .text(let text) = value else { throw mismatch(type) }
+        return text
+    }
+
+    /// Primitives requested generically (through `Optional` or a wrapper) are routed to their overloads,
+    /// and Foundation types are read back from their native column representation.
+    func decode<T: Decodable>(_ type: T.Type) throws -> T {
+        switch type {
+        case is Bool.Type: return try decode(Bool.self) as! T
+        case is String.Type: return try decode(String.self) as! T
+        case is Double.Type: return try decode(Double.self) as! T
+        case is Float.Type: return try decode(Float.self) as! T
+        case is Int.Type: return try decode(Int.self) as! T
+        case is Int8.Type: return try decode(Int8.self) as! T
+        case is Int16.Type: return try decode(Int16.self) as! T
+        case is Int32.Type: return try decode(Int32.self) as! T
+        case is Int64.Type: return try decode(Int64.self) as! T
+        case is UInt.Type: return try decode(UInt.self) as! T
+        case is UInt8.Type: return try decode(UInt8.self) as! T
+        case is UInt16.Type: return try decode(UInt16.self) as! T
+        case is UInt32.Type: return try decode(UInt32.self) as! T
+        case is UInt64.Type: return try decode(UInt64.self) as! T
+        case is [UInt8].Type:
+            guard case .blob(let bytes) = value else { throw mismatch(type) }
+            return bytes as! T
+        case is Data.Type:
+            guard case .blob(let bytes) = value else { throw mismatch(type) }
+            return Data(bytes) as! T
+        case is Date.Type:
+            return Date(timeIntervalSince1970: try decode(Double.self)) as! T
+        case is UUID.Type:
+            guard let uuid: UUID = UUID(uuidString: try decode(String.self)) else {
+                throw DecodingError.dataCorrupted(.init(codingPath: codingPath, debugDescription: "Invalid UUID: \(value)."))
+            }
+            return uuid as! T
+        case is URL.Type:
+            guard let url: URL = URL(string: try decode(String.self)) else {
+                throw DecodingError.dataCorrupted(.init(codingPath: codingPath, debugDescription: "Invalid URL: \(value)."))
+            }
+            return url as! T
+        default:
+            return try T(from: self)
+        }
+    }
+}

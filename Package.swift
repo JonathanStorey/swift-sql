@@ -1,6 +1,5 @@
 // swift-tools-version: 6.2
 
-import CompilerPluginSupport
 import PackageDescription
 
 /// Applied to every target so the whole package compiles under the same rules.
@@ -20,39 +19,14 @@ let package = Package(
     products: [
         .library(name: "SQL", targets: ["SQL"]),
     ],
-    dependencies: [
-        // 604 lets assertMacroExpansion report failures directly to Swift Testing.
-        .package(url: "https://github.com/swiftlang/swift-syntax.git", from: "604.0.0"),
-    ],
     targets: [
-        .macro(
-            name: "SQLMacros",
-            dependencies: [
-                .product(name: "SwiftCompilerPlugin", package: "swift-syntax"),
-                .product(name: "SwiftSyntax", package: "swift-syntax"),
-                .product(name: "SwiftSyntaxBuilder", package: "swift-syntax"),
-                .product(name: "SwiftSyntaxMacros", package: "swift-syntax"),
-            ],
-            swiftSettings: swiftSettings
-        ),
         .target(
             name: "SQL",
-            dependencies: ["SQLMacros"],
             swiftSettings: swiftSettings
         ),
         .testTarget(
             name: "SQLTests",
             dependencies: ["SQL"],
-            swiftSettings: swiftSettings
-        ),
-        .testTarget(
-            name: "SQLMacrosTests",
-            dependencies: [
-                "SQLMacros",
-                .product(name: "SwiftSyntaxBuilder", package: "swift-syntax"),
-                .product(name: "SwiftSyntaxMacroExpansion", package: "swift-syntax"),
-                .product(name: "SwiftSyntaxMacrosTestSupport", package: "swift-syntax"),
-            ],
             swiftSettings: swiftSettings
         ),
     ],

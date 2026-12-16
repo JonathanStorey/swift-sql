@@ -1,7 +1,13 @@
-/// A type whose values are stored as rows in a SQL table.
+/// A type whose values are stored as rows of a SQL table.
 ///
-/// Conform with the ``Table(_:)`` macro rather than by hand.
-public protocol RowRepresentable {
+/// `Codable` converts values to and from ``Row`` through ``RowEncoder`` and ``RowDecoder``.
+/// `Identifiable` supplies the primary key, stored in the `id` column.
+public protocol RowRepresentable: Codable, Identifiable {
     /// The name of the table that holds this type's rows.
     static var tableName: String { get }
+}
+
+extension RowRepresentable {
+    /// The type's own name, such as `"User"`.
+    public static var tableName: String { String(describing: Self.self) }
 }
