@@ -48,12 +48,18 @@ private final class RowEncoding: Encoder {
     let jsonEncoder: JSONEncoder
     var columns: [Row.Column] = []
     var values: [Row.Value] = []
+    /// Encodes every column in turn, reset before each one: one allocation per row instead of one per column.
+    let column: ColumnEncoding
     let codingPath: [any CodingKey] = []
     let userInfo: [CodingUserInfoKey: Any] = [:]
 
     init(isIdentifiable: Bool, jsonEncoder: JSONEncoder) {
         self.isIdentifiable = isIdentifiable
         self.jsonEncoder = jsonEncoder
+        column = ColumnEncoding(jsonEncoder: jsonEncoder)
+        // Room for typical rows up front, instead of regrowing each array four or five times while appending.
+        columns.reserveCapacity(16)
+        values.reserveCapacity(16)
     }
 
     func container<Key: CodingKey>(keyedBy type: Key.Type) -> KeyedEncodingContainer<Key> {
@@ -82,22 +88,24 @@ private struct RowKeyedEncodingContainer<Key: CodingKey>: KeyedEncodingContainer
     ///   taken from the static type that `encodeIfPresent` was called with.
     /// - Parameter isJSON: Whether a `nil` value's column is a JSON column, also from the static type.
     private func append<T: Encodable>(_ value: T, forKey key: Key, affinity: Row.Column.Affinity? = nil, isJSON: Bool = false) throws {
-        let path: [any CodingKey] = codingPath + [key]
         guard let encoding else { throw NestedContainer() }
         let name: String = key.stringValue
         guard !encoding.columns.contains(where: { $0.name == name }) else {
-            throw EncodingError.invalidValue(value, .init(codingPath: path, debugDescription: "Column \(name) was encoded twice."))
+            throw EncodingError.invalidValue(value, .init(codingPath: codingPath + [key], debugDescription: "Column \(name) was encoded twice."))
         }
 
-        let column: ColumnEncoding = ColumnEncoding(codingPath: path, jsonEncoder: encoding.jsonEncoder)
+        let column: ColumnEncoding = encoding.column
+        column.reset(key: key)
         try column.encode(value)
         guard let rowValue: Row.Value = column.value else {
-            throw EncodingError.invalidValue(value, .init(codingPath: path, debugDescription: "No value was encoded for column \(name)."))
+            throw EncodingError.invalidValue(value, .init(codingPath: codingPath + [key], debugDescription: "No value was encoded for column \(name)."))
         }
 
         var options: Row.Column.Options = column.options
-        let isOptional: Bool = column.isOptional || T.self is any ExpressibleByNilLiteral.Type
-        if !isOptional && rowValue != .null { options.insert(.notNull) }
+        // The cast is a runtime conformance lookup, so it only runs when the answer matters.
+        if rowValue != .null && !column.isOptional && !(T.self is any ExpressibleByNilLiteral.Type) {
+            options.insert(.notNull)
+        }
         switch rowValue {
         case .json: options.insert(.json)
         case .null where isJSON: options.insert(.json)
@@ -171,7 +179,12 @@ private struct RowKeyedEncodingContainer<Key: CodingKey>: KeyedEncodingContainer
 ///
 /// Internal rather than private so that ``Indexed`` and ``Unique`` can mark its column.
 final class ColumnEncoding: Encoder, SingleValueEncodingContainer, UnkeyedEncodingContainer {
-    let codingPath: [any CodingKey]
+    /// The path above this column; empty for the columns of a row.
+    private let path: [any CodingKey]
+    /// The column being encoded. Kept apart from `path` so no array is built per column: `codingPath` is only read
+    /// for errors and nested containers.
+    private var key: (any CodingKey)?
+    var codingPath: [any CodingKey] { key.map { path + [$0] } ?? path }
     let userInfo: [CodingUserInfoKey: Any] = [:]
     /// `false` for containers a flat row cannot represent; every encode then throws.
     let isSupported: Bool
@@ -189,10 +202,20 @@ final class ColumnEncoding: Encoder, SingleValueEncodingContainer, UnkeyedEncodi
     /// Stores nested values as JSON; `nil` only for unsupported containers, which never store anything.
     private let jsonEncoder: JSONEncoder?
 
-    init(codingPath: [any CodingKey], jsonEncoder: JSONEncoder? = nil, isSupported: Bool = true) {
-        self.codingPath = codingPath
+    init(codingPath: [any CodingKey] = [], jsonEncoder: JSONEncoder? = nil, isSupported: Bool = true) {
+        self.path = codingPath
         self.jsonEncoder = jsonEncoder
         self.isSupported = isSupported
+    }
+
+    /// Clears everything the previous column left behind, so one instance can encode every column of a row.
+    func reset(key: any CodingKey) {
+        self.key = key
+        value = nil
+        affinity = nil
+        options = []
+        isOptional = false
+        isNested = false
     }
 
     // MARK: Encoder
