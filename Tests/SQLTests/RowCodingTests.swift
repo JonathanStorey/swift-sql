@@ -88,6 +88,20 @@ import Testing
     #expect(try RowDecoder().decode(AllTypes.self, from: row) == allTypes)
 }
 
+@Test func uniqueMarksTheColumn() throws {
+    struct Account: Codable, Equatable {
+        @Unique var email: String
+        @Unique var phone: String?
+    }
+    let account: Account = Account(email: "ada@example.com", phone: nil)
+    let row: Row = try RowEncoder().encode(account)
+    #expect(row.columns == [
+        Row.Column("email", affinity: .text, options: [.unique, .notNull]),
+        Row.Column("phone", options: [.unique]),
+    ])
+    #expect(try RowDecoder().decode(Account.self, from: row) == account)
+}
+
 @Test func roundTrips() throws {
     let row: Row = try RowEncoder().encode(user)
     #expect(try RowDecoder().decode(User.self, from: row) == user)

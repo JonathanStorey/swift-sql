@@ -11,7 +11,7 @@ import Foundation
 ///   of its declared type, and `RawRepresentable` enums use their raw value's.
 /// - `.notNull` unless the property is `Optional` or its value is `nil`.
 /// - `.primaryKey` on the `id` column of an `Identifiable` value.
-/// - `.indexed` for properties wrapped in ``Indexed``.
+/// - `.indexed` and `.unique` for properties wrapped in ``Indexed`` and ``Unique``.
 ///
 /// A property that encodes as a keyed or unkeyed container, such as a struct, an array or a dictionary,
 /// is stored as a ``Row/Value/json(_:)`` column with `.blob` affinity. Its JSON uses sorted keys
@@ -154,10 +154,10 @@ private struct RowKeyedEncodingContainer<Key: CodingKey>: KeyedEncodingContainer
     }
 }
 
-/// Encodes one column's value. It is its own single-value container, so `Optional`, ``Indexed``
+/// Encodes one column's value. It is its own single-value container, so `Optional`, ``Indexed``, ``Unique``
 /// and other wrappers that re-enter through `singleValueContainer()` write to the same column.
 ///
-/// Internal rather than private so that ``Indexed`` can mark its column.
+/// Internal rather than private so that ``Indexed`` and ``Unique`` can mark its column.
 final class ColumnEncoding: Encoder, SingleValueEncodingContainer, UnkeyedEncodingContainer {
     let codingPath: [any CodingKey]
     let userInfo: [CodingUserInfoKey: Any] = [:]
