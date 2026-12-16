@@ -21,12 +21,11 @@ public final class Database: Sendable {
     let registered: Mutex<Schemas> = Mutex([:])
     /// For a context's drafts: the database that owns the schemas. Nil for that database itself.
     ///
-    /// Unowned, as the container owns its main context's drafts; drafts of any other context are reached only
-    /// through a `Context`, which holds the container strongly. Either way the container outlives its drafts.
+    /// Unowned, as drafts are reached only through their `Context`, which its container owns (the main context)
+    /// or which keeps its container alive (any other). Either way the container outlives its drafts.
     unowned let container: Database?
-    /// The main context's drafts, created with the database. Nil for a context's drafts, which have no context
-    /// of their own.
-    let mainDrafts: Mutex<Database?> = Mutex(nil)
+    /// The main context, created with the database. Nil for a context's drafts, which have no context of their own.
+    let main: Mutex<Context?> = Mutex(nil)
 
     /// Opens the database file at `url`, creating it if it does not exist.
     public convenience init(at url: URL) throws {
@@ -56,8 +55,8 @@ public final class Database: Sendable {
         connection = Mutex(handle)
         self.container = container
         if container == nil {
-            let drafts: Database = try Database(inMemoryFor: self)
-            mainDrafts.withLock { $0 = drafts }
+            let context: Context = try Context(mainOf: self)
+            main.withLock { $0 = context }
         }
     }
 

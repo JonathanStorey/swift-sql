@@ -5,35 +5,42 @@ extension Database {
     ///
     ///     let context: Database.Context = database.mainContext
     ///
-    /// A context starts empty. Its drafts live in a private in-memory database with the same tables as `database`,
-    /// so they cost nothing on disk and vanish with the context; committing merges them into `database` in one
-    /// transaction. Schemas are kept by `database`, so every context shares them, whichever learns a type first.
+    /// A context starts empty. Its drafts live in a private in-memory database with the same tables as its
+    /// container, so they cost nothing on disk and vanish with the context; committing merges them into the
+    /// container in one transaction. Schemas are kept by the container, so every context shares them, whichever
+    /// learns a type first.
     ///
-    /// A context is a value: copies share the same drafts. Each context has its own connection, so editing in one
-    /// never waits on another, or on a commit.
-    public struct Context: Sendable {
-        /// The database the context commits to, held strongly: drafts are useless without it.
-        public let database: Database
-        /// The drafts: a private in-memory database whose schemas come from `database`.
+    /// Each context has its own connection, so editing in one never waits on another, or on a commit. Its state
+    /// lives behind locks, so it is `Sendable` and runs on whatever thread calls it.
+    public final class Context: Sendable {
+        /// The database the context commits to.
+        ///
+        /// Unowned: a database owns its main context, so a strong reference back would be a cycle. A context made
+        /// with `init(_:)` keeps its container alive through `owner` instead.
+        unowned let container: Database
+        /// The container, held strongly, for a context made with `init(_:)`; nil for the main context.
+        private let owner: Database?
+        /// The drafts: a private in-memory database whose schemas come from `container`.
         let drafts: Database
 
-        /// A new, empty context for `database`, separate from its ``Database/mainContext``.
-        public init(_ database: Database) throws {
-            self.database = database
-            self.drafts = try Database(inMemoryFor: database)
+        /// A new, empty context for `container`, separate from its ``Database/mainContext``.
+        init(_ container: Database) throws {
+            self.container = container
+            self.owner = container
+            self.drafts = try Database(inMemoryFor: container)
         }
 
-        fileprivate init(database: Database, drafts: Database) {
-            self.database = database
-            self.drafts = drafts
+        /// The main context of `container`, which `container` owns.
+        init(mainOf container: Database) throws {
+            self.container = container
+            self.owner = nil
+            self.drafts = try Database(inMemoryFor: container)
         }
     }
 
-    /// The database's own context, created with it: the same drafts on every access.
-    ///
-    /// Use it for the app's editing; create a separate `Context(database)` for work that must not mix with it.
+    /// The database's own context, created with it: the same context on every access.
     public var mainContext: Context {
-        // Always set for a database the app opened; only a context's own drafts database has none.
-        Context(database: self, drafts: mainDrafts.withLock { $0! })
+        // Set when the database opens; only a context's drafts database has none, and it is never asked.
+        main.withLock { $0! }
     }
 }
