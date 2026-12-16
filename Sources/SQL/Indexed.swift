@@ -6,7 +6,7 @@
 ///     }
 ///
 /// The wrapper encodes as its plain value, so it is invisible to `JSONEncoder` and other coders.
-/// ``RowEncoder`` sees it and adds ``Row/Column/Option/indexed`` to the column.
+/// ``RowEncoder`` sees it and adds ``Row/Column/Options/indexed`` to the column.
 @propertyWrapper
 public struct Indexed<Value> {
     public var wrappedValue: Value

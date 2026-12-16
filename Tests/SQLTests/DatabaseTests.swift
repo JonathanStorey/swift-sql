@@ -71,10 +71,10 @@ struct DatabaseTests {
         }
     }
 
-    @Test func columnBecomesJSONAfterNull() throws {
+    @Test func nilAndPresentNestedValuesShareAStatement() throws {
         try withDatabase { (database: Database, path: String) in
-            // The first row has `previous == nil`, so its statement binds that column with a plain `?`. The second row
-            // holds JSON there, which needs `jsonb(?)`: the statement must be rebuilt rather than reused.
+            // The first row has `previous == nil`; the second holds JSON there. Both rows have the same columns
+            // (`previous` is a JSON column either way), so one `jsonb(?)` statement stores both.
             var second: AllTypes = allTypes
             second.id = UUID()
             second.previous = second.address

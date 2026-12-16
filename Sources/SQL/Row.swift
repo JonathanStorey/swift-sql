@@ -37,19 +37,30 @@ public struct Row: Sendable, Hashable {
             case numeric = "NUMERIC"
         }
 
-        /// A constraint or trait of a column.
-        public enum Option: Sendable, Hashable {
-            case primaryKey
-            case notNull
-            case unique
-            case indexed
+        /// Constraints and traits of a column, in one byte.
+        ///
+        /// An `OptionSet` like `JSONEncoder.OutputFormatting`, rather than a `Set`, because every encoded row builds
+        /// its columns: a `Set` is a heap allocation per column per row, an `OptionSet` is a `UInt8`.
+        public struct Options: OptionSet, Sendable, Hashable {
+            public let rawValue: UInt8
+
+            public init(rawValue: UInt8) {
+                self.rawValue = rawValue
+            }
+
+            public static let primaryKey: Options = Options(rawValue: 1 << 0)
+            public static let notNull: Options = Options(rawValue: 1 << 1)
+            public static let unique: Options = Options(rawValue: 1 << 2)
+            public static let indexed: Options = Options(rawValue: 1 << 3)
+            /// The column holds ``Row/Value/json(_:)`` values (or NULL), which the database stores as JSONB.
+            public static let json: Options = Options(rawValue: 1 << 4)
         }
 
         public let name: String
         public var affinity: Affinity?
-        public var options: Set<Option>
+        public var options: Options
 
-        public init(_ name: String, affinity: Affinity? = nil, options: Set<Option> = []) {
+        public init(_ name: String, affinity: Affinity? = nil, options: Options = []) {
             self.name = name
             self.affinity = affinity
             self.options = options

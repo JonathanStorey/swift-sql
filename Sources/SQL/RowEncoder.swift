@@ -14,7 +14,8 @@ import Foundation
 /// - `.indexed` and `.unique` for properties wrapped in ``Indexed`` and ``Unique``.
 ///
 /// A property that encodes as a keyed or unkeyed container, such as a struct, an array or a dictionary,
-/// is stored as a ``Row/Value/json(_:)`` column with `.blob` affinity. Its JSON uses sorted keys
+/// is stored as a ``Row/Value/json(_:)`` column with `.blob` affinity and the `.json` option. A `nil` optional of a
+/// type with no native column (anything but the types above) gets the same column, so its rows match. Its JSON uses sorted keys
 /// and Date's own representation, matching ``RowDecoder``.
 public struct RowEncoder {
     /// Shared by every nested value this encoder stores as JSON; creating one per value is costly.
@@ -79,7 +80,8 @@ private struct RowKeyedEncodingContainer<Key: CodingKey>: KeyedEncodingContainer
 
     /// - Parameter affinity: The column's affinity when `value` turns out to be `nil`,
     ///   taken from the static type that `encodeIfPresent` was called with.
-    private func append<T: Encodable>(_ value: T, forKey key: Key, affinity: Row.Column.Affinity? = nil) throws {
+    /// - Parameter isJSON: Whether a `nil` value's column is a JSON column, also from the static type.
+    private func append<T: Encodable>(_ value: T, forKey key: Key, affinity: Row.Column.Affinity? = nil, isJSON: Bool = false) throws {
         let path: [any CodingKey] = codingPath + [key]
         guard let encoding else { throw NestedContainer() }
         let name: String = key.stringValue
@@ -93,9 +95,14 @@ private struct RowKeyedEncodingContainer<Key: CodingKey>: KeyedEncodingContainer
             throw EncodingError.invalidValue(value, .init(codingPath: path, debugDescription: "No value was encoded for column \(name)."))
         }
 
-        var options: Set<Row.Column.Option> = column.options
+        var options: Row.Column.Options = column.options
         let isOptional: Bool = column.isOptional || T.self is any ExpressibleByNilLiteral.Type
         if !isOptional && rowValue != .null { options.insert(.notNull) }
+        switch rowValue {
+        case .json: options.insert(.json)
+        case .null where isJSON: options.insert(.json)
+        default: break
+        }
         if encoding.isIdentifiable && name == "id" { options.insert(.primaryKey) }
 
         encoding.columns.append(Row.Column(name, affinity: column.affinity ?? affinity, options: options))
@@ -134,7 +141,12 @@ private struct RowKeyedEncodingContainer<Key: CodingKey>: KeyedEncodingContainer
     func encodeIfPresent(_ value: UInt32?, forKey key: Key) throws { try append(value, forKey: key, affinity: .integer) }
     func encodeIfPresent(_ value: UInt64?, forKey key: Key) throws { try append(value, forKey: key, affinity: .integer) }
     func encodeIfPresent<T: Encodable>(_ value: T?, forKey key: Key) throws {
-        try append(value, forKey: key, affinity: Row.Column.Affinity(for: T.self))
+        if let affinity: Row.Column.Affinity = Row.Column.Affinity(for: T.self) {
+            try append(value, forKey: key, affinity: affinity)
+        } else {
+            // No native column for T, so it is a nested value stored as JSON: a `nil` gets the column a value would.
+            try append(value, forKey: key, affinity: .blob, isJSON: true)
+        }
     }
 
     func nestedContainer<NestedKey: CodingKey>(keyedBy keyType: NestedKey.Type, forKey key: Key) -> KeyedEncodingContainer<NestedKey> {
@@ -166,7 +178,7 @@ final class ColumnEncoding: Encoder, SingleValueEncodingContainer, UnkeyedEncodi
 
     private(set) var value: Row.Value?
     private(set) var affinity: Row.Column.Affinity?
-    var options: Set<Row.Column.Option> = []
+    var options: Row.Column.Options = []
     var isOptional: Bool = false
     /// Set when the value asks for a keyed or unkeyed container: it is nested and will be stored as JSON.
     private var isNested: Bool = false

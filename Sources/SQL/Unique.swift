@@ -6,7 +6,7 @@
 ///     }
 ///
 /// The wrapper encodes as its plain value, so it is invisible to `JSONEncoder` and other coders.
-/// ``RowEncoder`` sees it and adds ``Row/Column/Option/unique`` to the column.
+/// ``RowEncoder`` sees it and adds ``Row/Column/Options/unique`` to the column.
 ///
 /// SQLite indexes `UNIQUE` columns automatically, so `@Unique` replaces `@Indexed` rather than joining it.
 /// `NULL` never conflicts, so an optional `@Unique` column may hold any number of `nil`s.

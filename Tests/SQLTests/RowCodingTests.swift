@@ -142,7 +142,10 @@ import Testing
     #expect(row["missing"] == Row.Value.null)
     #expect(row["tags"] == .json(#"["a","b"]"#))
     #expect(row["scores"] == .json(#"{"math":90}"#))
-    #expect(row.columns[0] == Row.Column("address", affinity: .blob, options: [.notNull]))
+    #expect(row.columns[0] == Row.Column("address", affinity: .blob, options: [.notNull, .json]))
+    // A nil nested value gets the same column facts as a present one, so the rows of one type match.
+    #expect(row.columns[2] == Row.Column("missing", affinity: .blob, options: [.json]))
+    #expect(row.columns[1] == Row.Column("previous", affinity: .blob, options: [.json]))
     #expect(try RowDecoder().decode(Customer.self, from: row) == customer)
 }
 
