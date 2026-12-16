@@ -1,5 +1,6 @@
 import Foundation
-import SQL
+import Synchronization
+@testable import SQL
 import Testing
 
 /// Encoding and decoding speed against `JSONEncoder` and `JSONDecoder`. Run with `BENCHMARK=1 swift test -c release -Xswiftc -enable-testing --filter Benchmarks` (testing is enabled because some suites use `@testable import`).
@@ -20,6 +21,73 @@ struct Benchmarks {
 
     @Test func everything() throws {
         try compare(SQLTests.everything, named: "Everything", iterations: 30_000)
+    }
+
+    @Test func profile() throws {
+        try compare(SQLTests.profile, named: "Profile", iterations: 30_000)
+    }
+
+    // MARK: Inserting into a context
+
+    @Test func insertPerson() throws {
+        try insert(named: "Person", iterations: 30_000) { (index: Int) -> Person in
+            var person: Person = SQLTests.person
+            person.id = UUID()
+            return person
+        }
+    }
+
+    @Test func insertOrder() throws {
+        try insert(named: "Order", iterations: 10_000) { (index: Int) -> Order in
+            var order: Order = SQLTests.order
+            order.id = index
+            return order
+        }
+    }
+
+    @Test func insertProfile() throws {
+        try insert(named: "Profile", iterations: 10_000) { (index: Int) -> Profile in
+            var profile: Profile = SQLTests.profile
+            profile.id = UUID()
+            return profile
+        }
+    }
+
+    /// Times three things for values `make` builds, each with its own id:
+    /// - encoding a row, the part of an insert that happens before any database is touched;
+    /// - inserting a new id, which checks out from disk (finding nothing) and then writes the draft;
+    /// - inserting the same id again, as each keystroke of an edit does, which reads and replaces the draft.
+    ///
+    /// The disk already holds a row of the type, as in a running app, so its table exists.
+    private func insert<T: Codable & Identifiable>(named name: String, iterations: Int, _ make: (Int) -> T) throws where T.ID: Codable {
+        // Built before timing, five runs' worth, so every timed insert has a new id.
+        let values: [T] = (0..<(iterations * 5)).map(make)
+        let database: Database = try Database()
+        try database.write(try Database.Row(make(-1)), in: Database.tableName(for: T.self))
+        let context: Database.Context = database.mainContext
+        var sink: Int = 0
+        var next: Int = 0
+
+        let encode: Double = try nanoseconds(iterations) {
+            sink &+= try Database.Row(values[next % values.count]).value?.count ?? 0
+            next += 1
+        }
+        next = 0
+        let insertNew: Double = nanoseconds(iterations) {
+            context.insert(values[next])
+            next += 1
+        }
+        let edited: T = values[0]
+        let insertAgain: Double = nanoseconds(iterations) { context.insert(edited) }
+
+        print("""
+            Insert \(name): JSONB \(try JSONBEncoder().encode(edited).count) bytes
+              Encode a row         \(Int(encode.rounded())) ns
+              Insert a new id      \(Int(insertNew.rounded())) ns
+              Insert the same id   \(Int(insertAgain.rounded())) ns
+            """)
+        #expect(sink > 0)
+        #expect(context.pending.withLock { $0 == nil })
     }
 
     private func compare<T: Codable>(_ value: T, named name: String, iterations: Int) throws {

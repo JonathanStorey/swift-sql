@@ -106,4 +106,28 @@ import Versioning
         #expect(abs(read.modified.timeIntervalSince(row.modified)) < 0.001)
         #expect(Database.Failure(rawValue: "recordTooLarge") == .recordTooLarge)
     }
+
+    @Test func richModelsRoundTrip() throws {
+        let database: Database = try Database()
+        let context: Database.Context = database.mainContext
+        context.insert(SQLTests.profile)
+        let id: Database.Row.ID = try JSONRepresentation(SQLTests.profile.id)
+        let draft: Database.Row = try #require(try context.drafts.row(id: id, in: "Profile"))
+        #expect(try draft.decode(Profile.self) == SQLTests.profile)
+        // The same value JSONEncoder and JSONDecoder would give.
+        let viaJSON: Profile = try JSONDecoder().decode(Profile.self, from: JSONEncoder().encode(SQLTests.profile))
+        #expect(viaJSON == SQLTests.profile)
+    }
+
+    @Test func codableEdgeCasesRoundTrip() throws {
+        let value: EdgeCases = SQLTests.edgeCases
+        let blob: Data = try JSONBEncoder().encode(value)
+        #expect(SQLite().inspect(blob).isValid)
+        #expect(try JSONBDecoder().decode(EdgeCases.self, from: blob) == value)
+        // JSONEncoder and JSONDecoder give the same value back.
+        #expect(try JSONDecoder().decode(EdgeCases.self, from: JSONEncoder().encode(value)) == value)
+        // And SQLite reads the blob as the same document JSONEncoder writes.
+        let text: Data = try #require(SQLite().inspect(blob).json?.data(using: .utf8))
+        #expect(try JSONDecoder().decode(EdgeCases.self, from: text) == value)
+    }
 }
