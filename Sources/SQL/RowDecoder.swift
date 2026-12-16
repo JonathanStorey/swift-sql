@@ -15,13 +15,43 @@ public struct RowDecoder {
 }
 
 /// The top-level `Decoder`. A row is keyed by column, so only `container(keyedBy:)` succeeds.
-private struct RowDecoding: Decoder {
+///
+/// A class so its containers share `lastIndex`, the cursor behind the positional lookup in `index(of:)`.
+private final class RowDecoding: Decoder {
     let row: Row
     let codingPath: [any CodingKey] = []
     let userInfo: [CodingUserInfoKey: Any] = [:]
 
+    /// The index of the most recently found column; `-1` before the first lookup.
+    private var lastIndex: Int = -1
+
+    init(row: Row) {
+        self.row = row
+    }
+
+    /// The index of the column named `name`, or `nil` when the row has no such column.
+    ///
+    /// Synthesized `init(from:)` asks for keys in declaration order, which is the order ``RowEncoder``
+    /// wrote them and `SELECT *` returns them. So the last column found (for the `contains`, `decodeNil`,
+    /// `decode` sequence of an optional) and the one after it are checked first, making a whole row O(n).
+    /// Any other order falls back to a scan.
+    func index(of name: String) -> Int? {
+        let columns: [Row.Column] = row.columns
+        if lastIndex >= 0 && columns[lastIndex].name == name {
+            return lastIndex
+        }
+        let next: Int = lastIndex + 1
+        if next < columns.count && columns[next].name == name {
+            lastIndex = next
+            return next
+        }
+        guard let index: Int = columns.firstIndex(where: { $0.name == name }) else { return nil }
+        lastIndex = index
+        return index
+    }
+
     func container<Key: CodingKey>(keyedBy type: Key.Type) throws -> KeyedDecodingContainer<Key> {
-        KeyedDecodingContainer(RowKeyedDecodingContainer<Key>(row: row))
+        KeyedDecodingContainer(RowKeyedDecodingContainer<Key>(decoding: self))
     }
 
     func unkeyedContainer() throws -> any UnkeyedDecodingContainer {
@@ -35,16 +65,21 @@ private struct RowDecoding: Decoder {
 
 /// Reads one column per key. Every `decode` overload hands its column to a ``ColumnDecoding``.
 private struct RowKeyedDecodingContainer<Key: CodingKey>: KeyedDecodingContainerProtocol {
-    let row: Row
+    let decoding: RowDecoding
     var codingPath: [any CodingKey] { [] }
-    var allKeys: [Key] { row.columns.compactMap { Key(stringValue: $0.name) } }
+    var allKeys: [Key] { decoding.row.columns.compactMap { Key(stringValue: $0.name) } }
 
-    func contains(_ key: Key) -> Bool { row[key.stringValue] != nil }
-    func decodeNil(forKey key: Key) throws -> Bool { (row[key.stringValue] ?? .null) == .null }
+    /// The column's value, or `nil` when the row has no such column.
+    private func value(_ key: Key) -> Row.Value? {
+        decoding.index(of: key.stringValue).map { decoding.row.values[$0] }
+    }
+
+    func contains(_ key: Key) -> Bool { value(key) != nil }
+    func decodeNil(forKey key: Key) throws -> Bool { (value(key) ?? .null) == .null }
 
     /// A missing column reads as `.null`.
     private func column(_ key: Key) -> ColumnDecoding {
-        ColumnDecoding(value: row[key.stringValue] ?? .null, codingPath: [key])
+        ColumnDecoding(value: value(key) ?? .null, key: key)
     }
 
     func decode(_ type: Bool.Type, forKey key: Key) throws -> Bool { try column(key).decode(type) }
@@ -84,7 +119,9 @@ private struct RowKeyedDecodingContainer<Key: CodingKey>: KeyedDecodingContainer
 /// re-enter through `singleValueContainer()` and read the same column.
 private struct ColumnDecoding: Decoder, SingleValueDecodingContainer {
     let value: Row.Value
-    let codingPath: [any CodingKey]
+    let key: any CodingKey
+    /// Built only when read, which in practice means only when reporting an error.
+    var codingPath: [any CodingKey] { [key] }
     var userInfo: [CodingUserInfoKey: Any] { [:] }
 
     // MARK: Decoder
