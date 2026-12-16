@@ -83,7 +83,7 @@ struct Probe {
                 case .real(let v): sqlite3_bind_double(statement, position, v)
                 case .text(let v), .json(let v):
                     if blobID && offset == 0 {
-                        let uuid: uuid_t = UUID(uuidString: v)!.uuid
+                        let uuid = UUID(uuidString: v)!.uuid
                         withUnsafeBytes(of: uuid) { sqlite3_bind_blob(statement, position, $0.baseAddress, 16, transient) }
                     } else {
                         sqlite3_bind_text(statement, position, v, -1, transient)
