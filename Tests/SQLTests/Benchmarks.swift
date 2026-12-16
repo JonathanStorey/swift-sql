@@ -2,9 +2,9 @@ import Foundation
 import SQL
 import Testing
 
-/// Encoding speed against `JSONEncoder`. Run with `BENCHMARK=1 swift test -c release --filter Benchmarks`.
+/// Encoding and decoding speed against `JSONEncoder` and `JSONDecoder`. Run with `BENCHMARK=1 swift test -c release --filter Benchmarks`.
 ///
-/// Three ways to get a value into SQLite as JSON:
+/// Three ways to get a value into SQLite as JSON, and the same three back out:
 /// - `JSONBEncoder`: JSONB, ready to bind as a BLOB.
 /// - `JSONEncoder`: JSON text only, which SQLite parses whenever a `json_*` function reads it.
 /// - `JSONEncoder` then SQLite's `jsonb()`: the text route to JSONB.
@@ -22,24 +22,35 @@ struct Benchmarks {
         try compare(SQLTests.everything, named: "Everything", iterations: 30_000)
     }
 
-    private func compare<T: Encodable>(_ value: T, named name: String, iterations: Int) throws {
+    private func compare<T: Codable>(_ value: T, named name: String, iterations: Int) throws {
         let jsonbEncoder: JSONBEncoder = JSONBEncoder()
         let jsonEncoder: JSONEncoder = JSONEncoder()
+        let jsonbDecoder: JSONBDecoder = JSONBDecoder()
+        let jsonDecoder: JSONDecoder = JSONDecoder()
         let sqlite: SQLite = SQLite()
+        let blob: Data = try jsonbEncoder.encode(value)
+        let text: Data = try jsonEncoder.encode(value)
         // Summed so the optimizer cannot drop the work.
         var sink: Int = 0
 
-        let jsonb: Double = try nanoseconds(iterations) { sink &+= try jsonbEncoder.encode(value).count }
-        let json: Double = try nanoseconds(iterations) { sink &+= try jsonEncoder.encode(value).count }
-        let jsonThenSQLite: Double = try nanoseconds(iterations) { sink &+= try sqlite.jsonb(jsonEncoder.encode(value)) }
+        let encodeJSONB: Double = try nanoseconds(iterations) { sink &+= try jsonbEncoder.encode(value).count }
+        let encodeJSON: Double = try nanoseconds(iterations) { sink &+= try jsonEncoder.encode(value).count }
+        let encodeJSONThenSQLite: Double = try nanoseconds(iterations) { sink &+= try sqlite.jsonb(jsonEncoder.encode(value)) }
 
-        let jsonbSize: Int = try jsonbEncoder.encode(value).count
-        let jsonSize: Int = try jsonEncoder.encode(value).count
+        let decodeJSONB: Double = try nanoseconds(iterations) { _ = try jsonbDecoder.decode(T.self, from: blob); sink &+= 1 }
+        let decodeJSON: Double = try nanoseconds(iterations) { _ = try jsonDecoder.decode(T.self, from: text); sink &+= 1 }
+        let decodeSQLiteThenJSON: Double = try nanoseconds(iterations) { _ = try jsonDecoder.decode(T.self, from: sqlite.json(blob)); sink &+= 1 }
+
         print("""
-            \(name): JSONB \(jsonbSize) bytes, JSON \(jsonSize) bytes
-              JSONBEncoder               \(Int(jsonb.rounded())) ns
-              JSONEncoder                \(Int(json.rounded())) ns  (\(ratio(json, jsonb)) JSONBEncoder)
-              JSONEncoder + SQLite jsonb \(Int(jsonThenSQLite.rounded())) ns  (\(ratio(jsonThenSQLite, jsonb)) JSONBEncoder)
+            \(name): JSONB \(blob.count) bytes, JSON \(text.count) bytes
+              Encode
+                JSONBEncoder               \(Int(encodeJSONB.rounded())) ns
+                JSONEncoder                \(Int(encodeJSON.rounded())) ns  (\(ratio(encodeJSON, encodeJSONB)) JSONBEncoder)
+                JSONEncoder + SQLite jsonb \(Int(encodeJSONThenSQLite.rounded())) ns  (\(ratio(encodeJSONThenSQLite, encodeJSONB)) JSONBEncoder)
+              Decode
+                JSONBDecoder               \(Int(decodeJSONB.rounded())) ns
+                JSONDecoder                \(Int(decodeJSON.rounded())) ns  (\(ratio(decodeJSON, decodeJSONB)) JSONBDecoder)
+                SQLite json + JSONDecoder  \(Int(decodeSQLiteThenJSON.rounded())) ns  (\(ratio(decodeSQLiteThenJSON, decodeJSONB)) JSONBDecoder)
             """)
         #expect(sink > 0)
     }

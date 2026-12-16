@@ -32,23 +32,6 @@ public struct JSONBEncoder {
     }
 }
 
-/// The JSONB element types this encoder writes (the low four bits of a header).
-private enum ElementType {
-    static let null: UInt8 = 0
-    static let `true`: UInt8 = 1
-    static let `false`: UInt8 = 2
-    /// An integer in canonical JSON form, as ASCII text.
-    static let int: UInt8 = 3
-    /// A floating-point number in canonical JSON form, as ASCII text.
-    static let float: UInt8 = 5
-    /// UTF-8 text that needs no escaping in JSON.
-    static let text: UInt8 = 7
-    /// UTF-8 text with characters (`"`, `\`, control characters) that SQLite escapes when rendering JSON.
-    static let textRaw: UInt8 = 10
-    static let array: UInt8 = 11
-    static let object: UInt8 = 12
-}
-
 /// The encoder's whole state: one growing byte buffer, and the arrays and objects still open in it.
 ///
 /// It is also the single-value container: a value's `encode(to:)` that asks for one writes straight into the
@@ -395,13 +378,4 @@ private struct JSONBUnkeyedContainer: UnkeyedEncodingContainer {
         encoding.levelContainer = nil
         return encoding
     }
-}
-
-/// An array index in a coding path, for errors.
-private struct JSONBIndexKey: CodingKey {
-    let intValue: Int?
-    var stringValue: String { "Index \(intValue ?? 0)" }
-
-    init(intValue: Int) { self.intValue = intValue }
-    init?(stringValue: String) { nil }
 }
