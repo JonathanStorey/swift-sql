@@ -24,9 +24,15 @@ let package = Package(
             name: "SQL",
             swiftSettings: swiftSettings
         ),
+        // The system SQLite on Linux (libsqlite3-dev). Apple platforms use the SDK's SQLite3 module.
+        .systemLibrary(
+            name: "CSQLite",
+            pkgConfig: "sqlite3",
+            providers: [.apt(["libsqlite3-dev"])]
+        ),
         .testTarget(
             name: "SQLTests",
-            dependencies: ["SQL"],
+            dependencies: ["SQL", .target(name: "CSQLite", condition: .when(platforms: [.linux]))],
             swiftSettings: swiftSettings
         ),
     ],
