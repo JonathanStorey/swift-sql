@@ -23,8 +23,8 @@ extension Database {
         public var schema: UUID?
         /// When `value` last changed on this device.
         public var modified: Date
-        /// Why the last sync or migration of this row failed; nil when healthy.
-        public var errorMessage: String?
+        /// Why the row is stuck, such as a merge conflict; nil when healthy.
+        public var failure: Failure?
         /// The document as JSONB; nil marks a deleted row.
         public var value: Data?
         /// The server's version as JSONB, kept while `value` differs from it; nil means the same as `value`.
@@ -45,11 +45,11 @@ extension Database {
         }
 
         /// A row with every field given, as the database reads one or a sync download writes one.
-        init(id: ID, schema: UUID?, modified: Date, errorMessage: String? = nil, value: Data?, base: Data? = nil, tag: Data? = nil) {
+        init(id: ID, schema: UUID?, modified: Date, failure: Failure? = nil, value: Data?, base: Data? = nil, tag: Data? = nil) {
             self.id = id
             self.schema = schema
             self.modified = modified
-            self.errorMessage = errorMessage
+            self.failure = failure
             self.value = value
             self.base = base
             self.tag = tag

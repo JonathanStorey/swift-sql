@@ -11,7 +11,7 @@ import Versioning
         #expect(row.id == .string("E621E1F8-C36C-495A-93FC-0C247A3E6E5F"))
         #expect(row.schema == nil)
         #expect(row.modified >= before && row.modified <= Date())
-        #expect(row.errorMessage == nil)
+        #expect(row.failure == nil)
         #expect(row.base == nil)
         #expect(row.tag == nil)
         #expect(try row.decode(Person.self) == model)

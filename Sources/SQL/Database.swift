@@ -15,8 +15,8 @@ import Versioning
 ///     let database: Database = try Database(at: URL.documentsDirectory.appending(path: "Store.sqlite"))
 ///     let scratch: Database = try Database()   // in memory
 public final class Database: Sendable {
-    /// The SQLite connection, or nil once closed.
-    private let connection: Mutex<OpaquePointer?>
+    /// The SQLite connection, or nil once closed. Every statement runs while holding it.
+    let connection: Mutex<OpaquePointer?>
     /// The schema of each table, kept apart from the connection so inferring one never blocks the database.
     let registered: Mutex<Schemas> = Mutex([:])
     /// For a context's drafts: the database that owns the schemas. Nil for that database itself.
