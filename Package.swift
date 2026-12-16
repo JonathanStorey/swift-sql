@@ -25,10 +25,14 @@ let package = Package(
     targets: [
         .target(
             name: "SQL",
-            dependencies: [.product(name: "Versioning", package: "swift-versioning")],
+            dependencies: [
+                .product(name: "Versioning", package: "swift-versioning"),
+                .target(name: "CSQLite", condition: .when(platforms: [.linux])),
+            ],
             swiftSettings: swiftSettings
         ),
-        // The system SQLite on Linux (libsqlite3-dev). Apple platforms use the SDK's SQLite3 module.
+        // The system SQLite on Linux (libsqlite3-dev). Apple platforms use the SDK's SQLite3 module, which ships
+        // with the OS (the 26 releases have 3.51).
         .systemLibrary(
             name: "CSQLite",
             pkgConfig: "sqlite3",

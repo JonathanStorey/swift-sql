@@ -1,0 +1,54 @@
+import Foundation
+import SQL
+import Testing
+
+@Suite struct DatabaseTests {
+    @Test func opensInMemory() throws {
+        let database: Database = try Database()
+        #expect(database.isOpen)
+    }
+
+    @Test func closes() throws {
+        let database: Database = try Database()
+        try database.close()
+        #expect(!database.isOpen)
+        // Closing again does nothing.
+        try database.close()
+        #expect(!database.isOpen)
+    }
+
+    @Test func createsAFile() throws {
+        let url: URL = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).sqlite")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let database: Database = try Database(at: url)
+        #expect(database.isOpen)
+        try database.close()
+        #expect(FileManager.default.fileExists(atPath: url.path(percentEncoded: false)))
+    }
+
+    @Test func pathWithSpaces() throws {
+        let url: URL = FileManager.default.temporaryDirectory.appending(path: "My Store \(UUID().uuidString).sqlite")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let database: Database = try Database(at: url)
+        try database.close()
+        #expect(FileManager.default.fileExists(atPath: url.path(percentEncoded: false)))
+    }
+
+    @Test func missingFolderThrows() throws {
+        let url: URL = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString)/Store.sqlite")
+        let error: DatabaseError? = #expect(throws: DatabaseError.self) { try Database(at: url) }
+        // SQLITE_CANTOPEN, possibly extended (its low byte is the primary code).
+        #expect(error.map { (error: DatabaseError) -> Int32 in error.code & 0xFF } == 14)
+    }
+
+    @Test func closesFromManyTasks() async throws {
+        let database: Database = try Database()
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for _ in 0..<8 {
+                group.addTask { try database.close() }
+            }
+            try await group.waitForAll()
+        }
+        #expect(!database.isOpen)
+    }
+}
