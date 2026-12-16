@@ -20,8 +20,16 @@ let package = Package(
         .library(name: "SQL", targets: ["SQL"]),
     ],
     targets: [
+        // Apple platforms ship SQLite as the `SQLite3` module. Linux links the system library through this
+        // target instead (`apt-get install libsqlite3-dev`).
+        .systemLibrary(
+            name: "CSQLite",
+            pkgConfig: "sqlite3",
+            providers: [.apt(["libsqlite3-dev"])]
+        ),
         .target(
             name: "SQL",
+            dependencies: [.target(name: "CSQLite", condition: .when(platforms: [.linux]))],
             swiftSettings: swiftSettings
         ),
         .testTarget(
