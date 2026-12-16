@@ -4,18 +4,27 @@ import Testing
 import Versioning
 
 @Suite struct RowTests {
-    let schema: UUID = UUID()
-
     @Test func fromModel() throws {
         let model: Person = SQLTests.person
-        let row: Database.Row = try Database.Row(model, schema: schema, modified: Date(timeIntervalSince1970: 1_000))
+        let before: Date = Date()
+        let row: Database.Row = try Database.Row(model)
         #expect(row.id == .string("E621E1F8-C36C-495A-93FC-0C247A3E6E5F"))
-        #expect(row.schema == schema)
-        #expect(row.modified == Date(timeIntervalSince1970: 1_000))
+        #expect(row.schema == (try JSONSchema(for: Person.self).id))
+        #expect(row.modified >= before && row.modified <= Date())
         #expect(row.errorMessage == nil)
         #expect(row.base == nil)
         #expect(row.tag == nil)
         #expect(try row.decode(Person.self) == model)
+    }
+
+    @Test func schemaIsPerType() throws {
+        // The second row of a type reuses the cached schema; another type has its own.
+        let first: Database.Row = try Database.Row(SQLTests.person)
+        let second: Database.Row = try Database.Row(SQLTests.person)
+        let order: Database.Row = try Database.Row(SQLTests.order)
+        #expect(first.schema == second.schema)
+        #expect(order.schema == (try JSONSchema(for: Order.self).id))
+        #expect(order.schema != first.schema)
     }
 
     @Test func idIsTheJSONScalar() throws {
@@ -25,18 +34,12 @@ import Versioning
         struct Named: Codable, Identifiable {
             var id: String
         }
-        #expect(try Database.Row(Numbered(id: 42), schema: schema).id == .number("42"))
-        #expect(try Database.Row(Named(id: "a"), schema: schema).id == .string("a"))
-    }
-
-    @Test func rawRowDecodesLater() throws {
-        let row: Database.Row = Database.Row(id: .number("1042"), value: try JSONBEncoder().encode(SQLTests.order))
-        #expect(row.schema == nil)
-        #expect(try row.decode(Order.self) == SQLTests.order)
+        #expect(try Database.Row(Numbered(id: 42)).id == .number("42"))
+        #expect(try Database.Row(Named(id: "a")).id == .string("a"))
     }
 
     @Test func syncStates() throws {
-        var row: Database.Row = try Database.Row(SQLTests.person, schema: schema)
+        var row: Database.Row = try Database.Row(SQLTests.person)
         // New: never uploaded.
         #expect(row.needsUpload)
         // Uploaded: the server's tag, and value is what it has.
@@ -50,7 +53,7 @@ import Versioning
     }
 
     @Test func deletedRowDoesNotDecode() throws {
-        var row: Database.Row = try Database.Row(SQLTests.person, schema: schema)
+        var row: Database.Row = try Database.Row(SQLTests.person)
         row.value = nil
         #expect(row.isDeleted)
         let error: DecodingError? = #expect(throws: DecodingError.self) { try row.decode(Person.self) }
