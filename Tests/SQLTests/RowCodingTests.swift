@@ -84,15 +84,30 @@ import Testing
     #expect(throws: DecodingError.self) { try RowDecoder().decode(User.self, from: row) }
 }
 
-@Test func nestedValuesThrow() {
-    struct Address: Codable { var street: String }
-    struct Customer: Codable { var address: Address }
-    #expect(throws: EncodingError.self) { try RowEncoder().encode(Customer(address: Address(street: "Main"))) }
-}
-
-@Test func arraysThrow() {
-    struct Tagged: Codable { var tags: [String] }
-    #expect(throws: EncodingError.self) { try RowEncoder().encode(Tagged(tags: ["a"])) }
+@Test func nestedValuesAreStoredAsJSON() throws {
+    struct Address: Codable, Equatable { var street: String; var city: String }
+    struct Customer: Codable, Equatable {
+        var address: Address
+        var previous: Address?
+        var missing: Address?
+        var tags: [String]
+        var scores: [String: Int]
+    }
+    let customer: Customer = Customer(
+        address: Address(street: "1 Main", city: "Paris"),
+        previous: Address(street: "2 Side", city: "Lyon"),
+        missing: nil,
+        tags: ["a", "b"],
+        scores: ["math": 90]
+    )
+    let row: Row = try RowEncoder().encode(customer)
+    #expect(row["address"] == .json(#"{"city":"Paris","street":"1 Main"}"#))
+    #expect(row["previous"] == .json(#"{"city":"Lyon","street":"2 Side"}"#))
+    #expect(row["missing"] == Row.Value.null)
+    #expect(row["tags"] == .json(#"["a","b"]"#))
+    #expect(row["scores"] == .json(#"{"math":90}"#))
+    #expect(row.columns[0] == Row.Column("address", affinity: .blob, options: [.notNull]))
+    #expect(try RowDecoder().decode(Customer.self, from: row) == customer)
 }
 
 @Test func typeMismatchThrows() {

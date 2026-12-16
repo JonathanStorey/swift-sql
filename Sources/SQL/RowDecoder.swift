@@ -5,7 +5,8 @@ import Foundation
 ///     let user: User = try RowDecoder().decode(User.self, from: row)
 ///
 /// A missing column decodes like `NULL`, so `Optional` properties become `nil` and anything else
-/// throws `DecodingError.valueNotFound`. Values convert back the same way ``RowEncoder`` stores them.
+/// throws `DecodingError.valueNotFound`. Values convert back the same way ``RowEncoder`` stores them,
+/// including nested values from ``Row/Value/json(_:)`` columns.
 public struct RowDecoder {
     public init() {}
 
@@ -178,8 +179,10 @@ private struct ColumnDecoding: Decoder, SingleValueDecodingContainer {
     }
 
     func decode(_ type: String.Type) throws -> String {
-        guard case .text(let text) = value else { throw mismatch(type) }
-        return text
+        switch value {
+        case .text(let text), .json(let text): text
+        default: throw mismatch(type)
+        }
     }
 
     /// Primitives requested generically (through `Optional` or a wrapper) are routed to their overloads,
@@ -230,6 +233,12 @@ private struct ColumnDecoding: Decoder, SingleValueDecodingContainer {
             }
             return decimal as! T
         default:
+            // Nested values were stored as JSON by RowEncoder.
+            if case .json(let json) = value {
+                let decoder: JSONDecoder = JSONDecoder()
+                decoder.dateDecodingStrategy = .secondsSince1970
+                return try decoder.decode(T.self, from: Data(json.utf8))
+            }
             return try T(from: self)
         }
     }

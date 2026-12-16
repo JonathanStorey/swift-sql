@@ -12,8 +12,9 @@ import Foundation
 /// - `.primaryKey` on the `id` column of an `Identifiable` value.
 /// - `.indexed` for properties wrapped in ``Indexed``.
 ///
-/// Rows are flat: nested keyed containers, arrays (other than `[UInt8]`) and super encoders
-/// throw `EncodingError.invalidValue`.
+/// A property that encodes as a keyed or unkeyed container, such as a struct, an array or a dictionary,
+/// is stored as a ``Row/Value/json(_:)`` column with `.blob` affinity. Its JSON uses sorted keys
+/// and seconds since 1970 for dates, matching ``RowDecoder``.
 public struct RowEncoder {
     public init() {}
 
@@ -151,6 +152,8 @@ final class ColumnEncoding: Encoder, SingleValueEncodingContainer, UnkeyedEncodi
     private(set) var affinity: Row.Column.Affinity?
     var options: Set<Row.Column.Option> = []
     var isOptional: Bool = false
+    /// Set when the value asks for a keyed or unkeyed container: it is nested and will be stored as JSON.
+    private var isNested: Bool = false
 
     /// Unkeyed containers are never supported, so nothing is ever counted.
     var count: Int { 0 }
@@ -162,12 +165,17 @@ final class ColumnEncoding: Encoder, SingleValueEncodingContainer, UnkeyedEncodi
 
     // MARK: Encoder
 
+    // A nested value: mark it, and hand back a container that throws on first use.
+    // `encode(_:)` catches that and stores the whole value as JSON instead.
+
     func container<NestedKey: CodingKey>(keyedBy type: NestedKey.Type) -> KeyedEncodingContainer<NestedKey> {
-        KeyedEncodingContainer(RowKeyedEncodingContainer<NestedKey>(encoding: nil, codingPath: codingPath))
+        isNested = true
+        return KeyedEncodingContainer(RowKeyedEncodingContainer<NestedKey>(encoding: nil, codingPath: codingPath))
     }
 
     func unkeyedContainer() -> any UnkeyedEncodingContainer {
-        ColumnEncoding(codingPath: codingPath, isSupported: false)
+        isNested = true
+        return ColumnEncoding(codingPath: codingPath, isSupported: false)
     }
 
     func singleValueContainer() -> any SingleValueEncodingContainer {
@@ -248,7 +256,19 @@ final class ColumnEncoding: Encoder, SingleValueEncodingContainer, UnkeyedEncodi
         case let value as URL: try store(.text(value.absoluteString), affinity: .text)
         // Text keeps every digit; REAL would round to about 15 significant digits.
         case let value as Decimal: try store(.text(value.description), affinity: .text)
-        default: try value.encode(to: self)
+        default:
+            do {
+                try value.encode(to: self)
+            } catch where isNested && self.value == nil {
+                // The value needs a nested container; it is stored as JSON below.
+            }
+            // `self.value` is already set when a wrapper such as `Optional` re-entered and stored the JSON.
+            if isNested && self.value == nil {
+                let encoder: JSONEncoder = JSONEncoder()
+                encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+                encoder.dateEncodingStrategy = .secondsSince1970
+                try store(.json(String(decoding: try encoder.encode(value), as: UTF8.self)), affinity: .blob)
+            }
         }
     }
 }

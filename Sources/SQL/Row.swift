@@ -8,13 +8,16 @@
 /// Rows of the same table share one `columns` buffer through copy-on-write,
 /// so each row only stores its own `values`.
 public struct Row: Sendable, Hashable {
-    /// A value in one of SQLite's five storage classes.
+    /// A value in one of SQLite's five storage classes, plus JSON.
     public enum Value: Sendable, Hashable {
         case null
         case integer(Int64)
         case real(Double)
         case text(String)
         case blob([UInt8])
+        /// JSON text for a nested value, such as a struct or an array. A database stores it as binary JSONB
+        /// (`jsonb(?)`) and reads it back as text (`json(column)`), so SQLite's `json_*` functions can query it.
+        case json(String)
     }
 
     /// The definition of a column: the same for every row of a table.
