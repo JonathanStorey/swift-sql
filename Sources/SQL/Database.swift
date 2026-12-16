@@ -19,6 +19,10 @@ public final class Database: Sendable {
     private let connection: Mutex<OpaquePointer?>
     /// The schema of each table, kept apart from the connection so inferring one never blocks the database.
     let registered: Mutex<Schemas> = Mutex([:])
+    /// For a context's drafts: the on-disk database that owns the schemas. Nil for an on-disk database itself.
+    /// Held strongly: a context's drafts are useless without the database they commit to, and a database never
+    /// refers to its contexts, so there is no cycle.
+    let container: Database?
 
     /// Opens the database file at `url`, creating it if it does not exist.
     public convenience init(at url: URL) throws {
@@ -30,7 +34,12 @@ public final class Database: Sendable {
         try self.init(path: ":memory:")
     }
 
-    private init(path: String) throws {
+    /// Opens a private, empty database in memory to hold a context's drafts, taking its schemas from `container`.
+    convenience init(inMemoryFor container: Database) throws {
+        try self.init(path: ":memory:", container: container)
+    }
+
+    private init(path: String, container: Database? = nil) throws {
         var handle: OpaquePointer? = nil
         let flags: Int32 = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_EXRESCODE
         let code: Int32 = sqlite3_open_v2(path, &handle, flags, nil)
@@ -41,6 +50,7 @@ public final class Database: Sendable {
             throw DatabaseError(code: code, message: "\(message) (\(path))")
         }
         connection = Mutex(handle)
+        self.container = container
     }
 
     deinit {

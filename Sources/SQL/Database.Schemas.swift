@@ -25,7 +25,10 @@ extension Database {
     }
 
     /// The schema of `type`'s table, inferred by `JSONSchema(for:)` and recorded the first time it is asked for.
+    /// A context's drafts ask the on-disk database that owns them, so every context and the commit share one
+    /// registry, whichever learns a type first.
     func schema<T: Decodable>(for type: T.Type) throws -> JSONSchema {
+        if let container { return try container.schema(for: type) }
         let table: String = Database.tableName(for: type)
         if let schema: JSONSchema = registered.withLock({ $0[table] }) { return schema }
         // Inferred outside the lock, which guards only the dictionary. Two callers inferring the same type at
