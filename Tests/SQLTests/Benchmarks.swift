@@ -3,7 +3,8 @@ import SQL
 import Testing
 
 /// Time per row for encoding and decoding, next to `JSONEncoder`/`JSONDecoder` on the same values in the same run.
-/// Shared CI runners swing by 30% or more between runs, so track the ratio, not the absolute time.
+/// Shared CI runners swing by 30% or more between runs, so track the ratio, not the absolute time. The suite is
+/// serialized: Swift Testing otherwise runs the benchmarks in parallel, and they would compete for the CPU.
 ///
 /// `User` is a typical flat row; `AllTypes` covers every supported value, including dates and nested JSON.
 /// `insert` measures a whole `Database` write path in one transaction.
@@ -11,7 +12,7 @@ import Testing
 /// Opt in with `BENCHMARK=1`; run in release for real numbers:
 ///
 ///     BENCHMARK=1 swift test -c release --filter Benchmarks
-@Suite(.enabled(if: ProcessInfo.processInfo.environment["BENCHMARK"] != nil))
+@Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["BENCHMARK"] != nil))
 struct Benchmarks {
     let count: Int = 50_000
     let passes: Int = 5
