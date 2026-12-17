@@ -70,16 +70,6 @@ extension Database {
     func insert(_ row: Row, into table: String) throws {
         try connection.withLock { connection in try connection.insert(row, into: table) }
     }
-
-    /// Stores `schema`, whose id is `id`, for `table`, unless it is already stored there.
-    func insert(_ schema: JSONSchema, id: UUID, for table: String) throws {
-        try connection.withLock { connection in try connection.insert(schema, id: id, for: table) }
-    }
-
-    /// Every schema stored for `table`, keyed by id; empty when there are none.
-    func fetch(schemasFor table: String) throws -> [UUID: JSONSchema] {
-        try connection.withLock { connection in try connection.fetch(schemasFor: table) }
-    }
 }
 
 extension Database.Connection {
@@ -174,73 +164,6 @@ extension Database.Connection {
         let finished: Int32 = sqlite3_step(statement)
         guard finished == SQLITE_DONE else { throw DatabaseError(code: finished, handle: handle) }
         return removed
-    }
-
-    /// Stores `schema`, whose id is `id`, for `table`, the table of the type it describes. A schema already stored for
-    /// that table is left as it is, so storing is safe to repeat. Creates the `_schemas` table on first use.
-    ///
-    /// A table can hold rows of several schemas, as each version of the app writes its own, so every schema a table
-    /// has used is kept. `id` is passed in because `JSONSchema.id` writes and hashes the whole schema to compute it.
-    mutating func insert(_ schema: JSONSchema, id: UUID, for table: String) throws {
-        let encoded: Data = try JSONBEncoder().encode(schema)
-        let identifier: Data = withUnsafeBytes(of: id.uuid) { Data($0) }
-        let milliseconds: Int64 = Int64((Date().timeIntervalSince1970 * 1000).rounded())
-        guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
-        let sql: String = #"""
-            INSERT INTO "_schemas" (name, id, schema, added) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (name, id) DO NOTHING
-            """#
-        let statement: OpaquePointer
-        do { statement = try self.statement(sql) }
-        catch let error as DatabaseError where error.message.hasPrefix("no such table") {
-            // Keyed by table and id together: two types of one shape share an id but not a table.
-            let create: String = #"""
-                CREATE TABLE "_schemas" (
-                    name TEXT NOT NULL, id BLOB NOT NULL, schema BLOB NOT NULL, added INTEGER NOT NULL,
-                    PRIMARY KEY (name, id)
-                ) STRICT, WITHOUT ROWID;
-                """#
-            let created: Int32 = sqlite3_exec(handle, create, nil, nil, nil)
-            guard created == SQLITE_OK else { throw DatabaseError(code: created, handle: handle) }
-            statement = try self.statement(sql)
-        }
-        // Reset, not finalize: the statement is kept for the next call. Clearing frees the copied blobs.
-        defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
-
-        // Each bind returns SQLITE_OK or the first error, so they are checked together.
-        let codes: [Int32] = [
-            sqlite3_bind_text(statement, 1, table, -1, transient),
-            bind(identifier, to: statement, at: 2),
-            bind(encoded, to: statement, at: 3),
-            sqlite3_bind_int64(statement, 4, milliseconds),
-        ]
-        if let failed: Int32 = codes.first(where: { $0 != SQLITE_OK }) {
-            throw DatabaseError(code: failed, handle: handle)
-        }
-        let stepped: Int32 = sqlite3_step(statement)
-        guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
-    }
-
-    /// Every schema stored for `table`, keyed by id; empty when there are none.
-    mutating func fetch(schemasFor table: String) throws -> [UUID: JSONSchema] {
-        guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
-        let statement: OpaquePointer
-        do { statement = try self.statement(#"SELECT id, schema FROM "_schemas" WHERE name = ?1"#) }
-        catch let error as DatabaseError where error.message.hasPrefix("no such table") { return [:] }
-        defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
-        let bound: Int32 = sqlite3_bind_text(statement, 1, table, -1, transient)
-        guard bound == SQLITE_OK else { throw DatabaseError(code: bound, handle: handle) }
-
-        var schemas: [UUID: JSONSchema] = [:]
-        var stepped: Int32 = sqlite3_step(statement)
-        while stepped == SQLITE_ROW {
-            // Only `insert(_:id:for:)` writes the table, so every id is 16 bytes of `uuid_t` and every schema is JSONB.
-            if let id: Data = blob(statement, 0), id.count == 16, let schema: Data = blob(statement, 1) {
-                schemas[UUID(uuid: id.withUnsafeBytes { $0.loadUnaligned(as: uuid_t.self) })] = try JSONBDecoder().decode(JSONSchema.self, from: schema)
-            }
-            stepped = sqlite3_step(statement)
-        }
-        guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
-        return schemas
     }
 
     /// The compiled statement for `sql`, compiled the first time and kept until the database closes.

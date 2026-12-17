@@ -8,109 +8,119 @@ import Versioning
     @Test func tableNames() {
         #expect(Database.tableName(for: Person.self) == "Person")
         #expect(Database.tableName(for: Order.Line.self) == "Order.Line")
+        #expect(Database.tableName(for: JSONSchema.self) == "JSONSchema")
     }
 
+    // MARK: Kept by the context
+
     @Test func inferredOnceAndKept() throws {
-        let context: Database.Context = try Database().mainContext
+        // The database is held: a context keeps its container unowned, and inserting reads it.
+        let database: Database = try Database()
+        let context: Database.Context = database.mainContext
         #expect(context.schemas.withLock { $0.isEmpty })
-        let person: Database.Context.Schemas.Value = try context.schema(for: Person.self)
-        #expect(person.table == "Person")
-        #expect(person.schema == (try JSONSchema(for: Person.self)))
-        #expect(person.id == person.schema.id)
-        // Asked again, it is the recorded one.
-        let again: Database.Context.Schemas.Value = try context.schema(for: Person.self)
-        #expect(again.id == person.id && again.schema == person.schema)
+        context.insert(SQLTests.person)
+        let recorded: Database.Context.Schemas.Value = try #require(context.schemas.withLock { $0[ObjectIdentifier(Person.self)] })
+        #expect(recorded.table == "Person")
+        #expect(recorded.schema == (try JSONSchema(for: Person.self)).id)
+        // Inserting again, or deleting, records nothing more.
+        context.insert(SQLTests.person)
+        context.delete(Person.self, id: SQLTests.person.id)
         #expect(context.schemas.withLock { $0.count } == 1)
+        #expect(context.pending.withLock { $0 == nil })
     }
 
     @Test func eachTypeHasItsTable() throws {
-        let context: Database.Context = try Database().mainContext
-        _ = try context.schema(for: Person.self)
-        _ = try context.schema(for: Order.self)
-        _ = try context.schema(for: Order.Line.self)
-        #expect(Set(context.schemas.withLock { $0.values.map(\.table) }) == ["Person", "Order", "Order.Line"])
+        let database: Database = try Database()
+        let context: Database.Context = database.mainContext
+        context.insert(SQLTests.person)
+        context.insert(SQLTests.order)
+        #expect(Set(context.schemas.withLock { $0.values.map(\.table) }) == ["Person", "Order"])
+        #expect(database.isOpen)
     }
 
     @Test func eachContextKeepsItsOwn() throws {
         let database: Database = try Database()
         let first: Database.Context = database.mainContext
         let second: Database.Context = try Database.Context(database)
-        let person: Database.Context.Schemas.Value = try first.schema(for: Person.self)
+        first.insert(SQLTests.person)
         #expect(second.schemas.withLock { $0.isEmpty })
-        // Inferred again, it is the same schema, so merging the two on commit cannot conflict.
-        #expect(try second.schema(for: Person.self).id == person.id)
+        // Inferred again, it is the same schema, so the two records are one.
+        second.insert(SQLTests.person)
+        #expect(second.schemas.withLock { $0[ObjectIdentifier(Person.self)]?.schema } == first.schemas.withLock { $0[ObjectIdentifier(Person.self)]?.schema })
     }
 
-    @Test func twoTypesOfOneShapeShareAnIdButNotATable() throws {
-        struct Point: Codable { var x: Double; var y: Double }
-        struct Size: Codable { var x: Double; var y: Double }
-        let context: Database.Context = try Database().mainContext
-        let point: Database.Context.Schemas.Value = try context.schema(for: Point.self)
-        let size: Database.Context.Schemas.Value = try context.schema(for: Size.self)
-        #expect(point.id == size.id)
-        #expect(point.table != size.table)
-    }
-
-    // MARK: Stored in the drafts
-
-    @Test func storedInTheDraftsOnFirstUse() throws {
+    @Test func twoTypesOfOneShapeShareARecordButNotATable() throws {
+        struct Point: Codable, Identifiable { var id: Int; var x: Double; var y: Double }
+        struct Size: Codable, Identifiable { var id: Int; var x: Double; var y: Double }
         let database: Database = try Database()
         let context: Database.Context = database.mainContext
-        #expect(try context.drafts.fetch(schemasFor: "Person").isEmpty)
+        context.insert(Point(id: 1, x: 1, y: 2))
+        context.insert(Size(id: 1, x: 3, y: 4))
+        let point: Database.Context.Schemas.Value = try #require(context.schemas.withLock { $0[ObjectIdentifier(Point.self)] })
+        let size: Database.Context.Schemas.Value = try #require(context.schemas.withLock { $0[ObjectIdentifier(Size.self)] })
+        #expect(point.schema == size.schema)
+        #expect(point.table != size.table)
+        #expect(try context.drafts.fetch(id: JSONRepresentation(point.schema), in: "JSONSchema") != nil)
+        #expect(context.pending.withLock { $0 == nil })
+    }
+
+    // MARK: Stored as a record
+
+    @Test func storedAsADraftOnFirstUse() throws {
+        let database: Database = try Database()
+        let context: Database.Context = database.mainContext
+        let schema: JSONSchema = try JSONSchema(for: Person.self)
+        let id: Database.Row.ID = try JSONRepresentation(schema.id)
+        #expect(try context.drafts.fetch(id: id, in: "JSONSchema") == nil)
 
         context.insert(SQLTests.person)
-        let person: Database.Context.Schemas.Value = try context.schema(for: Person.self)
-        #expect(try context.drafts.fetch(schemasFor: "Person") == [person.id: person.schema])
-        // Inserting again, or deleting, stores nothing more.
-        context.insert(SQLTests.person)
-        context.delete(Person.self, id: SQLTests.person.id)
-        #expect(try context.drafts.fetch(schemasFor: "Person").count == 1)
-        // Only the drafts: the disk gets schemas when the context commits.
-        #expect(try database.fetch(schemasFor: "Person").isEmpty)
+        let record: Database.Row = try #require(try context.drafts.fetch(id: id, in: "JSONSchema"))
+        #expect(try record.decode(JSONSchema.self) == schema)
+        // A schema record has no schema of its own, and no base: it is new to the disk.
+        #expect(record.schema == nil)
+        #expect(record.base == nil)
+        // Only the drafts: the disk gets the record when the context commits, like any other.
+        #expect(try database.fetch(id: id, in: "JSONSchema") == nil)
         #expect(context.pending.withLock { $0 == nil })
     }
 
     @Test func deleteStoresTheSchemaToo() throws {
-        // The database is held: a context keeps its container unowned, and these read it.
         let database: Database = try Database()
         let context: Database.Context = database.mainContext
         context.delete(Order.self, id: 7)
-        #expect(try context.drafts.fetch(schemasFor: "Order").keys.first == (try context.schema(for: Order.self)).id)
+        let id: Database.Row.ID = try JSONRepresentation(JSONSchema(for: Order.self).id)
+        let record: Database.Row = try #require(try context.drafts.fetch(id: id, in: "JSONSchema"))
+        #expect(try record.decode(JSONSchema.self) == (try JSONSchema(for: Order.self)))
         #expect(database.isOpen)
     }
 
-    @Test func eachTypeStoredForItsTable() throws {
-        // The database is held: a context keeps its container unowned, and these read it.
+    @Test func notStoredWhenTheDiskHasIt() throws {
         let database: Database = try Database()
+        let schema: JSONSchema = try JSONSchema(for: Person.self)
+        try database.insert(try Database.Row(schema), into: "JSONSchema")
+
         let context: Database.Context = database.mainContext
         context.insert(SQLTests.person)
-        context.insert(SQLTests.order)
-        #expect(try context.drafts.fetch(schemasFor: "Person").count == 1)
-        #expect(try context.drafts.fetch(schemasFor: "Order").count == 1)
-        #expect(try context.drafts.fetch(schemasFor: "Order.Line").isEmpty)
-        #expect(database.isOpen)
+        #expect(try context.drafts.fetch(id: JSONRepresentation(schema.id), in: "JSONSchema") == nil)
+        // The draft still names its schema, and the context still records it.
+        let draft: Database.Row = try #require(try context.drafts.fetch(id: JSONRepresentation(SQLTests.person.id), in: "Person"))
+        #expect(draft.schema == schema.id)
+        #expect(context.schemas.withLock { $0[ObjectIdentifier(Person.self)]?.schema } == schema.id)
+        #expect(context.pending.withLock { $0 == nil })
     }
 
-    @Test func aTableKeepsEverySchemaItHasUsed() throws {
-        struct Version1: Codable { var name: String }
-        struct Version2: Codable { var name: String; var age: Int? }
+    @Test func everySchemaATableHasUsedIsKept() throws {
+        struct Version1: Codable, Identifiable { var id: Int; var name: String }
+        struct Version2: Codable, Identifiable { var id: Int; var name: String; var age: Int? }
         let database: Database = try Database()
         let first: JSONSchema = try JSONSchema(for: Version1.self)
         let second: JSONSchema = try JSONSchema(for: Version2.self)
-        try database.insert(first, id: first.id, for: "Profile")
-        try database.insert(second, id: second.id, for: "Profile")
-        // Storing one again leaves it as it is.
-        try database.insert(first, id: first.id, for: "Profile")
-        #expect(try database.fetch(schemasFor: "Profile") == [first.id: first, second.id: second])
-    }
-
-    @Test func oneShapeIsStoredForEachTable() throws {
-        struct Point: Codable { var x: Double; var y: Double }
-        let database: Database = try Database()
-        let schema: JSONSchema = try JSONSchema(for: Point.self)
-        try database.insert(schema, id: schema.id, for: "Point")
-        try database.insert(schema, id: schema.id, for: "Size")
-        #expect(try database.fetch(schemasFor: "Point") == [schema.id: schema])
-        #expect(try database.fetch(schemasFor: "Size") == [schema.id: schema])
+        #expect(first.id != second.id)
+        try database.insert(try Database.Row(first), into: "JSONSchema")
+        try database.insert(try Database.Row(second), into: "JSONSchema")
+        // Writing one again leaves it as it was: its id is its content.
+        try database.insert(try Database.Row(first), into: "JSONSchema")
+        #expect(try database.fetch(id: JSONRepresentation(first.id), in: "JSONSchema")?.decode(JSONSchema.self) == first)
+        #expect(try database.fetch(id: JSONRepresentation(second.id), in: "JSONSchema")?.decode(JSONSchema.self) == second)
     }
 }

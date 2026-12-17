@@ -14,7 +14,7 @@ import Versioning
         let id: Database.Row.ID = try JSONRepresentation(SQLTests.person.id)
         let draft: Database.Row = try #require(try context.drafts.fetch(id: id, in: "Person"))
         #expect(try draft.decode(Person.self) == SQLTests.person)
-        #expect(draft.schema == (try context.schema(for: Person.self)).id)
+        #expect(draft.schema == (try JSONSchema(for: Person.self)).id)
         #expect(draft.failure == nil)
         #expect(draft.base == nil)
         #expect(draft.tag == nil)
@@ -34,7 +34,7 @@ import Versioning
         let tombstone: Database.Row = try #require(try context.drafts.fetch(id: id, in: "Person"))
         #expect(tombstone.isDeleted)
         #expect(tombstone.base == disk.value)
-        #expect(tombstone.schema == (try context.schema(for: Person.self)).id)
+        #expect(tombstone.schema == (try JSONSchema(for: Person.self)).id)
         // Nothing reaches the disk until commit.
         #expect(try database.fetch(id: id, in: "Person")?.value == disk.value)
         #expect(context.pending.withLock { $0 == nil })
