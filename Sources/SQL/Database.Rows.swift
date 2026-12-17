@@ -196,29 +196,6 @@ extension Database.Connection {
         return models
     }
 
-    /// The id of the schema that wrote the rows of `table`, read from the `schema` column of any one of them, or nil
-    /// when the table has none.
-    ///
-    ///     let id: JSONSchema.ID? = try connection.fetch(JSONSchema.self, in: "Person")
-    ///
-    /// In a context's drafts every row of a table was written by the same version of its type, so any row will do.
-    /// Only the id is read, so nothing is decoded; the schema itself is the record with that id.
-    mutating func fetch(_ type: JSONSchema.Type, in table: String) throws -> JSONSchema.ID? {
-        guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
-        let sql: String = #"SELECT schema FROM "\#(table)" WHERE schema IS NOT NULL LIMIT 1"#
-        let statement: OpaquePointer
-        do { statement = try self.statement(sql) }
-        catch let error as DatabaseError where error.message.hasPrefix("no such table") { return nil }
-        defer { sqlite3_reset(statement) }
-
-        let stepped: Int32 = sqlite3_step(statement)
-        if stepped == SQLITE_DONE { return nil }
-        guard stepped == SQLITE_ROW else { throw DatabaseError(code: stepped, handle: handle) }
-        // A schema is 16 bytes of `uuid_t`; anything else was not written here.
-        guard let bytes: Data = blob(statement, 0), bytes.count == 16 else { return nil }
-        return UUID(uuid: bytes.withUnsafeBytes { $0.loadUnaligned(as: uuid_t.self) })
-    }
-
     /// The compiled statement for `sql`, compiled the first time and kept until the database closes.
     ///
     /// A failure, such as "no such table", is thrown and nothing is kept, so the next call compiles again.

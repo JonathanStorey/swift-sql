@@ -9,8 +9,8 @@ extension Database {
     ///
     /// A context starts empty. Its drafts live in a private in-memory database with the same tables as its
     /// container, so they cost nothing on disk and vanish with the context; committing merges them into the
-    /// container in one transaction. Each context infers the schema of each type it stores once, and stores it as a
-    /// draft in the `JSONSchema` table like any other record; the drafts are the only place it is kept.
+    /// container in one transaction. Every draft is stamped with the id of its type's schema, from
+    /// ``Database/schemas``; committing writes the schema itself to disk.
     ///
     /// Each context has its own connection, so editing in one never waits on another, or on a commit. Its state
     /// lives behind locks, so it is `Sendable` and runs on whatever thread calls it.
@@ -69,53 +69,34 @@ extension Database.Context {
     /// Nothing reaches the disk until the context commits. The first time the context touches an id, the disk's
     /// value is checked out as the draft's `base`, the ancestor commit merges against. Inserting again keeps that
     /// base, unless the draft has a ``Database/Failure``: inserting is then how the app resolves it, so the failure
-    /// clears and the base becomes the disk's value now, the version the resolution was made against.
-    ///
-    /// The draft is stamped with the id of its type's schema, read from any draft already in the type's table. When
-    /// there is none, the schema is inferred and stored in the drafts' `JSONSchema` table, a record like any other,
-    /// which committing writes to disk. A schema's id is a hash of its content, so a schema record never changes and never conflicts.
+    /// clears and the base becomes the disk's value now, the version the resolution was made against. The draft is
+    /// stamped with the id of its type's schema from ``Database/schemas``.
     ///
     /// It does not throw. A model that cannot be encoded, or a type whose schema cannot be inferred, is a programmer
     /// error and traps. Stored enums must be raw-value enums that conform to `CaseIterable`, so their schema lists
     /// every case; enums with associated values cannot be stored. An error of the database itself is kept, and
     /// thrown by the next commit.
     public func insert<T: Codable & Identifiable>(_ model: T) where T.ID: Codable {
-        // Encoded before touching either database, so no lock is held while it runs.
+        // Encoded, and the schema found, before touching either database, so no lock is held while they run.
         var row: Database.Row
+        let table: String
         do {
+            let schema: (id: JSONSchema.ID, table: String, schema: JSONSchema) = try Database.schemas[type: T.self]
+            table = schema.table
             row = try Database.Row(model)
+            row.schema = schema.id
         } catch {
-            preconditionFailure("\(T.self) cannot be encoded: \(error)")
+            preconditionFailure("""
+                \(T.self) cannot be stored: \(error)
+                Stored enums must be raw-value enums that conform to CaseIterable, and dictionaries must be keyed by String.
+                """)
         }
-        let table: String = Database.tableName(for: T.self)
-        // One hold of the drafts' lock for the reads and the writes, so two calls for the same id cannot both see no
-        // draft and check out different bases, and two calls for a new type cannot both store its schema. The
-        // container is read inside the lock: locks are always taken drafts first, container second, never the reverse.
+        // One hold of the drafts' lock for the read and the write, so two calls for the same id cannot both see no
+        // draft and check out different bases. The base is kept unless the draft has a failure; otherwise it is the
+        // container's value now. The container is read inside the lock: locks are always taken drafts first,
+        // container second, never the reverse.
         do {
             try drafts.connection.withLock { connection in
-                if let schema: JSONSchema.ID = try connection.fetch(JSONSchema.self, in: table) {
-                    row.schema = schema
-                } else {
-                    // No draft of the type yet: inferred inside the lock, and stored with no base, as it is new or the
-                    // disk holds the same bytes. Inference reads only the type, so it cannot fail later.
-                    let schema: JSONSchema
-                    do {
-                        schema = try JSONSchema(for: T.self)
-                    } catch {
-                        preconditionFailure("""
-                            \(T.self) cannot be stored: \(error)
-                            Stored enums must be raw-value enums that conform to CaseIterable, and dictionaries must be keyed by String.
-                            """)
-                    }
-                    let id: JSONSchema.ID = schema.id
-                    row.schema = id
-                    let record: Database.Row = Database.Row(
-                        id: try JSONRepresentation(id), schema: nil, modified: row.modified,
-                        value: try JSONBEncoder().encode(schema)
-                    )
-                    try connection.insert(record, into: "JSONSchema")
-                }
-                // The base is kept unless the draft has a failure; otherwise it is the container's value now.
                 let draft: Database.Row? = try connection.fetch(id: row.id, in: table)
                 if let draft, draft.failure == nil {
                     row.base = draft.base
@@ -134,41 +115,26 @@ extension Database.Context {
     ///
     ///     context.delete(Person.self, id: person.id)
     ///
-    /// Deleting checks out a base, and finds or stores the type's schema, as inserting does, so a commit can tell
-    /// whether the disk changed since. Inserting the same id afterward brings the model back. Like `insert(_:)`, it
-    /// does not throw: a type whose schema cannot be inferred traps, and an error of the database itself is kept for
-    /// the next commit.
+    /// Deleting checks out a base as inserting does, so a commit can tell whether the disk changed since, and stamps
+    /// the tombstone with its type's schema. Inserting the same id afterward brings the model back. Like
+    /// `insert(_:)`, it does not throw: a type whose schema cannot be inferred traps, and an error of the database
+    /// itself is kept for the next commit.
     public func delete<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) where T.ID: Codable {
         var tombstone: Database.Row
+        let table: String
         do {
-            tombstone = Database.Row(id: try JSONRepresentation(id), schema: nil, modified: Date(), value: nil)
+            let schema: (id: JSONSchema.ID, table: String, schema: JSONSchema) = try Database.schemas[type: type]
+            table = schema.table
+            tombstone = Database.Row(id: try JSONRepresentation(id), schema: schema.id, modified: Date(), value: nil)
         } catch {
-            preconditionFailure("\(T.self).ID cannot be encoded: \(error)")
+            preconditionFailure("""
+                \(T.self) cannot be stored: \(error)
+                Stored enums must be raw-value enums that conform to CaseIterable, and dictionaries must be keyed by String.
+                """)
         }
-        let table: String = Database.tableName(for: type)
-        // The same reads and writes as insert(_:), which explains them; the two must stay in step.
+        // The same read and write as insert(_:), which explains them; the two must stay in step.
         do {
             try drafts.connection.withLock { connection in
-                if let schema: JSONSchema.ID = try connection.fetch(JSONSchema.self, in: table) {
-                    tombstone.schema = schema
-                } else {
-                    let schema: JSONSchema
-                    do {
-                        schema = try JSONSchema(for: type)
-                    } catch {
-                        preconditionFailure("""
-                            \(T.self) cannot be stored: \(error)
-                            Stored enums must be raw-value enums that conform to CaseIterable, and dictionaries must be keyed by String.
-                            """)
-                    }
-                    let schemaID: JSONSchema.ID = schema.id
-                    tombstone.schema = schemaID
-                    let record: Database.Row = Database.Row(
-                        id: try JSONRepresentation(schemaID), schema: nil, modified: tombstone.modified,
-                        value: try JSONBEncoder().encode(schema)
-                    )
-                    try connection.insert(record, into: "JSONSchema")
-                }
                 let draft: Database.Row? = try connection.fetch(id: tombstone.id, in: table)
                 if let draft, draft.failure == nil {
                     tombstone.base = draft.base
