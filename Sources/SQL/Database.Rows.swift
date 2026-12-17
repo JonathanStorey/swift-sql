@@ -196,30 +196,27 @@ extension Database.Connection {
         return models
     }
 
-    /// The id of the schema titled `title` in the `JSONSchema` table, or nil when there is none.
+    /// The id of the schema that wrote the rows of `table`, read from the `schema` column of any one of them, or nil
+    /// when the table has none.
     ///
-    ///     let id: JSONSchema.ID? = try connection.fetch(JSONSchema.self, title: String(describing: Person.self))
+    ///     let id: JSONSchema.ID? = try connection.fetch(JSONSchema.self, in: "Person")
     ///
-    /// `JSONSchema(for:)` titles a type's schema with `String(describing:)`, so in a context's drafts, which hold one
-    /// schema for each type stored there, this finds the type's schema. Only the id is read, so nothing is decoded.
-    /// Two types of exactly the same shape share one schema, and so one record, titled by whichever wrote it last.
-    mutating func fetch(_ type: JSONSchema.Type, title: String) throws -> JSONSchema.ID? {
+    /// In a context's drafts every row of a table was written by the same version of its type, so any row will do.
+    /// Only the id is read, so nothing is decoded; the schema itself is the record with that id.
+    mutating func fetch(_ type: JSONSchema.Type, in table: String) throws -> JSONSchema.ID? {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
-        let sql: String = #"SELECT id FROM "JSONSchema" WHERE value ->> '$.title' = ?1 LIMIT 1"#
+        let sql: String = #"SELECT schema FROM "\#(table)" WHERE schema IS NOT NULL LIMIT 1"#
         let statement: OpaquePointer
         do { statement = try self.statement(sql) }
         catch let error as DatabaseError where error.message.hasPrefix("no such table") { return nil }
-        defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
-        let bound: Int32 = sqlite3_bind_text(statement, 1, title, -1, transient)
-        guard bound == SQLITE_OK else { throw DatabaseError(code: bound, handle: handle) }
+        defer { sqlite3_reset(statement) }
 
         let stepped: Int32 = sqlite3_step(statement)
         if stepped == SQLITE_DONE { return nil }
         guard stepped == SQLITE_ROW else { throw DatabaseError(code: stepped, handle: handle) }
-        // The id is the schema's UUID as JSON writes it, a string, so it is stored as TEXT.
-        return sqlite3_column_text(statement, 0).flatMap { (text: UnsafePointer<UInt8>) -> UUID? in
-            UUID(uuidString: String(cString: text))
-        }
+        // A schema is 16 bytes of `uuid_t`; anything else was not written here.
+        guard let bytes: Data = blob(statement, 0), bytes.count == 16 else { return nil }
+        return UUID(uuid: bytes.withUnsafeBytes { $0.loadUnaligned(as: uuid_t.self) })
     }
 
     /// The compiled statement for `sql`, compiled the first time and kept until the database closes.

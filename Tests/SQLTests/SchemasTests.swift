@@ -11,11 +11,6 @@ import Versioning
         #expect(Database.tableName(for: JSONSchema.self) == "JSONSchema")
     }
 
-    @Test func aSchemaIsTitledByItsType() throws {
-        #expect(try JSONSchema(for: Person.self).title == String(describing: Person.self))
-        #expect(try JSONSchema(for: Order.Line.self).title == "Line")
-    }
-
     // MARK: Stored in the drafts
 
     @Test func storedAsADraftOnFirstUse() throws {
@@ -23,10 +18,10 @@ import Versioning
         let database: Database = try Database()
         let context: Database.Context = database.mainContext
         let schema: JSONSchema = try JSONSchema(for: Person.self)
-        #expect(try context.drafts.connection.withLock { try $0.fetch(JSONSchema.self, title: "Person") } == nil)
+        #expect(try context.drafts.connection.withLock { try $0.fetch(JSONSchema.self, in: "Person") } == nil)
 
         context.insert(SQLTests.person)
-        #expect(try context.drafts.connection.withLock { try $0.fetch(JSONSchema.self, title: "Person") } == schema.id)
+        #expect(try context.drafts.connection.withLock { try $0.fetch(JSONSchema.self, in: "Person") } == schema.id)
         let record: Database.Row = try #require(try context.drafts.fetch(id: JSONRepresentation(schema.id), in: "JSONSchema"))
         #expect(try record.decode(JSONSchema.self) == schema)
         // A schema record has no schema of its own, and no base.
@@ -51,6 +46,21 @@ import Versioning
         let schemas: [JSONSchema] = try context.drafts.connection.withLock { try $0.fetch(JSONSchema.self) }
         #expect(schemas.count == 1)
         #expect(try context.drafts.fetch(id: first.id, in: "JSONSchema") == first)
+        #expect(context.pending.withLock { $0 == nil })
+    }
+
+    @Test func inferredAgainOnceTheTypeHasNoDrafts() throws {
+        let database: Database = try Database()
+        let context: Database.Context = database.mainContext
+        let id: Database.Row.ID = try JSONRepresentation(SQLTests.person.id)
+        context.insert(SQLTests.person)
+        // As saving will: the type's drafts are removed, so its table has no row to read the schema from.
+        _ = try context.drafts.connection.withLock { try $0.remove(id: id, from: "Person") }
+        #expect(try context.drafts.connection.withLock { try $0.fetch(JSONSchema.self, in: "Person") } == nil)
+
+        context.insert(SQLTests.person)
+        #expect(try context.drafts.fetch(id: id, in: "Person")?.schema == (try JSONSchema(for: Person.self)).id)
+        #expect(try context.drafts.connection.withLock { try $0.fetch(JSONSchema.self) }.count == 1)
         #expect(context.pending.withLock { $0 == nil })
     }
 
@@ -81,8 +91,8 @@ import Versioning
         #expect(try second.drafts.connection.withLock { try $0.fetch(JSONSchema.self) }.isEmpty)
         // Inferred again, it is the same schema, so the two records are one on disk.
         second.insert(SQLTests.person)
-        let one: JSONSchema.ID? = try first.drafts.connection.withLock { try $0.fetch(JSONSchema.self, title: "Person") }
-        let other: JSONSchema.ID? = try second.drafts.connection.withLock { try $0.fetch(JSONSchema.self, title: "Person") }
+        let one: JSONSchema.ID? = try first.drafts.connection.withLock { try $0.fetch(JSONSchema.self, in: "Person") }
+        let other: JSONSchema.ID? = try second.drafts.connection.withLock { try $0.fetch(JSONSchema.self, in: "Person") }
         #expect(one != nil && one == other)
     }
 
@@ -94,10 +104,9 @@ import Versioning
         context.insert(Point(id: 1, x: 1, y: 2))
         context.insert(Size(id: 1, x: 3, y: 4))
         context.insert(Point(id: 2, x: 5, y: 6))
-        // One record, titled by whichever wrote it last, and every draft stamped with its id.
+        // One record, and every draft stamped with its id: each table finds it through its own drafts.
         let schemas: [JSONSchema] = try context.drafts.connection.withLock { try $0.fetch(JSONSchema.self) }
         #expect(schemas.count == 1)
-        #expect(schemas.first?.title == "Point")
         let id: JSONSchema.ID = try JSONSchema(for: Point.self).id
         #expect(try context.drafts.fetch(id: JSONRepresentation(1), in: Database.tableName(for: Point.self))?.schema == id)
         #expect(try context.drafts.fetch(id: JSONRepresentation(1), in: Database.tableName(for: Size.self))?.schema == id)

@@ -71,9 +71,9 @@ extension Database.Context {
     /// base, unless the draft has a ``Database/Failure``: inserting is then how the app resolves it, so the failure
     /// clears and the base becomes the disk's value now, the version the resolution was made against.
     ///
-    /// The draft is stamped with the id of its type's schema, found in the drafts' `JSONSchema` table by the type's
-    /// name. The first time, the schema is inferred and stored there, a record like any other, which committing
-    /// writes to disk. A schema's id is a hash of its content, so a schema record never changes and never conflicts.
+    /// The draft is stamped with the id of its type's schema, read from any draft already in the type's table. When
+    /// there is none, the schema is inferred and stored in the drafts' `JSONSchema` table, a record like any other,
+    /// which committing writes to disk. A schema's id is a hash of its content, so a schema record never changes and never conflicts.
     ///
     /// It does not throw. A model that cannot be encoded, or a type whose schema cannot be inferred, is a programmer
     /// error and traps. Stored enums must be raw-value enums that conform to `CaseIterable`, so their schema lists
@@ -93,11 +93,11 @@ extension Database.Context {
         // container is read inside the lock: locks are always taken drafts first, container second, never the reverse.
         do {
             try drafts.connection.withLock { connection in
-                if let schema: JSONSchema.ID = try connection.fetch(JSONSchema.self, title: String(describing: T.self)) {
+                if let schema: JSONSchema.ID = try connection.fetch(JSONSchema.self, in: table) {
                     row.schema = schema
                 } else {
-                    // The type's first draft: inferred once, inside the lock, and stored with no base, as it is new
-                    // or the disk holds the same bytes. Inference reads only the type, so it cannot fail later.
+                    // No draft of the type yet: inferred inside the lock, and stored with no base, as it is new or the
+                    // disk holds the same bytes. Inference reads only the type, so it cannot fail later.
                     let schema: JSONSchema
                     do {
                         schema = try JSONSchema(for: T.self)
@@ -149,7 +149,7 @@ extension Database.Context {
         // The same reads and writes as insert(_:), which explains them; the two must stay in step.
         do {
             try drafts.connection.withLock { connection in
-                if let schema: JSONSchema.ID = try connection.fetch(JSONSchema.self, title: String(describing: type)) {
+                if let schema: JSONSchema.ID = try connection.fetch(JSONSchema.self, in: table) {
                     tombstone.schema = schema
                 } else {
                     let schema: JSONSchema
