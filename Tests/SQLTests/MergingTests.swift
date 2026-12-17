@@ -177,4 +177,79 @@ import Versioning
         // Writing the server's own value leaves the row in sync.
         #expect(try row(a, base: b, tag: tag).merging(draft)?.base == nil)
     }
+
+    // MARK: Another version of the app
+
+    /// `Note` as a newer version of the app has it, with a property this version does not know.
+    struct NewerNote: Codable {
+        var id: Int
+        var title: String
+        var body: String
+        var tags: Set<String>
+        var color: String
+    }
+
+    /// `Note` as a version of the app has it whose `body` is a number.
+    struct NumberedNote: Codable {
+        var id: Int
+        var title: String
+        var body: Int
+        var tags: Set<String>
+    }
+
+    /// A row of note 1 holding `value`, stamped with the schema of `type`.
+    func row<T: Codable & SendableMetatype>(_ value: Data?, of type: T.Type, base: Data? = nil) throws -> Database.Row {
+        Database.Row(id: .number("1"), schema: try Database.schemas[type: type].id, modified: Date(), value: value, base: base)
+    }
+
+    @Test func aPropertyTheAppDoesNotKnowIsCarriedForward() throws {
+        let newer: NewerNote = NewerNote(id: 1, title: "Title", body: "Body", tags: ["a"], color: "red")
+        let a: Data = try JSONBEncoder().encode(newer)
+        // The app decoded the newer row as its own Note, which drops the color, then edited the title.
+        var edited: Note = original
+        edited.title = "Edited"
+        let stored: Database.Row = try row(a, of: NewerNote.self)
+        let merged: Database.Row = try #require(try stored.merging(try row(try encoded(edited), base: a)))
+        let saved: NewerNote = try JSONBDecoder().decode(NewerNote.self, from: try #require(merged.value))
+        #expect(saved.title == "Edited")
+        #expect(saved.color == "red")
+        // The value still has the newer shape, so it keeps the newer schema.
+        #expect(merged.schema == stored.schema)
+    }
+
+    @Test func theirChangeToAPropertyTheAppDoesNotKnowWins() throws {
+        let checkedOut: NewerNote = NewerNote(id: 1, title: "Title", body: "Body", tags: ["a"], color: "red")
+        var theirs: NewerNote = checkedOut
+        theirs.color = "blue"
+        let a: Data = try JSONBEncoder().encode(checkedOut)
+        var edited: Note = original
+        edited.title = "Edited"
+        let stored: Database.Row = try row(try JSONBEncoder().encode(theirs), of: NewerNote.self)
+        let merged: Database.Row = try #require(try stored.merging(try row(try encoded(edited), base: a)))
+        let saved: NewerNote = try JSONBDecoder().decode(NewerNote.self, from: try #require(merged.value))
+        #expect(saved.title == "Edited")
+        #expect(saved.color == "blue")
+    }
+
+    @Test func aMergeTheAppCannotReadIsRefused() throws {
+        let a: Data = try encoded(original)
+        // Another version changed the body to a number; the app only edited the title, so the merge takes the number.
+        let theirs: NumberedNote = NumberedNote(id: 1, title: "Title", body: 5, tags: ["a"])
+        let stored: Database.Row = try row(try JSONBEncoder().encode(theirs), of: NumberedNote.self)
+        var edited: Note = original
+        edited.title = "Edited"
+        let draft: Database.Row = try row(try encoded(edited), base: a)
+        #expect(throws: Database.Failure.schemaMismatch) { try stored.merging(draft) }
+    }
+
+    @Test func theAppsOwnRowsAreNotCompleted() throws {
+        // Same schema on both sides: nothing to carry, and the fast-forward writes the draft's own bytes.
+        let a: Data = try encoded(original)
+        var edited: Note = original
+        edited.title = "Edited"
+        let draft: Database.Row = try row(try encoded(edited), base: a)
+        let merged: Database.Row = try #require(try row(a).merging(draft))
+        #expect(merged.value == draft.value)
+        #expect(merged.schema == draft.schema)
+    }
 }

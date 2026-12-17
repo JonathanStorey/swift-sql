@@ -99,7 +99,7 @@ struct Benchmarks {
     /// - deleting that id, which reads the draft and replaces it with a tombstone.
     ///
     /// The disk already holds a row of the type, as in a running app, so its table exists.
-    private func insert<T: Codable & Identifiable>(named name: String, iterations: Int, _ make: (Int) -> T) throws where T.ID: Codable {
+    private func insert<T: Codable & Identifiable & SendableMetatype>(named name: String, iterations: Int, _ make: (Int) -> T) throws where T.ID: Codable {
         // Built before timing, five runs' worth, so every timed insert has a new id.
         let values: [T] = (0..<(iterations * 5)).map(make)
         let database: Database = try Database()

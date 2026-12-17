@@ -76,12 +76,12 @@ extension Database.Context {
     /// error and traps. Stored enums must be raw-value enums that conform to `CaseIterable`, so their schema lists
     /// every case; enums with associated values cannot be stored. An error of the database itself is kept, and
     /// thrown by the next commit.
-    public func insert<T: Codable & Identifiable>(_ model: T) where T.ID: Codable {
+    public func insert<T: Codable & Identifiable & SendableMetatype>(_ model: T) where T.ID: Codable {
         // Encoded, and the schema found, before touching either database, so no lock is held while they run.
         var row: Database.Row
         let table: String
         do {
-            let schema: (id: JSONSchema.ID, table: String, schema: JSONSchema) = try Database.schemas[type: T.self]
+            let schema: (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type) = try Database.schemas[type: T.self]
             table = schema.table
             row = try Database.Row(model)
             row.schema = schema.id
@@ -119,11 +119,11 @@ extension Database.Context {
     /// the tombstone with its type's schema. Inserting the same id afterward brings the model back. Like
     /// `insert(_:)`, it does not throw: a type whose schema cannot be inferred traps, and an error of the database
     /// itself is kept for the next commit.
-    public func delete<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) where T.ID: Codable {
+    public func delete<T: Codable & Identifiable & SendableMetatype>(_ type: T.Type, id: T.ID) where T.ID: Codable {
         var tombstone: Database.Row
         let table: String
         do {
-            let schema: (id: JSONSchema.ID, table: String, schema: JSONSchema) = try Database.schemas[type: type]
+            let schema: (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type) = try Database.schemas[type: type]
             table = schema.table
             tombstone = Database.Row(id: try JSONRepresentation(id), schema: schema.id, modified: Date(), value: nil)
         } catch {
