@@ -71,18 +71,24 @@ import Versioning
     }
 
     @Test func deleteStoresTheSchemaToo() throws {
-        let context: Database.Context = try Database().mainContext
+        // The database is held: a context keeps its container unowned, and these read it.
+        let database: Database = try Database()
+        let context: Database.Context = database.mainContext
         context.delete(Order.self, id: 7)
         #expect(try context.drafts.fetch(schemasFor: "Order").keys.first == (try context.schema(for: Order.self)).id)
+        #expect(database.isOpen)
     }
 
     @Test func eachTypeStoredForItsTable() throws {
-        let context: Database.Context = try Database().mainContext
+        // The database is held: a context keeps its container unowned, and these read it.
+        let database: Database = try Database()
+        let context: Database.Context = database.mainContext
         context.insert(SQLTests.person)
         context.insert(SQLTests.order)
         #expect(try context.drafts.fetch(schemasFor: "Person").count == 1)
         #expect(try context.drafts.fetch(schemasFor: "Order").count == 1)
         #expect(try context.drafts.fetch(schemasFor: "Order.Line").isEmpty)
+        #expect(database.isOpen)
     }
 
     @Test func aTableKeepsEverySchemaItHasUsed() throws {
