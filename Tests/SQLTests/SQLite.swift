@@ -4,6 +4,7 @@ import SQLite3
 import CSQLite
 #endif
 import Foundation
+@testable import SQL
 
 /// A private in-memory SQLite connection: the referee for the JSONB tests and the baseline for the benchmarks.
 final class SQLite {
@@ -82,5 +83,12 @@ final class SQLite {
             guard let text: UnsafePointer<UInt8> = sqlite3_column_text(render, 0) else { return Data() }
             return Data(bytes: text, count: size)
         }
+    }
+}
+
+extension Database {
+    /// Writes `row` to `table` in one hold of the lock: a shortcut for tests that set up a stored row.
+    func insert(_ row: Row, into table: String) throws {
+        try connection.withLock { (connection: inout Connection) throws -> Void in try connection.insert(row, into: table) }
     }
 }

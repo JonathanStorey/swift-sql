@@ -32,7 +32,7 @@ extension Database.Row {
 
     /// This stored row with `draft` saved over it, or nil when there is nothing to write.
     ///
-    ///     let merged: Database.Row? = try stored?.merging(draft) ?? draft
+    ///     let written: Database.Row? = try stored.merging(draft)   // nil: nothing to write
     ///
     /// Ours is the draft's ``status``. Theirs is measured here against the draft's `base`, the version the app
     /// checked out, because this row's own ``status`` is measured against the server's version instead. Each pair

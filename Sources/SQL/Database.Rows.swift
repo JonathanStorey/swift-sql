@@ -18,15 +18,6 @@ extension Database {
         return String(name[name.index(after: dot)...])
     }
 
-    /// Runs `sql`, one or more statements that return no rows.
-    func execute(_ sql: String) throws {
-        try connection.withLock { connection in
-            guard let handle: OpaquePointer = connection.handle else { throw DatabaseError.closed }
-            let code: Int32 = sqlite3_exec(handle, sql, nil, nil, nil)
-            guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
-        }
-    }
-
     /// Runs `body` inside one SQLite transaction, in one hold of the lock: BEGIN IMMEDIATE before it and COMMIT
     /// after it. If `body` throws, or the commit fails, the transaction rolls back and the error is rethrown.
     ///
@@ -64,11 +55,6 @@ extension Database {
     /// A table is created by the first write of its type, so a missing table means no rows rather than an error.
     func fetch(id: Row.ID, in table: String) throws -> Row? {
         try connection.withLock { connection in try connection.fetch(id: id, in: table) }
-    }
-
-    /// Writes every field of `row` to `table`, replacing the row with the same id.
-    func insert(_ row: Row, into table: String) throws {
-        try connection.withLock { connection in try connection.insert(row, into: table) }
     }
 }
 
@@ -146,7 +132,7 @@ extension Database.Connection {
     ///
     /// This deletes the row itself. Deleting a model leaves a tombstone instead, a row whose `value` is nil, so the
     /// deletion can sync; removing is for rows that are finished with, such as saved drafts.
-    mutating func remove(id: Database.Row.ID, from table: String) throws -> Database.Row? {
+    private mutating func remove(id: Database.Row.ID, from table: String) throws -> Database.Row? {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
         let sql: String = #"DELETE FROM "\#(table)" WHERE id = ?1 RETURNING schema, modified, failure, value, base, tag"#
         let statement: OpaquePointer
@@ -166,59 +152,48 @@ extension Database.Connection {
         return removed
     }
 
-    /// The row with `id` in the table of `type`, or nil when there is none: ``fetch(id:in:)`` with the id and the
-    /// table both checked by the type.
+    /// Every row in `table`, tombstones included, in no particular order. A missing table means none.
     ///
-    ///     let stored: Database.Row? = try connection.fetch(id: person.id, in: Person.self)
-    mutating func fetch<T: Identifiable>(id: T.ID, in type: T.Type) throws -> Database.Row? where T.ID: Encodable {
-        try fetch(id: JSONRepresentation(id), in: Database.tableName(for: type))
-    }
-
-    /// Writes every field of `row` to the table of `type`, replacing the row with the same id.
-    mutating func insert<T: Identifiable>(_ row: Database.Row, into type: T.Type) throws {
-        try insert(row, into: Database.tableName(for: type))
-    }
-
-    /// Removes the row with `id` from the table of `type` and returns it, or returns nil when there is none.
-    mutating func remove<T: Identifiable>(id: T.ID, from type: T.Type) throws -> Database.Row? where T.ID: Encodable {
-        try remove(id: JSONRepresentation(id), from: Database.tableName(for: type))
-    }
-
-    /// The model of `type` with `id`, decoded from the table of `type`, or nil when there is none or it is deleted.
-    ///
-    ///     let schema: JSONSchema? = try connection.fetch(JSONSchema.self, id: row.schema)
-    mutating func fetch<T: Decodable & Identifiable>(_ type: T.Type, id: T.ID) throws -> T? where T.ID: Encodable {
-        let row: Database.Row? = try fetch(id: JSONRepresentation(id), in: Database.tableName(for: type))
-        guard let value: Data = row?.value else { return nil }
-        return try JSONBDecoder().decode(type, from: value)
-    }
-
-    /// Every model of `type` in its table, decoded, in no particular order. Deleted models are left out, and a
-    /// missing table means none.
-    mutating func fetch<T: Decodable>(_ type: T.Type) throws -> [T] {
+    /// Saving reads a context's drafts table by table with it.
+    mutating func fetch(in table: String) throws -> [Database.Row] {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
-        let sql: String = #"SELECT value FROM "\#(Database.tableName(for: type))" WHERE value IS NOT NULL"#
+        let sql: String = #"SELECT schema, modified, failure, value, base, tag, id FROM "\#(table)""#
         let statement: OpaquePointer
         do { statement = try self.statement(sql) }
         catch let error as DatabaseError where error.message.hasPrefix("no such table") { return [] }
         defer { sqlite3_reset(statement) }
 
-        let decoder: JSONBDecoder = JSONBDecoder()
-        var models: [T] = []
+        var rows: [Database.Row] = []
         var stepped: Int32 = sqlite3_step(statement)
         while stepped == SQLITE_ROW {
-            if let value: Data = blob(statement, 0) { models.append(try decoder.decode(type, from: value)) }
+            rows.append(row(try rowID(statement, 6), from: statement))
             stepped = sqlite3_step(statement)
         }
         guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
-        return models
+        return rows
+    }
+
+    /// Saves `draft` over the row with its id in `table`: merged with the stored row by
+    /// ``Database/Row/merging(_:)``, written as it is when there is none, or left alone when there is nothing to
+    /// write. Runs inside ``Database/transaction(_:)``, so a whole save commits or rolls back together.
+    /// - Throws: ``Database/Failure/localMergeConflict``, or a database error.
+    private mutating func save(_ draft: Database.Row, into table: String) throws {
+        // Not `stored?.merging(draft) ?? draft`: a stored row that merges to nil means nothing to write, not the draft.
+        let written: Database.Row?
+        if let stored: Database.Row = try fetch(id: draft.id, in: table) {
+            written = try stored.merging(draft)
+        } else {
+            written = draft
+        }
+        guard let written else { return }
+        try insert(written, into: table)
     }
 
     /// The compiled statement for `sql`, compiled the first time and kept until the database closes.
     ///
     /// A failure, such as "no such table", is thrown and nothing is kept, so the next call compiles again.
     /// The caller resets the statement when done with it, and must never finalize it.
-    mutating func statement(_ sql: String) throws -> OpaquePointer {
+    private mutating func statement(_ sql: String) throws -> OpaquePointer {
         if let kept: OpaquePointer = statements[sql] { return kept }
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
         var statement: OpaquePointer? = nil
@@ -267,6 +242,21 @@ private func bind(_ data: Data?, to statement: OpaquePointer?, at index: Int32) 
         // An empty buffer has no address, which SQLite would read as NULL; a zero-length blob is not NULL.
         guard let address: UnsafeRawPointer = bytes.baseAddress else { return sqlite3_bind_zeroblob(statement, index, 0) }
         return sqlite3_bind_blob(statement, index, address, Int32(bytes.count), transient)
+    }
+}
+
+/// The id in `column` of the current result row, read back as `bind(_:to:at:)` bound it:
+/// TEXT as a string, INTEGER or REAL as a number, and a BLOB as the JSONB of a composite id.
+private func rowID(_ statement: OpaquePointer?, _ column: Int32) throws -> Database.Row.ID {
+    switch sqlite3_column_type(statement, column) {
+    case SQLITE_INTEGER:
+        return .number(String(sqlite3_column_int64(statement, column)))
+    case SQLITE_FLOAT:
+        return .number(String(sqlite3_column_double(statement, column)))
+    case SQLITE_BLOB:
+        return try JSONBDecoder().decode(Database.Row.ID.self, from: blob(statement, column) ?? Data())
+    default:
+        return .string(sqlite3_column_text(statement, column).map { String(cString: $0) } ?? "")
     }
 }
 

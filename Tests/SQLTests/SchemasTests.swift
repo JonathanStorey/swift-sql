@@ -48,7 +48,7 @@ import Versioning
         let draft: Database.Row = try #require(try context.drafts.fetch(id: JSONRepresentation(SQLTests.person.id), in: "Person"))
         #expect(draft.schema == (try JSONSchema(for: Person.self)).id)
         // The drafts hold rows only: committing writes the schema to disk.
-        #expect(try context.drafts.connection.withLock { try $0.fetch(JSONSchema.self) }.isEmpty)
+        #expect(try context.drafts.connection.withLock { try $0.fetch(in: "JSONSchema") }.isEmpty)
         #expect(context.pending.withLock { $0 == nil })
     }
 
@@ -66,28 +66,5 @@ import Versioning
         struct Version1: Codable { var name: String }
         struct Version2: Codable { var name: String; var age: Int? }
         #expect(try Database.schemas[type: Version1.self].id != (try Database.schemas[type: Version2.self].id))
-    }
-
-    // MARK: Typed fetches
-
-    @Test func fetchByTypeAndId() throws {
-        let database: Database = try Database()
-        try database.insert(try Database.Row(SQLTests.person), into: "Person")
-        try database.connection.withLock { connection in
-            #expect(try connection.fetch(Person.self, id: SQLTests.person.id) == SQLTests.person)
-            #expect(try connection.fetch(Order.self, id: 7) == nil)
-            #expect(try connection.fetch(Person.self).count == 1)
-            #expect(try connection.fetch(Order.self).isEmpty)
-        }
-    }
-
-    @Test func typedFetchesLeaveTombstonesOut() throws {
-        let database: Database = try Database()
-        let id: Database.Row.ID = try JSONRepresentation(SQLTests.person.id)
-        try database.insert(Database.Row(id: id, schema: nil, modified: Date(), value: nil), into: "Person")
-        try database.connection.withLock { connection in
-            #expect(try connection.fetch(Person.self, id: SQLTests.person.id) == nil)
-            #expect(try connection.fetch(Person.self).isEmpty)
-        }
     }
 }
