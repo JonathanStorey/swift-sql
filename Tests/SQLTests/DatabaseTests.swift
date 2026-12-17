@@ -21,10 +21,10 @@ import Testing
     @Test func keepsStatementsAndStillCloses() throws {
         let database: Database = try Database()
         let first: Database.Row = try Database.Row(SQLTests.person)
-        try database.write(first, in: "Person")
+        try database.update(id: first.id, in: "Person") { $0 = first }
         var second: Database.Row = first
         second.failure = .localMergeConflict
-        try database.write(second, in: "Person")
+        try database.update(id: second.id, in: "Person") { $0 = second }
         #expect(try database.row(id: first.id, in: "Person")?.failure == .localMergeConflict)
         // A missing table is not kept, so the table can be created later.
         #expect(try database.row(id: first.id, in: "Order") == nil)
@@ -34,6 +34,38 @@ import Testing
         try database.close()
         #expect(!database.isOpen)
         #expect(throws: DatabaseError.self) { try database.row(id: first.id, in: "Person") }
+    }
+
+    @Test func updateReadsChangesAndWrites() throws {
+        let database: Database = try Database()
+        let row: Database.Row = try Database.Row(SQLTests.person)
+
+        // No table yet: the body sees nil, and leaving a row creates the table and writes it.
+        let wasMissing: Bool = try database.update(id: row.id, in: "Person") { (stored: inout Database.Row?) -> Bool in
+            defer { stored = row }
+            return stored == nil
+        }
+        #expect(wasMissing)
+        #expect(try database.row(id: row.id, in: "Person")?.value == row.value)
+
+        // Changing a field writes the change, and the body can hand back what it read.
+        let before: Database.Failure? = try database.update(id: row.id, in: "Person") { (stored: inout Database.Row?) -> Database.Failure? in
+            defer { stored?.failure = .uniqueValueTaken }
+            return stored?.failure
+        }
+        #expect(before == nil)
+        #expect(try database.row(id: row.id, in: "Person")?.failure == .uniqueValueTaken)
+
+        // A tombstone keeps the row, with no value.
+        try database.update(id: row.id, in: "Person") { (stored: inout Database.Row?) -> Void in stored?.value = nil }
+        let tombstone: Database.Row = try #require(try database.row(id: row.id, in: "Person"))
+        #expect(tombstone.value == nil)
+
+        // Setting the row to nil deletes it. Deleting a missing row does nothing.
+        try database.update(id: row.id, in: "Person") { (stored: inout Database.Row?) -> Void in stored = nil }
+        #expect(try database.row(id: row.id, in: "Person") == nil)
+        try database.update(id: row.id, in: "Person") { (stored: inout Database.Row?) -> Void in stored = nil }
+        #expect(try database.row(id: row.id, in: "Person") == nil)
     }
 
     @Test func createsAFile() throws {

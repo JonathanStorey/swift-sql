@@ -40,7 +40,7 @@ import Versioning
         let context: Database.Context = database.mainContext
         let id: Database.Row.ID = try JSONRepresentation(SQLTests.person.id)
         let original: Database.Row = try Database.Row(SQLTests.person)
-        try database.write(original, in: "Person")
+        try database.update(id: original.id, in: "Person") { $0 = original }
 
         var edited: Person = SQLTests.person
         edited.nickname = "Countess"
@@ -50,7 +50,8 @@ import Versioning
         // The disk changes after checkout; the draft keeps the version it started from.
         var newer: Person = SQLTests.person
         newer.age = 37
-        try database.write(try Database.Row(newer), in: "Person")
+        let newerRow: Database.Row = try Database.Row(newer)
+        try database.update(id: id, in: "Person") { $0 = newerRow }
         edited.nickname = "Ada"
         context.insert(edited)
         #expect(try context.drafts.row(id: id, in: "Person")?.base == original.value)
@@ -60,17 +61,16 @@ import Versioning
         let database: Database = try Database()
         let context: Database.Context = database.mainContext
         let id: Database.Row.ID = try JSONRepresentation(SQLTests.person.id)
-        try database.write(try Database.Row(SQLTests.person), in: "Person")
+        let row: Database.Row = try Database.Row(SQLTests.person)
+        try database.update(id: id, in: "Person") { $0 = row }
         context.insert(SQLTests.person)
 
         // The disk moves on, and a commit could not merge.
         var newer: Person = SQLTests.person
         newer.age = 37
         let disk: Database.Row = try Database.Row(newer)
-        try database.write(disk, in: "Person")
-        var failed: Database.Row = try #require(try context.drafts.row(id: id, in: "Person"))
-        failed.failure = .localMergeConflict
-        try context.drafts.write(failed, in: "Person")
+        try database.update(id: disk.id, in: "Person") { $0 = disk }
+        try context.drafts.update(id: id, in: "Person") { (draft: inout Database.Row?) -> Void in draft?.failure = .localMergeConflict }
         #expect(try context.drafts.row(id: id, in: "Person")?.failure == .localMergeConflict)
 
         // The app's resolution clears it, against the disk's value now.
@@ -97,7 +97,7 @@ import Versioning
         row.failure = .recordTooLarge
         row.tag = Data([1, 2])
         row.schema = UUID()
-        try database.write(row, in: "Person")
+        try database.update(id: row.id, in: "Person") { $0 = row }
         let read: Database.Row = try #require(try database.row(id: row.id, in: "Person"))
         #expect(read.failure == .recordTooLarge)
         #expect(read.schema == row.schema)

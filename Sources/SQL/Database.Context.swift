@@ -113,13 +113,17 @@ extension Database.Context {
                 """)
         }
         do {
-            let draft: Database.Row? = try drafts.row(id: row.id, in: table)
-            if let draft, draft.failure == nil {
-                row.base = draft.base
-            } else {
-                row.base = try container.row(id: row.id, in: table)?.value
+            // One hold of the drafts' lock, so two inserts of the same id cannot both see no draft and check out
+            // different bases. The container is read inside it: locks are always taken drafts first, container
+            // second, never the reverse.
+            try drafts.update(id: row.id, in: table) { (draft: inout Database.Row?) in
+                if let draft, draft.failure == nil {
+                    row.base = draft.base
+                } else {
+                    row.base = try container.row(id: row.id, in: table)?.value
+                }
+                draft = row
             }
-            try drafts.write(row, in: table)
         } catch {
             pending.withLock { if $0 == nil { $0 = error } }
         }
