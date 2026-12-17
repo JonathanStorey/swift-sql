@@ -50,6 +50,71 @@ extension Database {
         }
     }
 
+    /// Saves every draft in `drafts` into this database, all or nothing, then removes them from `drafts`.
+    ///
+    ///     try database.save(drafts: context.drafts)
+    ///
+    /// Each draft is saved over the stored row with its id by ``Database/Row/merging(_:)``: fast-forwarded, merged,
+    /// or left alone when there is nothing to write, all inside one ``transaction(_:)``. A draft that cannot be saved,
+    /// such as a delete of a row edited since, rolls the whole save back: the draft is stamped with its
+    /// ``Database/Failure`` and the failure is thrown, and every draft stays for the app to resolve and save again.
+    ///
+    /// The drafts' lock is held throughout, drafts first and this database second, the one order locks are ever
+    /// taken in. So no draft can change between being read and being removed, and inserting waits for a save.
+    /// - Throws: A ``Database/Failure``, or a database error.
+    func save(drafts: Database) throws {
+        try drafts.connection.withLock { (staged: inout Connection) throws -> Void in
+            // The drafts database holds only draft tables, one per type, so its own list of tables is the list to save.
+            guard let handle: OpaquePointer = staged.handle else { throw DatabaseError.closed }
+            let list: OpaquePointer = try staged.statement(#"SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite\_%' ESCAPE '\'"#)
+            var tables: [String] = []
+            var stepped: Int32 = sqlite3_step(list)
+            while stepped == SQLITE_ROW {
+                if let name: UnsafePointer<UInt8> = sqlite3_column_text(list, 0) { tables.append(String(cString: name)) }
+                stepped = sqlite3_step(list)
+            }
+            sqlite3_reset(list)
+            guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
+
+            // Read before taking this database's lock, so the transaction holds it no longer than the writes need.
+            var pending: [(table: String, drafts: [Row])] = []
+            for table: String in tables {
+                let rows: [Row] = try staged.fetch(in: table)
+                if !rows.isEmpty { pending.append((table: table, drafts: rows)) }
+            }
+            guard !pending.isEmpty else { return }
+
+            // The draft that could not be saved, to stamp once the transaction has rolled back.
+            var failed: (table: String, draft: Row, failure: Failure)? = nil
+            do {
+                try transaction { (connection: inout Connection) throws -> Void in
+                    for (table, rows) in pending {
+                        for draft: Row in rows {
+                            do {
+                                try connection.save(draft, into: table)
+                            } catch let failure as Failure {
+                                failed = (table: table, draft: draft, failure: failure)
+                                throw failure
+                            }
+                        }
+                    }
+                }
+            } catch {
+                if let failed {
+                    var stamped: Row = failed.draft
+                    stamped.failure = failed.failure
+                    try staged.insert(stamped, into: failed.table)
+                }
+                throw error
+            }
+
+            // Committed: every draft is on disk, so none is needed any more.
+            for (table, rows) in pending {
+                for draft: Row in rows { _ = try staged.remove(id: draft.id, from: table) }
+            }
+        }
+    }
+
     /// The row with `id` in `table`, or nil when there is none.
     ///
     /// A table is created by the first write of its type, so a missing table means no rows rather than an error.

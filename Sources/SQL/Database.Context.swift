@@ -147,4 +147,23 @@ extension Database.Context {
             pending.withLock { if $0 == nil { $0 = error } }
         }
     }
+
+    /// Saves every draft to the container, all or nothing, as SwiftData's `ModelContext.save()` does, and empties the
+    /// context.
+    ///
+    ///     try context.save()
+    ///
+    /// A database error that an earlier `insert(_:)` or `delete(_:id:)` kept is thrown first, before anything is
+    /// written, as the drafts may be incomplete; it is thrown once. A draft that cannot be saved, such as a delete
+    /// of a model edited since, is stamped with its ``Database/Failure`` and thrown, and nothing is saved: inserting
+    /// the model again resolves it, and saving again retries.
+    /// - Throws: The kept error, a ``Database/Failure``, or a database error.
+    public func save() throws {
+        let kept: (any Error)? = pending.withLock { (pending: inout (any Error)?) -> (any Error)? in
+            defer { pending = nil }
+            return pending
+        }
+        if let kept { throw kept }
+        try container.save(drafts: drafts)
+    }
 }

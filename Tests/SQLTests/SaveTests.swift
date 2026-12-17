@@ -1,0 +1,169 @@
+import Foundation
+@testable import SQL
+import Synchronization
+import Testing
+import Versioning
+
+/// `Context.save()` and `Database.save(drafts:)`. Each test holds its database: a context keeps it unowned.
+@Suite struct SaveTests {
+    struct Note: Codable, Identifiable, Equatable {
+        var id: Int
+        var title: String
+        var body: String
+    }
+
+    let original: Note = Note(id: 1, title: "Title", body: "Body")
+    let table: String = Database.tableName(for: Note.self)
+
+    /// The stored note with `id`, or nil when there is none or it is deleted.
+    func stored(_ id: Int, in database: Database) throws -> Note? {
+        try database.fetch(id: JSONRepresentation(id), in: table)?.value.map { (value: Data) -> Note in
+            try JSONBDecoder().decode(Note.self, from: value)
+        }
+    }
+
+    /// Every draft left in `context`.
+    func drafts(of context: Database.Context) throws -> [Database.Row] {
+        try context.drafts.connection.withLock { (connection: inout Database.Connection) throws -> [Database.Row] in
+            try connection.fetch(in: table)
+        }
+    }
+
+    // MARK: Writing
+
+    @Test func savingNothingDoesNothing() throws {
+        let database: Database = try Database()
+        try database.mainContext.save()
+        #expect(try database.fetch(id: JSONRepresentation(1), in: table) == nil)
+    }
+
+    @Test func saveWritesNewModelsAndClearsTheDrafts() throws {
+        let database: Database = try Database()
+        let context: Database.Context = database.mainContext
+        context.insert(original)
+        context.insert(Note(id: 2, title: "Second", body: ""))
+        try context.save()
+        #expect(try stored(1, in: database) == original)
+        #expect(try stored(2, in: database)?.title == "Second")
+        #expect(try drafts(of: context).isEmpty)
+        // The stored row is stamped with the type's schema and has never synced.
+        let row: Database.Row = try #require(try database.fetch(id: JSONRepresentation(1), in: table))
+        #expect(row.schema == (try Database.schemas[type: Note.self].id))
+        #expect(row.status == .inserted)
+    }
+
+    @Test func saveFastForwardsAnEdit() throws {
+        let database: Database = try Database()
+        let context: Database.Context = database.mainContext
+        context.insert(original)
+        try context.save()
+        var edited: Note = original
+        edited.title = "Edited"
+        context.insert(edited)
+        try context.save()
+        #expect(try stored(1, in: database) == edited)
+    }
+
+    @Test func saveWritesATombstone() throws {
+        let database: Database = try Database()
+        let context: Database.Context = database.mainContext
+        context.insert(original)
+        try context.save()
+        context.delete(Note.self, id: 1)
+        try context.save()
+        let row: Database.Row = try #require(try database.fetch(id: JSONRepresentation(1), in: table))
+        #expect(row.isDeleted)
+        #expect(try drafts(of: context).isEmpty)
+    }
+
+    // MARK: Merging
+
+    @Test func saveMergesEditsFromTwoContexts() throws {
+        let database: Database = try Database()
+        let main: Database.Context = database.mainContext
+        let other: Database.Context = try Database.Context(database)
+        main.insert(original)
+        try main.save()
+
+        // Both check out the original, then each edits a different property.
+        var ours: Note = original
+        ours.title = "Ours"
+        main.insert(ours)
+        var theirs: Note = original
+        theirs.body = "Theirs"
+        other.insert(theirs)
+        try other.save()
+
+        try main.save()
+        #expect(try stored(1, in: database) == Note(id: 1, title: "Ours", body: "Theirs"))
+    }
+
+    @Test func theLaterSaveWinsAConflictingProperty() throws {
+        let database: Database = try Database()
+        let main: Database.Context = database.mainContext
+        let other: Database.Context = try Database.Context(database)
+        main.insert(original)
+        try main.save()
+
+        var ours: Note = original
+        ours.title = "Ours"
+        main.insert(ours)
+        var theirs: Note = original
+        theirs.title = "Theirs"
+        other.insert(theirs)
+        try other.save()
+
+        try main.save()
+        #expect(try stored(1, in: database)?.title == "Ours")
+    }
+
+    // MARK: Failing
+
+    @Test func deletingAModelEditedSinceFailsAndSavesNothing() throws {
+        let database: Database = try Database()
+        let main: Database.Context = database.mainContext
+        let other: Database.Context = try Database.Context(database)
+        main.insert(original)
+        try main.save()
+
+        main.delete(Note.self, id: 1)
+        main.insert(Note(id: 2, title: "New", body: ""))
+        var edited: Note = original
+        edited.title = "Edited"
+        other.insert(edited)
+        try other.save()
+
+        #expect(throws: Database.Failure.localMergeConflict) { try main.save() }
+        // All or nothing: the edit stands, and the new note was not saved either.
+        #expect(try stored(1, in: database) == edited)
+        #expect(try stored(2, in: database) == nil)
+        // Every draft stays, and the failing one is stamped.
+        let left: [Database.Row] = try drafts(of: main)
+        #expect(left.count == 2)
+        #expect(left.first { $0.id == .number("1") }?.failure == .localMergeConflict)
+        #expect(left.first { $0.id == .number("2") }?.failure == nil)
+    }
+
+    @Test func insertingAgainResolvesAFailure() throws {
+        let database: Database = try Database()
+        let main: Database.Context = database.mainContext
+        let other: Database.Context = try Database.Context(database)
+        main.insert(original)
+        try main.save()
+
+        main.delete(Note.self, id: 1)
+        var edited: Note = original
+        edited.title = "Edited"
+        other.insert(edited)
+        try other.save()
+        #expect(throws: Database.Failure.localMergeConflict) { try main.save() }
+
+        // The app resolves by keeping the model after all: its base becomes the edited version, so saving succeeds.
+        var kept: Note = edited
+        kept.body = "Kept"
+        main.insert(kept)
+        try main.save()
+        #expect(try stored(1, in: database) == kept)
+        #expect(try drafts(of: main).isEmpty)
+    }
+}
