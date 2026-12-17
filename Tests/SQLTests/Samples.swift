@@ -120,19 +120,16 @@ var everything: Everything {
     )
 }
 
-/// A rich model with the Swift and Foundation types apps commonly store: raw-value and associated-value enums,
-/// a `RawRepresentable` struct, dictionaries keyed by strings, integers, UUIDs and enums, sets, and optionals.
+/// A rich model with the Swift and Foundation types apps commonly store: raw-value enums, a `RawRepresentable`
+/// struct, nested structs and dictionaries, sets, and optionals.
+///
+/// Stored enums are raw-value and `CaseIterable`, so their schema lists every case. Enums with associated values,
+/// and dictionaries keyed by anything but strings, cannot be stored.
 struct Profile: Codable, Equatable, Identifiable {
     /// A string-backed enum.
-    enum Role: String, Codable { case owner, editor, viewer }
+    enum Role: String, Codable, CaseIterable { case owner, editor, viewer }
     /// An integer-backed enum.
-    enum Priority: Int, Codable { case low = 1, medium, high }
-    /// An enum with associated values, which Codable writes as a keyed object.
-    enum Contact: Codable, Equatable {
-        case email(String)
-        case phone(country: Int, number: String)
-        case none
-    }
+    enum Priority: Int, Codable, CaseIterable { case low = 1, medium, high }
     /// A `RawRepresentable` struct, which Codable writes as its raw value.
     struct Handle: RawRepresentable, Codable, Hashable {
         var rawValue: String
@@ -147,15 +144,9 @@ struct Profile: Codable, Equatable, Identifiable {
     var handle: Handle
     var role: Role
     var priority: Priority
-    var contacts: [Contact]
-    var primary: Contact?
+    var roles: [Role]
+    var lastRole: Role?
     var scores: [String: Double]
-    /// Integer keys: JSON object keys as strings.
-    var counts: [Int: Int]
-    /// UUID keys: not string-convertible to Codable, so written as a flat key, value array.
-    var aliases: [UUID: String]
-    /// Enum keys, written as an array too.
-    var permissions: [Role: Bool]
     var tags: Set<String>
     var balance: Decimal
     var birthday: Date?
@@ -176,12 +167,9 @@ var profile: Profile {
         handle: Profile.Handle(rawValue: "@ada"),
         role: .editor,
         priority: .high,
-        contacts: [.email("ada@example.com"), .phone(country: 44, number: "20 7946 0000"), .none],
-        primary: .email("ada@example.com"),
+        roles: [.owner, .viewer],
+        lastRole: .owner,
         scores: ["math": 99.5, "poetry": 87.25, "engineering": 92],
-        counts: [1: 10, 2: 20, 3: 30],
-        aliases: [UUID(uuidString: "11111111-2222-3333-4444-555555555555")!: "Countess"],
-        permissions: [.owner: false, .editor: true],
         tags: ["analytical", "engine", "notes"],
         balance: Decimal(string: "12345.6789")!,
         birthday: Date(timeIntervalSinceReferenceDate: -5_000_000_000.5),

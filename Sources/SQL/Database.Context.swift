@@ -62,7 +62,8 @@ extension Database.Context {
     /// clears and the base becomes the disk's value now, the version the resolution was made against.
     ///
     /// It does not throw. A model that cannot be encoded, or a type whose schema cannot be inferred, is a programmer
-    /// error and traps. An error of the database itself is kept, and thrown by the next commit.
+    /// error and traps. Stored enums must be raw-value enums that conform to `CaseIterable`, so their schema lists
+    /// every case; enums with associated values cannot be stored. An error of the database itself is kept, and thrown by the next commit.
     public func insert<T: Codable & Identifiable>(_ model: T) where T.ID: Codable {
         let table: String = Database.tableName(for: T.self)
         // Encoded before touching either database, so no lock is held while it runs.
@@ -71,7 +72,10 @@ extension Database.Context {
             row = try Database.Row(model)
             row.schema = try container.schema(for: T.self).id
         } catch {
-            preconditionFailure("\(T.self) cannot be stored: \(error)")
+            preconditionFailure("""
+                \(T.self) cannot be stored: \(error)
+                Stored enums must be raw-value enums that conform to CaseIterable, and dictionaries must be keyed by String.
+                """)
         }
         do {
             let draft: Database.Row? = try drafts.row(id: row.id, in: table)
