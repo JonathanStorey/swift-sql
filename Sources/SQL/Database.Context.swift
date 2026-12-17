@@ -68,19 +68,28 @@ extension Database.Context {
     ///
     /// The id is computed once, as `JSONSchema.id` writes and hashes the whole schema on every access, and every
     /// insert stamps a row with it. Schemas are inferred only from the app's own types, never registered from
-    /// outside. Committing will store them on disk beside the rows they wrote.
+    /// outside. Each is also stored in the drafts, and committing will store it on disk beside the rows it wrote.
     typealias Schemas = [ObjectIdentifier: (table: String, schema: JSONSchema, id: UUID)]
 
     /// The schema of `type`, inferred by `JSONSchema(for:)` the first time it is asked for, and kept.
+    ///
+    /// The first time, it is also stored in the drafts' `_schemas`, so the drafts database holds the schema of every
+    /// row it holds, and saving needs nothing else. An error storing it is kept for the next commit, like any
+    /// database error met by a call that does not throw.
     /// - Throws: `DecodingError` when the type has no schema.
     func schema<T: Decodable>(for type: T.Type) throws -> Schemas.Value {
         let key: ObjectIdentifier = ObjectIdentifier(type)
         if let recorded: Schemas.Value = schemas.withLock({ $0[key] }) { return recorded }
         // Inferred outside the lock, which guards only the dictionary. Two callers inferring the same type at once
-        // record equal schemas.
+        // record equal schemas, and storing one twice leaves it as it is.
         let schema: JSONSchema = try JSONSchema(for: type)
         let recorded: Schemas.Value = (table: Database.tableName(for: type), schema: schema, id: schema.id)
         schemas.withLock { $0[key] = recorded }
+        do {
+            try drafts.insert(schema, id: recorded.id, for: recorded.table)
+        } catch {
+            pending.withLock { if $0 == nil { $0 = error } }
+        }
         return recorded
     }
 

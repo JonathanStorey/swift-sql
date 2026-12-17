@@ -130,6 +130,85 @@ extension Database {
 }
 
 extension Database {
+    /// Stores `schema`, whose id is `id`, for `table`, the table of the type it describes. A schema already stored for
+    /// that table is left as it is, so storing is safe to repeat. Creates the `_schemas` table on first use.
+    ///
+    /// A table can hold rows of several schemas, as each version of the app writes its own, so every schema a table
+    /// has used is kept. `id` is passed in because `JSONSchema.id` writes and hashes the whole schema to compute it.
+    func insert(_ schema: JSONSchema, id: UUID, for table: String) throws {
+        // Encoded before taking the lock.
+        let encoded: Data = try JSONBEncoder().encode(schema)
+        let identifier: Data = withUnsafeBytes(of: id.uuid) { Data($0) }
+        let milliseconds: Int64 = Int64((Date().timeIntervalSince1970 * 1000).rounded())
+        try connection.withLock { connection in
+            guard let handle: OpaquePointer = connection.handle else { throw DatabaseError.closed }
+            let sql: String = #"""
+                INSERT INTO "_schemas" (name, id, schema, added) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (name, id) DO NOTHING
+                """#
+            let statement: OpaquePointer
+            do { statement = try Database.statement(sql, in: &connection) }
+            catch let error as DatabaseError where error.message.hasPrefix("no such table") {
+                // Keyed by table and id together: two types of one shape share an id but not a table.
+                let create: String = #"""
+                    CREATE TABLE "_schemas" (
+                        name TEXT NOT NULL, id BLOB NOT NULL, schema BLOB NOT NULL, added INTEGER NOT NULL,
+                        PRIMARY KEY (name, id)
+                    ) STRICT, WITHOUT ROWID;
+                    """#
+                let created: Int32 = sqlite3_exec(handle, create, nil, nil, nil)
+                guard created == SQLITE_OK else { throw DatabaseError(code: created, handle: handle) }
+                statement = try Database.statement(sql, in: &connection)
+            }
+            // Reset, not finalize: the statement is kept for the next call. Clearing frees the copied blobs.
+            defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
+
+            // Each bind returns SQLITE_OK or the first error, so they are checked together.
+            let codes: [Int32] = [
+                sqlite3_bind_text(statement, 1, table, -1, transient),
+                bind(identifier, to: statement, at: 2),
+                bind(encoded, to: statement, at: 3),
+                sqlite3_bind_int64(statement, 4, milliseconds),
+            ]
+            if let failed: Int32 = codes.first(where: { $0 != SQLITE_OK }) {
+                throw DatabaseError(code: failed, handle: handle)
+            }
+            let stepped: Int32 = sqlite3_step(statement)
+            guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
+        }
+    }
+
+    /// Every schema stored for `table`, keyed by id; empty when there are none.
+    func fetch(schemasFor table: String) throws -> [UUID: JSONSchema] {
+        // Read under the lock, decoded after it.
+        let stored: [(id: Data?, schema: Data?)] = try connection.withLock { connection in
+            guard let handle: OpaquePointer = connection.handle else { throw DatabaseError.closed }
+            let statement: OpaquePointer
+            do { statement = try Database.statement(#"SELECT id, schema FROM "_schemas" WHERE name = ?1"#, in: &connection) }
+            catch let error as DatabaseError where error.message.hasPrefix("no such table") { return [] }
+            defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
+            let bound: Int32 = sqlite3_bind_text(statement, 1, table, -1, transient)
+            guard bound == SQLITE_OK else { throw DatabaseError(code: bound, handle: handle) }
+
+            var stored: [(id: Data?, schema: Data?)] = []
+            var stepped: Int32 = sqlite3_step(statement)
+            while stepped == SQLITE_ROW {
+                stored.append((id: blob(statement, 0), schema: blob(statement, 1)))
+                stepped = sqlite3_step(statement)
+            }
+            guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
+            return stored
+        }
+        var schemas: [UUID: JSONSchema] = [:]
+        for row: (id: Data?, schema: Data?) in stored {
+            // Only this file writes the table, so every id is 16 bytes of `uuid_t` and every schema is JSONB.
+            guard let id: Data = row.id, id.count == 16, let schema: Data = row.schema else { continue }
+            schemas[UUID(uuid: id.withUnsafeBytes { $0.loadUnaligned(as: uuid_t.self) })] = try JSONBDecoder().decode(JSONSchema.self, from: schema)
+        }
+        return schemas
+    }
+}
+
+extension Database {
     /// The compiled statement for `sql` on `connection`, compiled the first time and kept until the database closes.
     ///
     /// A failure, such as "no such table", is thrown and nothing is kept, so the next call compiles again.

@@ -50,4 +50,61 @@ import Versioning
         #expect(point.id == size.id)
         #expect(point.table != size.table)
     }
+
+    // MARK: Stored in the drafts
+
+    @Test func storedInTheDraftsOnFirstUse() throws {
+        let database: Database = try Database()
+        let context: Database.Context = database.mainContext
+        #expect(try context.drafts.fetch(schemasFor: "Person").isEmpty)
+
+        context.insert(SQLTests.person)
+        let person: Database.Context.Schemas.Value = try context.schema(for: Person.self)
+        #expect(try context.drafts.fetch(schemasFor: "Person") == [person.id: person.schema])
+        // Inserting again, or deleting, stores nothing more.
+        context.insert(SQLTests.person)
+        context.delete(Person.self, id: SQLTests.person.id)
+        #expect(try context.drafts.fetch(schemasFor: "Person").count == 1)
+        // Only the drafts: the disk gets schemas when the context commits.
+        #expect(try database.fetch(schemasFor: "Person").isEmpty)
+        #expect(context.pending.withLock { $0 == nil })
+    }
+
+    @Test func deleteStoresTheSchemaToo() throws {
+        let context: Database.Context = try Database().mainContext
+        context.delete(Order.self, id: 7)
+        #expect(try context.drafts.fetch(schemasFor: "Order").keys.first == (try context.schema(for: Order.self)).id)
+    }
+
+    @Test func eachTypeStoredForItsTable() throws {
+        let context: Database.Context = try Database().mainContext
+        context.insert(SQLTests.person)
+        context.insert(SQLTests.order)
+        #expect(try context.drafts.fetch(schemasFor: "Person").count == 1)
+        #expect(try context.drafts.fetch(schemasFor: "Order").count == 1)
+        #expect(try context.drafts.fetch(schemasFor: "Order.Line").isEmpty)
+    }
+
+    @Test func aTableKeepsEverySchemaItHasUsed() throws {
+        struct Version1: Codable { var name: String }
+        struct Version2: Codable { var name: String; var age: Int? }
+        let database: Database = try Database()
+        let first: JSONSchema = try JSONSchema(for: Version1.self)
+        let second: JSONSchema = try JSONSchema(for: Version2.self)
+        try database.insert(first, id: first.id, for: "Profile")
+        try database.insert(second, id: second.id, for: "Profile")
+        // Storing one again leaves it as it is.
+        try database.insert(first, id: first.id, for: "Profile")
+        #expect(try database.fetch(schemasFor: "Profile") == [first.id: first, second.id: second])
+    }
+
+    @Test func oneShapeIsStoredForEachTable() throws {
+        struct Point: Codable { var x: Double; var y: Double }
+        let database: Database = try Database()
+        let schema: JSONSchema = try JSONSchema(for: Point.self)
+        try database.insert(schema, id: schema.id, for: "Point")
+        try database.insert(schema, id: schema.id, for: "Size")
+        #expect(try database.fetch(schemasFor: "Point") == [schema.id: schema])
+        #expect(try database.fetch(schemasFor: "Size") == [schema.id: schema])
+    }
 }
