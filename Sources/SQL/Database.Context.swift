@@ -127,7 +127,7 @@ extension Database.Context {
         // container second, never the reverse.
         do {
             try drafts.connection.withLock { connection in
-                let draft: Database.Row? = try Database.fetch(id: row.id, in: table, using: &connection)
+                let draft: Database.Row? = try connection.fetch(id: row.id, in: table)
                 if let draft, draft.failure == nil {
                     row.base = draft.base
                 } else {
@@ -164,7 +164,7 @@ extension Database.Context {
         // The same read and write as insert(_:), which explains them; the two must stay in step.
         do {
             try drafts.connection.withLock { connection in
-                let draft: Database.Row? = try Database.fetch(id: tombstone.id, in: table, using: &connection)
+                let draft: Database.Row? = try connection.fetch(id: tombstone.id, in: table)
                 if let draft, draft.failure == nil {
                     tombstone.base = draft.base
                 } else {

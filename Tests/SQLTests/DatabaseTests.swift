@@ -36,6 +36,62 @@ import Testing
         #expect(throws: DatabaseError.self) { try database.fetch(id: first.id, in: "Person") }
     }
 
+    // MARK: Transactions
+
+    @Test func transactionCommits() throws {
+        let database: Database = try Database()
+        let row: Database.Row = try Database.Row(SQLTests.person)
+        let answer: Int = try database.transaction { (connection: inout Database.Connection) -> Int in
+            try Database.insert(row, into: "Person", using: &connection)
+            // The transaction sees its own write before it commits.
+            #expect(try connection.fetch(id: row.id, in: "Person")?.value == row.value)
+            return 42
+        }
+        #expect(answer == 42)
+        #expect(try database.fetch(id: row.id, in: "Person")?.value == row.value)
+    }
+
+    @Test func transactionRollsBackWhenItThrows() throws {
+        struct Abandon: Error {}
+        let database: Database = try Database()
+        let row: Database.Row = try Database.Row(SQLTests.person)
+        #expect(throws: Abandon.self) {
+            try database.transaction { (connection: inout Database.Connection) -> Void in
+                try Database.insert(row, into: "Person", using: &connection)
+                throw Abandon()
+            }
+        }
+        // Even the table it created is gone.
+        #expect(try database.fetch(id: row.id, in: "Person") == nil)
+        // And the database carries on: the table is created again by the next write.
+        try database.insert(row, into: "Person")
+        #expect(try database.fetch(id: row.id, in: "Person")?.value == row.value)
+    }
+
+    @Test func transactionKeepsEarlierWritesWhenALaterOneRollsBack() throws {
+        struct Abandon: Error {}
+        let database: Database = try Database()
+        let kept: Database.Row = try Database.Row(SQLTests.person)
+        try database.insert(kept, into: "Person")
+        var changed: Database.Row = kept
+        changed.failure = .uniqueValueTaken
+        #expect(throws: Abandon.self) {
+            try database.transaction { (connection: inout Database.Connection) -> Void in
+                try Database.insert(changed, into: "Person", using: &connection)
+                throw Abandon()
+            }
+        }
+        #expect(try database.fetch(id: kept.id, in: "Person")?.failure == nil)
+    }
+
+    @Test func transactionOnAClosedDatabaseThrows() throws {
+        let database: Database = try Database()
+        try database.close()
+        #expect(throws: DatabaseError.self) {
+            try database.transaction { (connection: inout Database.Connection) -> Void in }
+        }
+    }
+
     @Test func createsAFile() throws {
         let url: URL = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).sqlite")
         defer { try? FileManager.default.removeItem(at: url) }
