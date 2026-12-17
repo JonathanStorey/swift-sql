@@ -166,6 +166,62 @@ extension Database.Connection {
         return removed
     }
 
+    /// The model of `type` with `id`, decoded from the table of `type`, or nil when there is none or it is deleted.
+    ///
+    ///     let schema: JSONSchema? = try connection.fetch(JSONSchema.self, id: row.schema)
+    mutating func fetch<T: Decodable & Identifiable>(_ type: T.Type, id: T.ID) throws -> T? where T.ID: Encodable {
+        let row: Database.Row? = try fetch(id: JSONRepresentation(id), in: Database.tableName(for: type))
+        guard let value: Data = row?.value else { return nil }
+        return try JSONBDecoder().decode(type, from: value)
+    }
+
+    /// Every model of `type` in its table, decoded, in no particular order. Deleted models are left out, and a
+    /// missing table means none.
+    mutating func fetch<T: Decodable>(_ type: T.Type) throws -> [T] {
+        guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
+        let sql: String = #"SELECT value FROM "\#(Database.tableName(for: type))" WHERE value IS NOT NULL"#
+        let statement: OpaquePointer
+        do { statement = try self.statement(sql) }
+        catch let error as DatabaseError where error.message.hasPrefix("no such table") { return [] }
+        defer { sqlite3_reset(statement) }
+
+        let decoder: JSONBDecoder = JSONBDecoder()
+        var models: [T] = []
+        var stepped: Int32 = sqlite3_step(statement)
+        while stepped == SQLITE_ROW {
+            if let value: Data = blob(statement, 0) { models.append(try decoder.decode(type, from: value)) }
+            stepped = sqlite3_step(statement)
+        }
+        guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
+        return models
+    }
+
+    /// The id of the schema titled `title` in the `JSONSchema` table, or nil when there is none.
+    ///
+    ///     let id: JSONSchema.ID? = try connection.fetch(JSONSchema.self, title: String(describing: Person.self))
+    ///
+    /// `JSONSchema(for:)` titles a type's schema with `String(describing:)`, so in a context's drafts, which hold one
+    /// schema for each type stored there, this finds the type's schema. Only the id is read, so nothing is decoded.
+    /// Two types of exactly the same shape share one schema, and so one record, titled by whichever wrote it last.
+    mutating func fetch(_ type: JSONSchema.Type, title: String) throws -> JSONSchema.ID? {
+        guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
+        let sql: String = #"SELECT id FROM "JSONSchema" WHERE value ->> '$.title' = ?1 LIMIT 1"#
+        let statement: OpaquePointer
+        do { statement = try self.statement(sql) }
+        catch let error as DatabaseError where error.message.hasPrefix("no such table") { return nil }
+        defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
+        let bound: Int32 = sqlite3_bind_text(statement, 1, title, -1, transient)
+        guard bound == SQLITE_OK else { throw DatabaseError(code: bound, handle: handle) }
+
+        let stepped: Int32 = sqlite3_step(statement)
+        if stepped == SQLITE_DONE { return nil }
+        guard stepped == SQLITE_ROW else { throw DatabaseError(code: stepped, handle: handle) }
+        // The id is the schema's UUID as JSON writes it, a string, so it is stored as TEXT.
+        return sqlite3_column_text(statement, 0).flatMap { (text: UnsafePointer<UInt8>) -> UUID? in
+            UUID(uuidString: String(cString: text))
+        }
+    }
+
     /// The compiled statement for `sql`, compiled the first time and kept until the database closes.
     ///
     /// A failure, such as "no such table", is thrown and nothing is kept, so the next call compiles again.
