@@ -112,14 +112,57 @@ extension Database.Context {
                 Stored enums must be raw-value enums that conform to CaseIterable, and dictionaries must be keyed by String.
                 """)
         }
+        // One hold of the drafts' lock for the read and the write, so two calls for the same id cannot both see no
+        // draft and check out different bases. The base is kept unless the draft has a failure; otherwise it is the
+        // container's value now. The container is read inside the lock: locks are always taken drafts first,
+        // container second, never the reverse.
         do {
-            let draft: Database.Row? = try drafts.row(id: row.id, in: table)
-            if let draft, draft.failure == nil {
-                row.base = draft.base
-            } else {
-                row.base = try container.row(id: row.id, in: table)?.value
+            try drafts.connection.withLock { connection in
+                let draft: Database.Row? = try Database.fetch(id: row.id, in: table, using: &connection)
+                if let draft, draft.failure == nil {
+                    row.base = draft.base
+                } else {
+                    row.base = try container.fetch(id: row.id, in: table)?.value
+                }
+                try Database.insert(row, into: table, using: &connection)
             }
-            try drafts.write(row, in: table)
+        } catch {
+            pending.withLock { if $0 == nil { $0 = error } }
+        }
+    }
+
+    /// Deletes the model of `type` with `id`, as SwiftData's `ModelContext.delete(_:)` does: the context keeps a
+    /// tombstone, a draft whose value is nil, and the deletion reaches the disk when the context commits.
+    ///
+    ///     context.delete(Person.self, id: person.id)
+    ///
+    /// Deleting checks out a base as inserting does, so a commit can tell whether the disk changed since. Inserting
+    /// the same id afterward brings the model back. Like `insert(_:)`, it does not throw: a type whose schema
+    /// cannot be inferred traps, and an error of the database itself is kept for the next commit.
+    public func delete<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) where T.ID: Codable {
+        var tombstone: Database.Row
+        let table: String
+        do {
+            let recorded: Schemas.Value = try schema(for: type)
+            table = recorded.table
+            tombstone = Database.Row(id: try JSONRepresentation(id), schema: recorded.id, modified: Date(), value: nil)
+        } catch {
+            preconditionFailure("""
+                \(T.self) cannot be stored: \(error)
+                Stored enums must be raw-value enums that conform to CaseIterable, and dictionaries must be keyed by String.
+                """)
+        }
+        // The same read and write as insert(_:), which explains them; the two must stay in step.
+        do {
+            try drafts.connection.withLock { connection in
+                let draft: Database.Row? = try Database.fetch(id: tombstone.id, in: table, using: &connection)
+                if let draft, draft.failure == nil {
+                    tombstone.base = draft.base
+                } else {
+                    tombstone.base = try container.fetch(id: tombstone.id, in: table)?.value
+                }
+                try Database.insert(tombstone, into: table, using: &connection)
+            }
         } catch {
             pending.withLock { if $0 == nil { $0 = error } }
         }

@@ -56,14 +56,15 @@ struct Benchmarks {
     /// Times three things for values `make` builds, each with its own id:
     /// - encoding a row, the part of an insert that happens before any database is touched;
     /// - inserting a new id, which checks out from disk (finding nothing) and then writes the draft;
-    /// - inserting the same id again, as each keystroke of an edit does, which reads and replaces the draft.
+    /// - inserting the same id again, as each keystroke of an edit does, which reads and replaces the draft;
+    /// - deleting that id, which reads the draft and replaces it with a tombstone.
     ///
     /// The disk already holds a row of the type, as in a running app, so its table exists.
     private func insert<T: Codable & Identifiable>(named name: String, iterations: Int, _ make: (Int) -> T) throws where T.ID: Codable {
         // Built before timing, five runs' worth, so every timed insert has a new id.
         let values: [T] = (0..<(iterations * 5)).map(make)
         let database: Database = try Database()
-        try database.write(try Database.Row(make(-1)), in: Database.tableName(for: T.self))
+        try database.insert(try Database.Row(make(-1)), into: Database.tableName(for: T.self))
         let context: Database.Context = database.mainContext
         var sink: Int = 0
         var next: Int = 0
@@ -79,12 +80,14 @@ struct Benchmarks {
         }
         let edited: T = values[0]
         let insertAgain: Double = nanoseconds(iterations) { context.insert(edited) }
+        let deleteAgain: Double = nanoseconds(iterations) { context.delete(T.self, id: edited.id) }
 
         print("""
             Insert \(name): JSONB \(try JSONBEncoder().encode(edited).count) bytes
               Encode a row         \(Int(encode.rounded())) ns
               Insert a new id      \(Int(insertNew.rounded())) ns
               Insert the same id   \(Int(insertAgain.rounded())) ns
+              Delete the same id   \(Int(deleteAgain.rounded())) ns
             """)
         #expect(sink > 0)
         #expect(context.pending.withLock { $0 == nil })
