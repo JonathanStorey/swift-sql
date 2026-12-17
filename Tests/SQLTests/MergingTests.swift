@@ -3,7 +3,7 @@ import Foundation
 import Testing
 import Versioning
 
-/// `Row.change(since:)` and `Row.merging(_:)`, on hand-built rows: no database is involved.
+/// `Row.status` and `Row.merging(_:)`, on hand-built rows: no database is involved.
 @Suite struct MergingTests {
     struct Note: Codable, Identifiable, Equatable {
         var id: Int
@@ -26,18 +26,27 @@ import Versioning
         )
     }
 
-    // MARK: Change
+    // MARK: Status
 
-    @Test func changeSinceAnAncestor() throws {
+    @Test func statusFromTheRowAlone() throws {
         let a: Data = try encoded(original)
         var edited: Note = original
         edited.title = "Edited"
         let b: Data = try encoded(edited)
-        #expect(try row(a).change(since: nil) == .inserted)
-        #expect(try row(b).change(since: a) == .updated)
-        #expect(try row(nil).change(since: a) == .deleted)
-        #expect(try row(a).change(since: a) == nil)
-        #expect(try row(nil).change(since: nil) == nil)
+        // Created here and never uploaded, or a new draft.
+        #expect(try row(a).status == .inserted)
+        // In sync: a nil base means the server has the value.
+        #expect(try row(a, tag: tag).status == .unmodified)
+        #expect(try row(nil, tag: tag).status == .unmodified)
+        // Edited or deleted since the server's version.
+        #expect(try row(b, base: a, tag: tag).status == .updated)
+        #expect(try row(nil, base: a, tag: tag).status == .deleted)
+        // A draft, measured against its checkout.
+        #expect(try row(b, base: a).status == .updated)
+        #expect(try row(nil, base: a).status == .deleted)
+        #expect(try row(a, base: a).status == .unmodified)
+        // A tombstone with no history at all.
+        #expect(try row(nil).status == .unmodified)
     }
 
     // MARK: Nothing to write
