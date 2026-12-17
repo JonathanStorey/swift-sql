@@ -197,7 +197,7 @@ extension Database.Connection {
     ///
     /// This deletes the row itself. Deleting a model leaves a tombstone instead, a row whose `value` is nil, so the
     /// deletion can sync; removing is for rows that are finished with, such as saved drafts.
-    private mutating func remove(id: Database.Row.ID, from table: String) throws -> Database.Row? {
+    fileprivate mutating func remove(id: Database.Row.ID, from table: String) throws -> Database.Row? {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
         let sql: String = #"DELETE FROM "\#(table)" WHERE id = ?1 RETURNING schema, modified, failure, value, base, tag"#
         let statement: OpaquePointer
@@ -242,7 +242,7 @@ extension Database.Connection {
     /// ``Database/Row/merging(_:)``, written as it is when there is none, or left alone when there is nothing to
     /// write. Runs inside ``Database/transaction(_:)``, so a whole save commits or rolls back together.
     /// - Throws: ``Database/Failure/localMergeConflict``, or a database error.
-    private mutating func save(_ draft: Database.Row, into table: String) throws {
+    fileprivate mutating func save(_ draft: Database.Row, into table: String) throws {
         // Not `stored?.merging(draft) ?? draft`: a stored row that merges to nil means nothing to write, not the draft.
         let written: Database.Row?
         if let stored: Database.Row = try fetch(id: draft.id, in: table) {
@@ -258,7 +258,7 @@ extension Database.Connection {
     ///
     /// A failure, such as "no such table", is thrown and nothing is kept, so the next call compiles again.
     /// The caller resets the statement when done with it, and must never finalize it.
-    private mutating func statement(_ sql: String) throws -> OpaquePointer {
+    fileprivate mutating func statement(_ sql: String) throws -> OpaquePointer {
         if let kept: OpaquePointer = statements[sql] { return kept }
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
         var statement: OpaquePointer? = nil
