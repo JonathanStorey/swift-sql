@@ -42,7 +42,7 @@ import Testing
         let database: Database = try Database()
         let row: Database.Row = try Database.Row(SQLTests.person)
         let answer: Int = try database.transaction { (connection: inout Database.Connection) -> Int in
-            try Database.insert(row, into: "Person", using: &connection)
+            try connection.insert(row, into: "Person")
             // The transaction sees its own write before it commits.
             #expect(try connection.fetch(id: row.id, in: "Person")?.value == row.value)
             return 42
@@ -57,7 +57,7 @@ import Testing
         let row: Database.Row = try Database.Row(SQLTests.person)
         #expect(throws: Abandon.self) {
             try database.transaction { (connection: inout Database.Connection) -> Void in
-                try Database.insert(row, into: "Person", using: &connection)
+                try connection.insert(row, into: "Person")
                 throw Abandon()
             }
         }
@@ -77,11 +77,67 @@ import Testing
         changed.failure = .uniqueValueTaken
         #expect(throws: Abandon.self) {
             try database.transaction { (connection: inout Database.Connection) -> Void in
-                try Database.insert(changed, into: "Person", using: &connection)
+                try connection.insert(changed, into: "Person")
                 throw Abandon()
             }
         }
         #expect(try database.fetch(id: kept.id, in: "Person")?.failure == nil)
+    }
+
+    @Test func removeReturnsTheRow() throws {
+        let database: Database = try Database()
+        var row: Database.Row = try Database.Row(SQLTests.person)
+        row.failure = .serverMergeConflict
+        row.tag = Data([7])
+        try database.insert(row, into: "Person")
+        let removed: Database.Row? = try database.transaction { (connection: inout Database.Connection) -> Database.Row? in
+            try connection.remove(id: row.id, from: "Person")
+        }
+        #expect(removed?.value == row.value)
+        #expect(removed?.failure == .serverMergeConflict)
+        #expect(removed?.tag == Data([7]))
+        #expect(try database.fetch(id: row.id, in: "Person") == nil)
+    }
+
+    @Test func removingNothingReturnsNil() throws {
+        let database: Database = try Database()
+        let row: Database.Row = try Database.Row(SQLTests.person)
+        try database.transaction { (connection: inout Database.Connection) -> Void in
+            // No table yet, then a table without the row.
+            #expect(try connection.remove(id: row.id, from: "Person") == nil)
+            var other: Database.Row = row
+            other.id = .string("someone else")
+            try connection.insert(other, into: "Person")
+            #expect(try connection.remove(id: row.id, from: "Person") == nil)
+            #expect(try connection.fetch(id: other.id, in: "Person") != nil)
+        }
+    }
+
+    @Test func removingLeavesATombstoneAlone() throws {
+        let database: Database = try Database()
+        var tombstone: Database.Row = try Database.Row(SQLTests.person)
+        tombstone.value = nil
+        try database.insert(tombstone, into: "Person")
+        let removed: Database.Row? = try database.transaction { (connection: inout Database.Connection) -> Database.Row? in
+            try connection.remove(id: tombstone.id, from: "Person")
+        }
+        // A tombstone is a row, so removing it returns it.
+        #expect(removed?.isDeleted == true)
+        #expect(try database.fetch(id: tombstone.id, in: "Person") == nil)
+    }
+
+    @Test func removeRollsBackWithItsTransaction() throws {
+        struct Abandon: Error {}
+        let database: Database = try Database()
+        let row: Database.Row = try Database.Row(SQLTests.person)
+        try database.insert(row, into: "Person")
+        #expect(throws: Abandon.self) {
+            try database.transaction { (connection: inout Database.Connection) -> Void in
+                _ = try connection.remove(id: row.id, from: "Person")
+                throw Abandon()
+            }
+        }
+        #expect(try database.fetch(id: row.id, in: "Person")?.value == row.value)
     }
 
     @Test func transactionOnAClosedDatabaseThrows() throws {

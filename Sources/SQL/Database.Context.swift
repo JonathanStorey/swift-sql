@@ -133,7 +133,7 @@ extension Database.Context {
                 } else {
                     row.base = try container.fetch(id: row.id, in: table)?.value
                 }
-                try Database.insert(row, into: table, using: &connection)
+                try connection.insert(row, into: table)
             }
         } catch {
             pending.withLock { if $0 == nil { $0 = error } }
@@ -170,7 +170,7 @@ extension Database.Context {
                 } else {
                     tombstone.base = try container.fetch(id: tombstone.id, in: table)?.value
                 }
-                try Database.insert(tombstone, into: table, using: &connection)
+                try connection.insert(tombstone, into: table)
             }
         } catch {
             pending.withLock { if $0 == nil { $0 = error } }
