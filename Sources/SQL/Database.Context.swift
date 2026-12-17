@@ -71,6 +71,10 @@ extension Database.Context {
         do {
             row = try Database.Row(model)
             row.schema = try container.schema(for: T.self).id
+        } catch let error as DatabaseError {
+            // Storing a new schema failed, which is the database's error, not the model's.
+            pending.withLock { if $0 == nil { $0 = error } }
+            return
         } catch {
             preconditionFailure("""
                 \(T.self) cannot be stored: \(error)

@@ -55,6 +55,15 @@ public final class Database: Sendable {
         connection = Mutex(handle)
         self.container = container
         if container == nil {
+            // Every schema rows were written under, by the table it belongs to. Two types of the same shape share a
+            // schema id, so the table name is part of the key. The underscore keeps it apart from a type's table:
+            // SQLite ignores case, so a plain `schemas` would be the table of a type named `Schemas`.
+            try execute(#"""
+                CREATE TABLE IF NOT EXISTS "_schemas" (
+                    name TEXT NOT NULL, id BLOB NOT NULL, schema BLOB NOT NULL, added INTEGER NOT NULL,
+                    PRIMARY KEY (name, id)
+                ) STRICT, WITHOUT ROWID
+                """#)
             let context: Context = try Context(mainOf: self)
             main.withLock { $0 = context }
         }

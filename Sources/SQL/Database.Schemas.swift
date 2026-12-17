@@ -29,7 +29,9 @@ extension Database {
     }
 
     /// The schema of `type`'s table and its id, inferred by `JSONSchema(for:)` and recorded the first time it is
-    /// asked for.
+    /// asked for: registered in memory, and stored in the `_schemas` table, so the schema a row's id names can be
+    /// read back after the type has changed.
+    /// - Throws: `DecodingError` when the type has no schema, or ``DatabaseError`` when it cannot be stored.
     /// A context's drafts ask the on-disk database that owns them, so every context and the commit share one
     /// registry, whichever learns a type first.
     func schema<T: Decodable>(for type: T.Type) throws -> Schemas.Value {
@@ -40,6 +42,8 @@ extension Database {
         // type at once record equal schemas.
         let schema: JSONSchema = try JSONSchema(for: type)
         let recorded: Schemas.Value = (schema: schema, id: schema.id)
+        // Stored before it is registered, so a failed write is tried again by the next caller.
+        try write(recorded, for: table)
         registered.withLock { $0[table] = recorded }
         return recorded
     }
