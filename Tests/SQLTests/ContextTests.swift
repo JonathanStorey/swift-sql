@@ -10,21 +10,6 @@ import Versioning
         #expect(context.container === database)
         #expect(context.drafts !== database)
         #expect(context.drafts.isOpen)
-        #expect(context.drafts.container === database)
-        #expect(database.container == nil)
-    }
-
-    @Test func schemasBelongToTheDatabase() throws {
-        let database: Database = try Database()
-        let first: Database.Context = database.mainContext
-        let second: Database.Context = try Database.Context(database)
-        // The context learns the type first; the schema lands in the database's registry.
-        let schema: JSONSchema = try first.drafts.schema(for: Person.self)
-        #expect(database.schemas == ["Person": schema])
-        #expect(first.drafts.schemas.isEmpty)
-        // Another context finds it already there.
-        #expect(try second.drafts.schema(for: Person.self) == schema)
-        #expect(database.schemas.count == 1)
     }
 
     @Test func mainContextIsTheSameOnEveryAccess() throws {
@@ -32,7 +17,6 @@ import Versioning
         let context: Database.Context = database.mainContext
         #expect(database.mainContext === context)
         #expect(context.container === database)
-        #expect(context.drafts.container === database)
         #expect(try Database.Context(database) !== context)
     }
 

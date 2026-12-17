@@ -9,8 +9,8 @@ extension Database {
     ///
     /// A context starts empty. Its drafts live in a private in-memory database with the same tables as its
     /// container, so they cost nothing on disk and vanish with the context; committing merges them into the
-    /// container in one transaction. Schemas are kept by the container, so every context shares them, whichever
-    /// learns a type first.
+    /// container in one transaction. Each context infers the schema of each type it stores once, and keeps it for its
+    /// lifetime.
     ///
     /// Each context has its own connection, so editing in one never waits on another, or on a commit. Its state
     /// lives behind locks, so it is `Sendable` and runs on whatever thread calls it.
@@ -22,8 +22,10 @@ extension Database {
         unowned let container: Database
         /// The container, held strongly, for a context made with `init(_:)`; nil for the main context.
         private let owner: Database?
-        /// The drafts: a private in-memory database whose schemas come from `container`.
+        /// The drafts: a private in-memory database with a table for each type stored here.
         let drafts: Database
+        /// The schema of each type stored here, with its table and id, found by the type alone.
+        let schemas: Mutex<Schemas> = Mutex([:])
         /// The first error of the database itself, such as a disk error, met by a call that does not throw.
         /// Committing throws it rather than write drafts that may be incomplete.
         let pending: Mutex<(any Error)?> = Mutex(nil)
@@ -32,25 +34,56 @@ extension Database {
         init(_ container: Database) throws {
             self.container = container
             self.owner = container
-            self.drafts = try Database(inMemoryFor: container)
+            self.drafts = try Database()
         }
 
         /// The main context of `container`, which `container` owns.
         init(mainOf container: Database) throws {
             self.container = container
             self.owner = nil
-            self.drafts = try Database(inMemoryFor: container)
+            self.drafts = try Database()
         }
     }
 
-    /// The database's own context, created with it: the same context on every access.
+    /// The database's own context: the same context on every access.
     public var mainContext: Context {
-        // Set when the database opens; only a context's drafts database has none, and it is never asked.
-        main.withLock { $0! }
+        main.withLock { main in
+            if let main { return main }
+            // Created on first use, so a context's drafts database, which is never asked, makes none of its own.
+            do {
+                let context: Context = try Context(mainOf: self)
+                main = context
+                return context
+            } catch {
+                // Opening an empty database in memory fails only when memory runs out.
+                preconditionFailure("The main context's drafts could not be opened: \(error)")
+            }
+        }
     }
 }
 
 extension Database.Context {
+    /// The schema of each type a context stores, keyed by the type itself, with the table that holds it and the
+    /// schema's id.
+    ///
+    /// The id is computed once, as `JSONSchema.id` writes and hashes the whole schema on every access, and every
+    /// insert stamps a row with it. Schemas are inferred only from the app's own types, never registered from
+    /// outside. Committing will store them on disk beside the rows they wrote.
+    typealias Schemas = [ObjectIdentifier: (table: String, schema: JSONSchema, id: UUID)]
+
+    /// The schema of `type`, inferred by `JSONSchema(for:)` the first time it is asked for, and kept.
+    /// - Throws: `DecodingError` when the type has no schema.
+    func schema<T: Decodable>(for type: T.Type) throws -> Schemas.Value {
+        let key: ObjectIdentifier = ObjectIdentifier(type)
+        if let recorded: Schemas.Value = schemas.withLock({ $0[key] }) { return recorded }
+        // Inferred outside the lock, which guards only the dictionary. Two callers inferring the same type at once
+        // record equal schemas.
+        let schema: JSONSchema = try JSONSchema(for: type)
+        let recorded: Schemas.Value = (table: Database.tableName(for: type), schema: schema, id: schema.id)
+        schemas.withLock { $0[key] = recorded }
+        return recorded
+    }
+
     /// Inserts `model` into the context, or replaces the draft with the same id: an upsert, as SwiftData's
     /// `ModelContext.insert(_:)` is for a model with a unique attribute.
     ///
@@ -65,12 +98,14 @@ extension Database.Context {
     /// error and traps. Stored enums must be raw-value enums that conform to `CaseIterable`, so their schema lists
     /// every case; enums with associated values cannot be stored. An error of the database itself is kept, and thrown by the next commit.
     public func insert<T: Codable & Identifiable>(_ model: T) where T.ID: Codable {
-        let table: String = Database.tableName(for: T.self)
         // Encoded before touching either database, so no lock is held while it runs.
         var row: Database.Row
+        let table: String
         do {
+            let recorded: Schemas.Value = try schema(for: T.self)
+            table = recorded.table
             row = try Database.Row(model)
-            row.schema = try container.schema(for: T.self).id
+            row.schema = recorded.id
         } catch {
             preconditionFailure("""
                 \(T.self) cannot be stored: \(error)
