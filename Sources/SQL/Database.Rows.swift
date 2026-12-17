@@ -166,6 +166,24 @@ extension Database.Connection {
         return removed
     }
 
+    /// The row with `id` in the table of `type`, or nil when there is none: ``fetch(id:in:)`` with the id and the
+    /// table both checked by the type.
+    ///
+    ///     let stored: Database.Row? = try connection.fetch(id: person.id, in: Person.self)
+    mutating func fetch<T: Identifiable>(id: T.ID, in type: T.Type) throws -> Database.Row? where T.ID: Encodable {
+        try fetch(id: JSONRepresentation(id), in: Database.tableName(for: type))
+    }
+
+    /// Writes every field of `row` to the table of `type`, replacing the row with the same id.
+    mutating func insert<T: Identifiable>(_ row: Database.Row, into type: T.Type) throws {
+        try insert(row, into: Database.tableName(for: type))
+    }
+
+    /// Removes the row with `id` from the table of `type` and returns it, or returns nil when there is none.
+    mutating func remove<T: Identifiable>(id: T.ID, from type: T.Type) throws -> Database.Row? where T.ID: Encodable {
+        try remove(id: JSONRepresentation(id), from: Database.tableName(for: type))
+    }
+
     /// The model of `type` with `id`, decoded from the table of `type`, or nil when there is none or it is deleted.
     ///
     ///     let schema: JSONSchema? = try connection.fetch(JSONSchema.self, id: row.schema)
