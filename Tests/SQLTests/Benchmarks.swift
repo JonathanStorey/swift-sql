@@ -53,6 +53,45 @@ struct Benchmarks {
         }
     }
 
+    // MARK: Saving a context
+
+    /// Times `save()` per row, best of ten runs of 1,000 rows each, on a table that grows as a running app's does:
+    /// - new models, the fast-forward path with nothing stored;
+    /// - an edit of each, which reads the stored row, compares it with the draft's base, and replaces it.
+    @Test func savePerson() throws {
+        let database: Database = try Database()
+        let context: Database.Context = database.mainContext
+        let clock: ContinuousClock = ContinuousClock()
+        let count: Int = 1_000
+        var saveNew: Duration = .seconds(3_600)
+        var saveEdits: Duration = .seconds(3_600)
+        for _ in 0..<10 {
+            var people: [Person] = (0..<count).map { (_: Int) -> Person in
+                var person: Person = SQLTests.person
+                person.id = UUID()
+                return person
+            }
+            for person: Person in people { context.insert(person) }
+            saveNew = min(saveNew, try clock.measure { try context.save() })
+            for index: Int in people.indices {
+                people[index].age += 1
+                context.insert(people[index])
+            }
+            saveEdits = min(saveEdits, try clock.measure { try context.save() })
+        }
+        /// Nanoseconds per row.
+        func perRow(_ duration: Duration) -> Int {
+            let components: (seconds: Int64, attoseconds: Int64) = duration.components
+            return Int(((Double(components.seconds) * 1e9 + Double(components.attoseconds) / 1e9) / Double(count)).rounded())
+        }
+        print("""
+            Save Person, per row of \(count)
+              New models           \(perRow(saveNew)) ns
+              Edits                \(perRow(saveEdits)) ns
+            """)
+        #expect(try context.drafts.connection.withLock { try $0.fetch(in: "Person") }.isEmpty)
+    }
+
     /// Times three things for values `make` builds, each with its own id:
     /// - encoding a row, the part of an insert that happens before any database is touched;
     /// - inserting a new id, which checks out from disk (finding nothing) and then writes the draft;
