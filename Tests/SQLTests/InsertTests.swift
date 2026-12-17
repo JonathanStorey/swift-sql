@@ -22,6 +22,38 @@ import Versioning
         #expect(context.pending.withLock { $0 == nil })
     }
 
+    @Test func deleteLeavesATombstoneDraft() throws {
+        let database: Database = try Database()
+        let context: Database.Context = database.mainContext
+        let id: Database.Row.ID = try JSONRepresentation(SQLTests.person.id)
+        let disk: Database.Row = try Database.Row(SQLTests.person)
+        try database.insert(disk, into: "Person")
+
+        context.delete(Person.self, id: SQLTests.person.id)
+        let tombstone: Database.Row = try #require(try context.drafts.fetch(id: id, in: "Person"))
+        #expect(tombstone.isDeleted)
+        #expect(tombstone.base == disk.value)
+        #expect(tombstone.schema == (try context.schema(for: Person.self)).id)
+        // Nothing reaches the disk until commit.
+        #expect(try database.fetch(id: id, in: "Person")?.value == disk.value)
+        #expect(context.pending.withLock { $0 == nil })
+
+        // Inserting again brings it back, against the same base.
+        context.insert(SQLTests.person)
+        let revived: Database.Row = try #require(try context.drafts.fetch(id: id, in: "Person"))
+        #expect(try revived.decode(Person.self) == SQLTests.person)
+        #expect(revived.base == disk.value)
+    }
+
+    @Test func deletingWhatWasNeverStored() throws {
+        let database: Database = try Database()
+        let context: Database.Context = database.mainContext
+        context.delete(Order.self, id: 7)
+        let tombstone: Database.Row = try #require(try context.drafts.fetch(id: .number("7"), in: "Order"))
+        #expect(tombstone.isDeleted)
+        #expect(tombstone.base == nil)
+    }
+
     @Test func insertingAgainReplacesTheDraft() throws {
         let database: Database = try Database()
         let context: Database.Context = database.mainContext

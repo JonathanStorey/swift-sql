@@ -112,10 +112,42 @@ extension Database.Context {
                 Stored enums must be raw-value enums that conform to CaseIterable, and dictionaries must be keyed by String.
                 """)
         }
+        insert(row, into: table)
+    }
+
+    /// Deletes the model of `type` with `id`, as SwiftData's `ModelContext.delete(_:)` does: the context keeps a
+    /// tombstone, a draft whose value is nil, and the deletion reaches the disk when the context commits.
+    ///
+    ///     context.delete(Person.self, id: person.id)
+    ///
+    /// Deleting checks out a base as inserting does, so a commit can tell whether the disk changed since. Inserting
+    /// the same id afterward brings the model back. Like `insert(_:)`, it does not throw: a type whose schema
+    /// cannot be inferred traps, and an error of the database itself is kept for the next commit.
+    public func delete<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) where T.ID: Codable {
+        let tombstone: Database.Row
+        let table: String
         do {
-            // One hold of the drafts' lock for the read and the write, so two inserts of the same id cannot both
-            // see no draft and check out different bases. The container is read inside it: locks are always taken
-            // drafts first, container second, never the reverse.
+            let recorded: Schemas.Value = try schema(for: type)
+            table = recorded.table
+            tombstone = Database.Row(id: try JSONRepresentation(id), schema: recorded.id, modified: Date(), value: nil)
+        } catch {
+            preconditionFailure("""
+                \(T.self) cannot be stored: \(error)
+                Stored enums must be raw-value enums that conform to CaseIterable, and dictionaries must be keyed by String.
+                """)
+        }
+        insert(tombstone, into: table)
+    }
+
+    /// Writes `row` as the draft for its id, checking out its base, for both ``insert(_:)`` and ``delete(_:id:)``.
+    ///
+    /// The draft's base is kept unless the draft has a ``Database/Failure``. On first touch, or to resolve a
+    /// failure, the base becomes the container's value now. The read and the write share one hold of the drafts'
+    /// lock, so two inserts of the same id cannot both see no draft and check out different bases. The container
+    /// is read inside it: locks are always taken drafts first, container second, never the reverse.
+    private func insert(_ row: Database.Row, into table: String) {
+        var row: Database.Row = row
+        do {
             try drafts.connection.withLock { connection in
                 let draft: Database.Row? = try Database.fetch(id: row.id, in: table, using: &connection)
                 if let draft, draft.failure == nil {
