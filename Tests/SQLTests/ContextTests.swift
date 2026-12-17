@@ -19,8 +19,8 @@ import Versioning
         let first: Database.Context = database.mainContext
         let second: Database.Context = try Database.Context(database)
         // The context learns the type first; the schema lands in the database's registry.
-        let schema: JSONSchema = try first.drafts.schema(for: Person.self)
-        #expect(database.schemas == ["Person": schema])
+        let schema: Database.Schemas.Value = try first.drafts.schema(for: Person.self)
+        #expect(database.schemas.mapValues(\.schema) == ["Person": schema.schema])
         #expect(first.drafts.schemas.isEmpty)
         // Another context finds it already there.
         #expect(try second.drafts.schema(for: Person.self) == schema)

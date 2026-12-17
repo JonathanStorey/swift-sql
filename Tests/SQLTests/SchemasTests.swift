@@ -12,9 +12,10 @@ import Versioning
     @Test func inferredOnDemand() throws {
         let database: Database = try Database()
         #expect(database.schemas.isEmpty)
-        let schema: JSONSchema = try database.schema(for: Person.self)
-        #expect(schema == (try JSONSchema(for: Person.self)))
-        #expect(database.schemas == ["Person": schema])
+        let schema: Database.Schemas.Value = try database.schema(for: Person.self)
+        #expect(schema.schema == (try JSONSchema(for: Person.self)))
+        #expect(schema.id == schema.schema.id)
+        #expect(database.schemas.mapValues(\.schema) == ["Person": schema.schema])
         // Asked again, it is the recorded one.
         #expect(try database.schema(for: Person.self) == schema)
         #expect(database.schemas.count == 1)
