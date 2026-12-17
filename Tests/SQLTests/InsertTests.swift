@@ -13,7 +13,7 @@ import Versioning
         let id: Database.Row.ID = try JSONRepresentation(SQLTests.person.id)
         let draft: Database.Row = try #require(try context.drafts.row(id: id, in: "Person"))
         #expect(try draft.decode(Person.self) == SQLTests.person)
-        #expect(draft.schema == (try database.schema(for: Person.self)).id)
+        #expect(draft.schema == (try context.schema(for: Person.self)).id)
         #expect(draft.failure == nil)
         #expect(draft.base == nil)
         #expect(draft.tag == nil)

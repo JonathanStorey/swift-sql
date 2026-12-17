@@ -8,6 +8,16 @@ import Synchronization
 import Versioning
 
 extension Database {
+    /// The table that holds values of `type`: its name as Swift writes it, without the module, so nested types
+    /// keep their parent (`Order.Line`) and cannot collide.
+    ///
+    /// This is the one place table names come from.
+    static func tableName<T>(for type: T.Type) -> String {
+        let name: String = String(reflecting: type)
+        guard let dot: String.Index = name.firstIndex(of: ".") else { return name }
+        return String(name[name.index(after: dot)...])
+    }
+
     /// Runs `sql`, one or more statements that return no rows.
     func execute(_ sql: String) throws {
         try connection.withLock { handle in
@@ -107,60 +117,6 @@ extension Database {
             code = sqlite3_step(statement)
             guard code == SQLITE_DONE else { throw DatabaseError(code: code, handle: handle) }
         }
-    }
-}
-
-extension Database {
-    /// Stores `schema` as a version of the type `table` holds, unless it is already stored.
-    func write(_ schema: Schemas.Value, for table: String) throws {
-        // Encoded before taking the lock.
-        let id: Data = withUnsafeBytes(of: schema.id.uuid) { Data($0) }
-        let json: Data = try JSONBEncoder().encode(schema.schema)
-        let milliseconds: Int64 = Int64((Date().timeIntervalSince1970 * 1000).rounded())
-        try connection.withLock { handle in
-            guard let handle else { throw DatabaseError.closed }
-            var statement: OpaquePointer? = nil
-            defer { sqlite3_finalize(statement) }
-            let sql: String = #"INSERT OR IGNORE INTO "_schemas" (name, id, schema, added) VALUES (?1, ?2, ?3, ?4)"#
-            var code: Int32 = sqlite3_prepare_v2(handle, sql, -1, &statement, nil)
-            guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
-            let codes: [Int32] = [
-                sqlite3_bind_text(statement, 1, table, -1, transient),
-                bind(id, to: statement, at: 2),
-                bind(json, to: statement, at: 3),
-                sqlite3_bind_int64(statement, 4, milliseconds),
-            ]
-            if let failed: Int32 = codes.first(where: { $0 != SQLITE_OK }) {
-                throw DatabaseError(code: failed, handle: handle)
-            }
-            code = sqlite3_step(statement)
-            guard code == SQLITE_DONE else { throw DatabaseError(code: code, handle: handle) }
-        }
-    }
-
-    /// The stored schema with `id` for the type `table` holds, or nil when it was never stored here.
-    func schema(id: UUID, in table: String) throws -> JSONSchema? {
-        let json: Data? = try connection.withLock { handle in
-            guard let handle else { throw DatabaseError.closed }
-            var statement: OpaquePointer? = nil
-            defer { sqlite3_finalize(statement) }
-            let sql: String = #"SELECT schema FROM "_schemas" WHERE name = ?1 AND id = ?2"#
-            let prepared: Int32 = sqlite3_prepare_v2(handle, sql, -1, &statement, nil)
-            guard prepared == SQLITE_OK else { throw DatabaseError(code: prepared, handle: handle) }
-            let codes: [Int32] = [
-                sqlite3_bind_text(statement, 1, table, -1, transient),
-                bind(withUnsafeBytes(of: id.uuid) { Data($0) }, to: statement, at: 2),
-            ]
-            if let failed: Int32 = codes.first(where: { $0 != SQLITE_OK }) {
-                throw DatabaseError(code: failed, handle: handle)
-            }
-            let stepped: Int32 = sqlite3_step(statement)
-            if stepped == SQLITE_DONE { return nil }
-            guard stepped == SQLITE_ROW else { throw DatabaseError(code: stepped, handle: handle) }
-            return blob(statement, 0)
-        }
-        // Decoded after the lock is released.
-        return try json.map { (json: Data) -> JSONSchema in try JSONBDecoder().decode(JSONSchema.self, from: json) }
     }
 }
 

@@ -17,14 +17,7 @@ import Versioning
 public final class Database: Sendable {
     /// The SQLite connection, or nil once closed. Every statement runs while holding it.
     let connection: Mutex<OpaquePointer?>
-    /// The schema of each table, kept apart from the connection so inferring one never blocks the database.
-    let registered: Mutex<Schemas> = Mutex([:])
-    /// For a context's drafts: the database that owns the schemas. Nil for that database itself.
-    ///
-    /// Unowned, as drafts are reached only through their `Context`, which its container owns (the main context)
-    /// or which keeps its container alive (any other). Either way the container outlives its drafts.
-    unowned let container: Database?
-    /// The main context, created with the database. Nil for a context's drafts, which have no context of their own.
+    /// The main context, created the first time it is asked for. A context's drafts database never is.
     let main: Mutex<Context?> = Mutex(nil)
 
     /// Opens the database file at `url`, creating it if it does not exist.
@@ -37,12 +30,7 @@ public final class Database: Sendable {
         try self.init(path: ":memory:")
     }
 
-    /// Opens a private, empty database in memory to hold a context's drafts, taking its schemas from `container`.
-    convenience init(inMemoryFor container: Database) throws {
-        try self.init(path: ":memory:", container: container)
-    }
-
-    private init(path: String, container: Database? = nil) throws {
+    private init(path: String) throws {
         var handle: OpaquePointer? = nil
         let flags: Int32 = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_EXRESCODE
         let code: Int32 = sqlite3_open_v2(path, &handle, flags, nil)
@@ -53,20 +41,6 @@ public final class Database: Sendable {
             throw DatabaseError(code: code, message: "\(message) (\(path))")
         }
         connection = Mutex(handle)
-        self.container = container
-        if container == nil {
-            // Every schema rows were written under, by the table it belongs to. Two types of the same shape share a
-            // schema id, so the table name is part of the key. The underscore keeps it apart from a type's table:
-            // SQLite ignores case, so a plain `schemas` would be the table of a type named `Schemas`.
-            try execute(#"""
-                CREATE TABLE IF NOT EXISTS "_schemas" (
-                    name TEXT NOT NULL, id BLOB NOT NULL, schema BLOB NOT NULL, added INTEGER NOT NULL,
-                    PRIMARY KEY (name, id)
-                ) STRICT, WITHOUT ROWID
-                """#)
-            let context: Context = try Context(mainOf: self)
-            main.withLock { $0 = context }
-        }
     }
 
     deinit {
