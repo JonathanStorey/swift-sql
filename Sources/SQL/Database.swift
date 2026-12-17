@@ -12,11 +12,17 @@ import Versioning
 /// One connection serves one caller at a time; the lock serializes callers, so SQLite's own locking is turned off
 /// (`SQLITE_OPEN_NOMUTEX`). The connection closes when ``close()`` is called or the database is deinitialized.
 ///
+/// Statements are compiled once and kept, keyed by their SQL, under the same lock as the connection. A table's shape
+/// does not change, so a kept statement stays valid; if a schema does change, SQLite recompiles it on its next step.
+///
 ///     let database: Database = try Database(at: URL.documentsDirectory.appending(path: "Store.sqlite"))
 ///     let scratch: Database = try Database()   // in memory
 public final class Database: Sendable {
-    /// The SQLite connection, or nil once closed. Every statement runs while holding it.
-    let connection: Mutex<OpaquePointer?>
+    /// The SQLite connection, nil once closed, and its compiled statements keyed by their SQL.
+    typealias Connection = (handle: OpaquePointer?, statements: [String: OpaquePointer])
+
+    /// The connection and its statements. Every statement runs while holding it.
+    let connection: Mutex<Connection>
     /// The main context, created the first time it is asked for. A context's drafts database never is.
     let main: Mutex<Context?> = Mutex(nil)
 
@@ -40,31 +46,36 @@ public final class Database: Sendable {
             sqlite3_close(handle)
             throw DatabaseError(code: code, message: "\(message) (\(path))")
         }
-        connection = Mutex(handle)
+        connection = Mutex((handle: handle, statements: [:]))
     }
 
     deinit {
         // Nothing else can hold the connection now; a failure here has no one to report to.
-        connection.withLock { handle in
-            sqlite3_close(handle)
-            handle = nil
+        // SQLite refuses to close while statements are unfinalized, so they go first.
+        connection.withLock { connection in
+            for statement: OpaquePointer in connection.statements.values { sqlite3_finalize(statement) }
+            sqlite3_close(connection.handle)
+            connection = (handle: nil, statements: [:])
         }
     }
 
     /// Whether the connection is open.
     public var isOpen: Bool {
-        connection.withLock { handle in handle != nil }
+        connection.withLock { connection in connection.handle != nil }
     }
 
     /// Closes the connection. Closing a closed database does nothing.
     public func close() throws {
-        try connection.withLock { handle in
-            guard let open: OpaquePointer = handle else { return }
+        try connection.withLock { connection in
+            guard let open: OpaquePointer = connection.handle else { return }
+            // SQLite refuses to close while statements are unfinalized, so they go first.
+            for statement: OpaquePointer in connection.statements.values { sqlite3_finalize(statement) }
+            connection.statements = [:]
             let code: Int32 = sqlite3_close(open)
             guard code == SQLITE_OK else {
                 throw DatabaseError(code: code, message: String(cString: sqlite3_errmsg(open)))
             }
-            handle = nil
+            connection.handle = nil
         }
     }
 }
