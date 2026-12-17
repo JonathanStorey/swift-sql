@@ -17,4 +17,4 @@ jobs:
       - run: swift build --build-tests
       - run: swift test --skip-build
       - name: Benchmarks
-        run: BENCHMARK=1 swift test -c release --filter Benchmarks
+        run: BENCHMARK=1 swift test -c release -Xswiftc -enable-testing --filter Benchmarks

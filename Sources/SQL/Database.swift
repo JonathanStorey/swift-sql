@@ -5,6 +5,7 @@ import CSQLite
 #endif
 public import Foundation
 import Synchronization
+import Versioning
 
 /// A connection to a SQLite database, in a file or in memory.
 ///
@@ -14,8 +15,17 @@ import Synchronization
 ///     let database: Database = try Database(at: URL.documentsDirectory.appending(path: "Store.sqlite"))
 ///     let scratch: Database = try Database()   // in memory
 public final class Database: Sendable {
-    /// The SQLite connection, or nil once closed.
-    private let connection: Mutex<OpaquePointer?>
+    /// The SQLite connection, or nil once closed. Every statement runs while holding it.
+    let connection: Mutex<OpaquePointer?>
+    /// The schema of each table, kept apart from the connection so inferring one never blocks the database.
+    let registered: Mutex<Schemas> = Mutex([:])
+    /// For a context's drafts: the database that owns the schemas. Nil for that database itself.
+    ///
+    /// Unowned, as drafts are reached only through their `Context`, which its container owns (the main context)
+    /// or which keeps its container alive (any other). Either way the container outlives its drafts.
+    unowned let container: Database?
+    /// The main context, created with the database. Nil for a context's drafts, which have no context of their own.
+    let main: Mutex<Context?> = Mutex(nil)
 
     /// Opens the database file at `url`, creating it if it does not exist.
     public convenience init(at url: URL) throws {
@@ -27,7 +37,12 @@ public final class Database: Sendable {
         try self.init(path: ":memory:")
     }
 
-    private init(path: String) throws {
+    /// Opens a private, empty database in memory to hold a context's drafts, taking its schemas from `container`.
+    convenience init(inMemoryFor container: Database) throws {
+        try self.init(path: ":memory:", container: container)
+    }
+
+    private init(path: String, container: Database? = nil) throws {
         var handle: OpaquePointer? = nil
         let flags: Int32 = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_EXRESCODE
         let code: Int32 = sqlite3_open_v2(path, &handle, flags, nil)
@@ -38,6 +53,11 @@ public final class Database: Sendable {
             throw DatabaseError(code: code, message: "\(message) (\(path))")
         }
         connection = Mutex(handle)
+        self.container = container
+        if container == nil {
+            let context: Context = try Context(mainOf: self)
+            main.withLock { $0 = context }
+        }
     }
 
     deinit {

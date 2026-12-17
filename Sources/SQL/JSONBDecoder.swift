@@ -285,6 +285,8 @@ private final class JSONBDecoding: Decoder, SingleValueDecodingContainer {
         case ObjectIdentifier(UInt16.self): return try integer(element, at: codingPath()) as UInt16 as! T
         case ObjectIdentifier(UInt32.self): return try integer(element, at: codingPath()) as UInt32 as! T
         case ObjectIdentifier(UInt64.self): return try integer(element, at: codingPath()) as UInt64 as! T
+        case ObjectIdentifier(Int128.self): return try integer(element, at: codingPath()) as Int128 as! T
+        case ObjectIdentifier(UInt128.self): return try integer(element, at: codingPath()) as UInt128 as! T
         case ObjectIdentifier(Double.self): return try float(element, at: codingPath()) as Double as! T
         case ObjectIdentifier(Float.self): return try float(element, at: codingPath()) as Float as! T
         // JSONDecoder's defaults: seconds since 2001, base64, a URL string.
@@ -359,6 +361,8 @@ private final class JSONBDecoding: Decoder, SingleValueDecodingContainer {
     func decode(_ type: UInt16.Type) throws -> UInt16 { try read(type, from: element, at: codingPath) }
     func decode(_ type: UInt32.Type) throws -> UInt32 { try read(type, from: element, at: codingPath) }
     func decode(_ type: UInt64.Type) throws -> UInt64 { try read(type, from: element, at: codingPath) }
+    func decode(_ type: Int128.Type) throws -> Int128 { try read(type, from: element, at: codingPath) }
+    func decode(_ type: UInt128.Type) throws -> UInt128 { try read(type, from: element, at: codingPath) }
     func decode<T: Decodable>(_ type: T.Type) throws -> T { try read(type, from: element, at: codingPath) }
 }
 
@@ -445,6 +449,8 @@ private final class JSONBKeyedContainer<Key: CodingKey>: KeyedDecodingContainerP
     func decode(_ type: UInt16.Type, forKey key: Key) throws -> UInt16 { try read(type, forKey: key) }
     func decode(_ type: UInt32.Type, forKey key: Key) throws -> UInt32 { try read(type, forKey: key) }
     func decode(_ type: UInt64.Type, forKey key: Key) throws -> UInt64 { try read(type, forKey: key) }
+    func decode(_ type: Int128.Type, forKey key: Key) throws -> Int128 { try read(type, forKey: key) }
+    func decode(_ type: UInt128.Type, forKey key: Key) throws -> UInt128 { try read(type, forKey: key) }
     func decode<T: Decodable>(_ type: T.Type, forKey key: Key) throws -> T { try read(type, forKey: key) }
 
     func nestedContainer<NestedKey: CodingKey>(keyedBy type: NestedKey.Type, forKey key: Key) throws -> KeyedDecodingContainer<NestedKey> {
@@ -548,6 +554,8 @@ private struct JSONBUnkeyedContainer: UnkeyedDecodingContainer {
     mutating func decode(_ type: UInt16.Type) throws -> UInt16 { try next(type) }
     mutating func decode(_ type: UInt32.Type) throws -> UInt32 { try next(type) }
     mutating func decode(_ type: UInt64.Type) throws -> UInt64 { try next(type) }
+    mutating func decode(_ type: Int128.Type) throws -> Int128 { try next(type) }
+    mutating func decode(_ type: UInt128.Type) throws -> UInt128 { try next(type) }
     mutating func decode<T: Decodable>(_ type: T.Type) throws -> T { try next(type) }
 
     mutating func nestedContainer<NestedKey: CodingKey>(keyedBy type: NestedKey.Type) throws -> KeyedDecodingContainer<NestedKey> {

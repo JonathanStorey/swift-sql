@@ -1,7 +1,7 @@
 import Foundation
 
 /// A typical flat record.
-struct Person: Codable, Equatable {
+struct Person: Codable, Equatable, Identifiable {
     var id: UUID
     var firstName: String
     var lastName: String
@@ -24,7 +24,7 @@ var person: Person {
 }
 
 /// A nested document: objects inside arrays inside objects.
-struct Order: Codable, Equatable {
+struct Order: Codable, Equatable, Identifiable {
     struct Line: Codable, Equatable {
         var sku: String
         var quantity: Int
@@ -117,5 +117,189 @@ var everything: Everything {
         dictionary: ["one": 1, "two": 2],
         emptyDictionary: [:],
         nested: Order.Address(street: "2 Side", city: "Lyon", postalCode: "69001")
+    )
+}
+
+/// A rich model with the Swift and Foundation types apps commonly store: raw-value enums, a `RawRepresentable`
+/// struct, nested structs and dictionaries, sets, and optionals.
+///
+/// Stored enums are raw-value and `CaseIterable`, so their schema lists every case. Enums with associated values,
+/// and dictionaries keyed by anything but strings, cannot be stored.
+struct Profile: Codable, Equatable, Identifiable {
+    /// A string-backed enum.
+    enum Role: String, Codable, CaseIterable { case owner, editor, viewer }
+    /// An integer-backed enum.
+    enum Priority: Int, Codable, CaseIterable { case low = 1, medium, high }
+    /// A `RawRepresentable` struct, which Codable writes as its raw value.
+    struct Handle: RawRepresentable, Codable, Hashable {
+        var rawValue: String
+    }
+    struct Reading: Codable, Equatable {
+        var value: Double
+        var unit: String
+        var takenAt: Date
+    }
+
+    var id: UUID
+    var handle: Handle
+    var role: Role
+    var priority: Priority
+    var roles: [Role]
+    var lastRole: Role?
+    var scores: [String: Double]
+    var tags: Set<String>
+    var balance: Decimal
+    var birthday: Date?
+    var avatar: Data
+    var website: URL?
+    var friends: [UUID]
+    var readings: [Reading]
+    var settings: [String: [String: Bool]]
+    var level: UInt8
+    var ratio: Float
+    var isVerified: Bool
+    var bio: String?
+}
+
+var profile: Profile {
+    Profile(
+        id: UUID(uuidString: "0F5B6A52-8C1D-4E36-9C3B-5B1C2D7E8F90")!,
+        handle: Profile.Handle(rawValue: "@ada"),
+        role: .editor,
+        priority: .high,
+        roles: [.owner, .viewer],
+        lastRole: .owner,
+        scores: ["math": 99.5, "poetry": 87.25, "engineering": 92],
+        tags: ["analytical", "engine", "notes"],
+        balance: Decimal(string: "12345.6789")!,
+        birthday: Date(timeIntervalSinceReferenceDate: -5_000_000_000.5),
+        avatar: Data(repeating: 0xAB, count: 64),
+        website: URL(string: "https://example.com/ada"),
+        friends: [
+            UUID(uuidString: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE")!,
+            UUID(uuidString: "FFFFFFFF-0000-1111-2222-333333333333")!,
+        ],
+        readings: [
+            Profile.Reading(value: 21.5, unit: "°C", takenAt: Date(timeIntervalSinceReferenceDate: 787_000_000)),
+            Profile.Reading(value: 1013.25, unit: "hPa", takenAt: Date(timeIntervalSinceReferenceDate: 787_000_060)),
+        ],
+        settings: ["display": ["dark": true, "compact": false], "privacy": ["public": false]],
+        level: 7,
+        ratio: 0.75,
+        isVerified: true,
+        bio: nil
+    )
+}
+
+/// Codable's edge cases: recursion, nested optionals, custom coding, class inheritance, and the less common
+/// standard library and Foundation types.
+struct EdgeCases: Codable, Equatable {
+    /// A recursive enum.
+    indirect enum Expression: Codable, Equatable {
+        case number(Int)
+        case add(Expression, Expression)
+        case negate(Expression)
+    }
+    /// A recursive struct.
+    struct Node: Codable, Equatable {
+        var name: String
+        var children: [Node]
+    }
+    /// Coded under other names.
+    struct Renamed: Codable, Equatable {
+        var firstName: String
+        var isAdmin: Bool
+        enum CodingKeys: String, CodingKey {
+            case firstName = "first_name"
+            case isAdmin = "admin"
+        }
+    }
+    /// Coded by hand as a single value.
+    struct Celsius: Codable, Equatable {
+        var degrees: Double
+        init(degrees: Double) { self.degrees = degrees }
+        init(from decoder: any Decoder) throws { degrees = try decoder.singleValueContainer().decode(Double.self) }
+        func encode(to encoder: any Encoder) throws {
+            var container: any SingleValueEncodingContainer = encoder.singleValueContainer()
+            try container.encode(degrees)
+        }
+    }
+
+    var expression: Expression
+    var tree: Node
+    var renamed: Renamed
+    var temperature: Celsius
+    var circle: Circle
+    var sparse: [Int?]
+    var doubleOptional: Int??
+    var huge: Int128
+    var hugeUnsigned: UInt128
+    var range: Range<Int>
+    var closedRange: ClosedRange<Double>
+    var duration: Duration
+    var distance: Measurement<UnitLength>
+    var components: DateComponents
+    var timeZone: TimeZone
+    var locale: Locale
+    var nestedArrays: [[[String]]]
+    var optionalDictionary: [String: Int?]
+}
+
+/// A base class, coded with its subclass through `superEncoder()`.
+class Shape: Codable, Equatable {
+    var name: String
+    init(name: String) { self.name = name }
+    static func == (lhs: Shape, rhs: Shape) -> Bool { lhs.isEqual(to: rhs) }
+    func isEqual(to other: Shape) -> Bool { type(of: self) == type(of: other) && name == other.name }
+}
+
+final class Circle: Shape {
+    var radius: Double
+    private enum CodingKeys: String, CodingKey { case radius }
+
+    init(name: String, radius: Double) {
+        self.radius = radius
+        super.init(name: name)
+    }
+    required init(from decoder: any Decoder) throws {
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        radius = try container.decode(Double.self, forKey: .radius)
+        try super.init(from: container.superDecoder())
+    }
+    override func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(radius, forKey: .radius)
+        try super.encode(to: container.superEncoder())
+    }
+    override func isEqual(to other: Shape) -> Bool {
+        guard let other: Circle = other as? Circle else { return false }
+        return radius == other.radius && super.isEqual(to: other)
+    }
+}
+
+var edgeCases: EdgeCases {
+    EdgeCases(
+        expression: .add(.number(2), .negate(.add(.number(3), .number(4)))),
+        tree: EdgeCases.Node(name: "root", children: [
+            EdgeCases.Node(name: "a", children: [EdgeCases.Node(name: "a1", children: [])]),
+            EdgeCases.Node(name: "b", children: []),
+        ]),
+        renamed: EdgeCases.Renamed(firstName: "Ada", isAdmin: true),
+        temperature: EdgeCases.Celsius(degrees: -40),
+        circle: Circle(name: "wheel", radius: 0.5),
+        sparse: [1, nil, 3, nil],
+        // An inner nil reads back as an outer nil with any decoder, so only a present value round-trips.
+        doubleOptional: .some(.some(5)),
+        huge: .min,
+        hugeUnsigned: .max,
+        range: 3..<9,
+        closedRange: 0.5...1.5,
+        duration: .milliseconds(1_500),
+        distance: Measurement(value: 42.195, unit: .kilometers),
+        components: DateComponents(year: 2026, month: 12, day: 16, hour: 17),
+        timeZone: TimeZone(identifier: "America/Chicago")!,
+        locale: Locale(identifier: "fr_CA"),
+        nestedArrays: [[["a"], []], [], [["b", "c"]]],
+        optionalDictionary: ["set": 1, "unset": nil]
     )
 }

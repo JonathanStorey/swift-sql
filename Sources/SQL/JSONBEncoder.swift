@@ -127,9 +127,9 @@ private final class JSONBEncoding: Encoder, SingleValueEncodingContainer {
     /// Writes an integer's decimal digits directly into the buffer, without an intermediate `String`.
     func writeInteger<I: BinaryInteger>(_ value: I) {
         let isNegative: Bool = value < 0
-        var magnitude: UInt64 = UInt64(value.magnitude)
+        var magnitude: I.Magnitude = value.magnitude
         var digits: Int = 1
-        var probe: UInt64 = magnitude
+        var probe: I.Magnitude = magnitude
         while probe >= 10 {
             probe /= 10
             digits += 1
@@ -177,6 +177,8 @@ private final class JSONBEncoding: Encoder, SingleValueEncodingContainer {
         case ObjectIdentifier(UInt16.self): writeInteger(value as! UInt16)
         case ObjectIdentifier(UInt32.self): writeInteger(value as! UInt32)
         case ObjectIdentifier(UInt64.self): writeInteger(value as! UInt64)
+        case ObjectIdentifier(Int128.self): writeInteger(value as! Int128)
+        case ObjectIdentifier(UInt128.self): writeInteger(value as! UInt128)
         case ObjectIdentifier(Double.self): try writeFloat(value as! Double, at: codingPath())
         case ObjectIdentifier(Float.self): try writeFloat(value as! Float, at: codingPath())
         // JSONEncoder's defaults: seconds since 2001, base64, the absolute string.
@@ -252,6 +254,8 @@ private final class JSONBEncoding: Encoder, SingleValueEncodingContainer {
     func encode(_ value: UInt16) throws { writeInteger(value) }
     func encode(_ value: UInt32) throws { writeInteger(value) }
     func encode(_ value: UInt64) throws { writeInteger(value) }
+    func encode(_ value: Int128) throws { writeInteger(value) }
+    func encode(_ value: UInt128) throws { writeInteger(value) }
     func encode<T: Encodable>(_ value: T) throws { try write(value, at: codingPath) }
 }
 
@@ -283,6 +287,8 @@ private struct JSONBKeyedContainer<Key: CodingKey>: KeyedEncodingContainerProtoc
     mutating func encode(_ value: UInt16, forKey key: Key) throws { try writeKey(key); encoding.writeInteger(value) }
     mutating func encode(_ value: UInt32, forKey key: Key) throws { try writeKey(key); encoding.writeInteger(value) }
     mutating func encode(_ value: UInt64, forKey key: Key) throws { try writeKey(key); encoding.writeInteger(value) }
+    mutating func encode(_ value: Int128, forKey key: Key) throws { try writeKey(key); encoding.writeInteger(value) }
+    mutating func encode(_ value: UInt128, forKey key: Key) throws { try writeKey(key); encoding.writeInteger(value) }
     mutating func encode<T: Encodable>(_ value: T, forKey key: Key) throws {
         try writeKey(key)
         try encoding.write(value, at: codingPath + [key])
@@ -356,6 +362,8 @@ private struct JSONBUnkeyedContainer: UnkeyedEncodingContainer {
     mutating func encode(_ value: UInt16) throws { try next(); encoding.writeInteger(value) }
     mutating func encode(_ value: UInt32) throws { try next(); encoding.writeInteger(value) }
     mutating func encode(_ value: UInt64) throws { try next(); encoding.writeInteger(value) }
+    mutating func encode(_ value: Int128) throws { try next(); encoding.writeInteger(value) }
+    mutating func encode(_ value: UInt128) throws { try next(); encoding.writeInteger(value) }
     mutating func encode<T: Encodable>(_ value: T) throws {
         try next()
         try encoding.write(value, at: elementPath)
