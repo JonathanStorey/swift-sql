@@ -21,10 +21,10 @@ import Testing
     @Test func keepsStatementsAndStillCloses() throws {
         let database: Database = try Database()
         let first: Database.Row = try Database.Row(SQLTests.person)
-        try database.write(first, in: "Person")
+        try database.insert(first, into: "Person")
         var second: Database.Row = first
         second.failure = .localMergeConflict
-        try database.write(second, in: "Person")
+        try database.insert(second, into: "Person")
         #expect(try database.fetch(id: first.id, in: "Person")?.failure == .localMergeConflict)
         // A missing table is not kept, so the table can be created later.
         #expect(try database.fetch(id: first.id, in: "Order") == nil)

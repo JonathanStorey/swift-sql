@@ -63,7 +63,7 @@ struct Benchmarks {
         // Built before timing, five runs' worth, so every timed insert has a new id.
         let values: [T] = (0..<(iterations * 5)).map(make)
         let database: Database = try Database()
-        try database.write(try Database.Row(make(-1)), in: Database.tableName(for: T.self))
+        try database.insert(try Database.Row(make(-1)), into: Database.tableName(for: T.self))
         let context: Database.Context = database.mainContext
         var sink: Int = 0
         var next: Int = 0

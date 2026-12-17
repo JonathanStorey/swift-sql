@@ -113,13 +113,18 @@ extension Database.Context {
                 """)
         }
         do {
-            let draft: Database.Row? = try drafts.fetch(id: row.id, in: table)
-            if let draft, draft.failure == nil {
-                row.base = draft.base
-            } else {
-                row.base = try container.fetch(id: row.id, in: table)?.value
+            // One hold of the drafts' lock for the read and the write, so two inserts of the same id cannot both
+            // see no draft and check out different bases. The container is read inside it: locks are always taken
+            // drafts first, container second, never the reverse.
+            try drafts.connection.withLock { connection in
+                let draft: Database.Row? = try Database.fetch(id: row.id, in: table, using: &connection)
+                if let draft, draft.failure == nil {
+                    row.base = draft.base
+                } else {
+                    row.base = try container.fetch(id: row.id, in: table)?.value
+                }
+                try Database.insert(row, into: table, using: &connection)
             }
-            try drafts.write(row, in: table)
         } catch {
             pending.withLock { if $0 == nil { $0 = error } }
         }

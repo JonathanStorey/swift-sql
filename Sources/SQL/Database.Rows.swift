@@ -32,89 +32,100 @@ extension Database {
     /// A table is created by the first write of its type, so a missing table means no rows rather than an error.
     func fetch(id: Row.ID, in table: String) throws -> Row? {
         try connection.withLock { connection in
-            guard let handle: OpaquePointer = connection.handle else { throw DatabaseError.closed }
-            let sql: String = #"SELECT schema, modified, failure, value, base, tag FROM "\#(table)" WHERE id = ?1"#
-            let statement: OpaquePointer
-            do { statement = try Database.statement(sql, in: &connection) }
-            catch let error as DatabaseError where error.message.hasPrefix("no such table") { return nil }
-            // Reset, not finalize: the statement is kept for the next call. Clearing frees the copied id.
-            defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
-            let bound: Int32 = try bind(id, to: statement, at: 1)
-            guard bound == SQLITE_OK else { throw DatabaseError(code: bound, handle: handle) }
-
-            let stepped: Int32 = sqlite3_step(statement)
-            if stepped == SQLITE_DONE { return nil }
-            guard stepped == SQLITE_ROW else { throw DatabaseError(code: stepped, handle: handle) }
-            // A schema is 16 bytes of `uuid_t`; anything else was not written here and is treated as unknown.
-            let schema: UUID? = blob(statement, 0).flatMap { (bytes: Data) -> UUID? in
-                bytes.count == 16 ? UUID(uuid: bytes.withUnsafeBytes { $0.loadUnaligned(as: uuid_t.self) }) : nil
-            }
-            let milliseconds: Int64 = sqlite3_column_int64(statement, 1)
-            // A failure written by a newer version of the app, with a case this one lacks, reads as none.
-            let failure: Failure? = sqlite3_column_text(statement, 2).flatMap { (text: UnsafePointer<UInt8>) -> Failure? in
-                Failure(rawValue: String(cString: text))
-            }
-            return Row(
-                id: id,
-                schema: schema,
-                modified: Date(timeIntervalSince1970: Double(milliseconds) / 1000),
-                failure: failure,
-                value: blob(statement, 3),
-                base: blob(statement, 4),
-                tag: blob(statement, 5)
-            )
+            try Database.fetch(id: id, in: table, using: &connection)
         }
     }
 
-    /// Writes every field of `row` to `table`, replacing the row with the same id, and creates the table the first
-    /// time a type is written.
-    func write(_ row: Row, in table: String) throws {
+    /// Writes every field of `row` to `table`, replacing the row with the same id: an upsert, as
+    /// ``Context/insert(_:)`` is. Creates the table the first time a type is written.
+    func insert(_ row: Row, into table: String) throws {
         try connection.withLock { connection in
-            guard let handle: OpaquePointer = connection.handle else { throw DatabaseError.closed }
-            let sql: String = #"""
-                INSERT INTO "\#(table)" (id, schema, modified, failure, value, base, tag) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-                ON CONFLICT (id) DO UPDATE SET schema = excluded.schema, modified = excluded.modified,
-                    failure = excluded.failure, value = excluded.value, base = excluded.base, tag = excluded.tag
-                """#
-            let statement: OpaquePointer
-            do { statement = try Database.statement(sql, in: &connection) }
-            catch let error as DatabaseError where error.message.hasPrefix("no such table") {
-                // One STRICT table per type. `id` is ANY so it keeps the JSON scalar's own type: an integer id stays
-                // an integer. The partial index finds the rows waiting to upload without scanning the others.
-                let create: String = #"""
-                    CREATE TABLE "\#(table)" (
-                        id ANY PRIMARY KEY NOT NULL, schema BLOB, modified INTEGER NOT NULL,
-                        failure TEXT, value BLOB, base BLOB, tag BLOB
-                    ) STRICT;
-                    CREATE INDEX "\#(table).pending" ON "\#(table)" (modified) WHERE tag IS NULL OR base IS NOT NULL;
-                    """#
-                let created: Int32 = sqlite3_exec(handle, create, nil, nil, nil)
-                guard created == SQLITE_OK else { throw DatabaseError(code: created, handle: handle) }
-                statement = try Database.statement(sql, in: &connection)
-            }
-            // Reset, not finalize: the statement is kept for the next call. Clearing frees the copied blobs.
-            defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
-
-            // Each bind returns SQLITE_OK or the first error, so they are checked together.
-            let schema: Data? = row.schema.map { (schema: UUID) -> Data in withUnsafeBytes(of: schema.uuid) { Data($0) } }
-            let milliseconds: Int64 = Int64((row.modified.timeIntervalSince1970 * 1000).rounded())
-            let codes: [Int32] = [
-                try bind(row.id, to: statement, at: 1),
-                bind(schema, to: statement, at: 2),
-                sqlite3_bind_int64(statement, 3, milliseconds),
-                row.failure.map { (failure: Failure) -> Int32 in
-                    sqlite3_bind_text(statement, 4, failure.rawValue, -1, transient)
-                } ?? sqlite3_bind_null(statement, 4),
-                bind(row.value, to: statement, at: 5),
-                bind(row.base, to: statement, at: 6),
-                bind(row.tag, to: statement, at: 7),
-            ]
-            if let failed: Int32 = codes.first(where: { $0 != SQLITE_OK }) {
-                throw DatabaseError(code: failed, handle: handle)
-            }
-            let stepped: Int32 = sqlite3_step(statement)
-            guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
+            try Database.insert(row, into: table, using: &connection)
         }
+    }
+
+    /// ``fetch(id:in:)`` on a connection whose lock the caller already holds, so a read and a write can share one
+    /// hold, as `Mutex` cannot be locked again from inside its own lock.
+    static func fetch(id: Row.ID, in table: String, using connection: inout Connection) throws -> Row? {
+        guard let handle: OpaquePointer = connection.handle else { throw DatabaseError.closed }
+        let sql: String = #"SELECT schema, modified, failure, value, base, tag FROM "\#(table)" WHERE id = ?1"#
+        let statement: OpaquePointer
+        do { statement = try Database.statement(sql, in: &connection) }
+        catch let error as DatabaseError where error.message.hasPrefix("no such table") { return nil }
+        // Reset, not finalize: the statement is kept for the next call. Clearing frees the copied id.
+        defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
+        let bound: Int32 = try bind(id, to: statement, at: 1)
+        guard bound == SQLITE_OK else { throw DatabaseError(code: bound, handle: handle) }
+
+        let stepped: Int32 = sqlite3_step(statement)
+        if stepped == SQLITE_DONE { return nil }
+        guard stepped == SQLITE_ROW else { throw DatabaseError(code: stepped, handle: handle) }
+        // A schema is 16 bytes of `uuid_t`; anything else was not written here and is treated as unknown.
+        let schema: UUID? = blob(statement, 0).flatMap { (bytes: Data) -> UUID? in
+            bytes.count == 16 ? UUID(uuid: bytes.withUnsafeBytes { $0.loadUnaligned(as: uuid_t.self) }) : nil
+        }
+        let milliseconds: Int64 = sqlite3_column_int64(statement, 1)
+        // A failure written by a newer version of the app, with a case this one lacks, reads as none.
+        let failure: Failure? = sqlite3_column_text(statement, 2).flatMap { (text: UnsafePointer<UInt8>) -> Failure? in
+            Failure(rawValue: String(cString: text))
+        }
+        return Row(
+            id: id,
+            schema: schema,
+            modified: Date(timeIntervalSince1970: Double(milliseconds) / 1000),
+            failure: failure,
+            value: blob(statement, 3),
+            base: blob(statement, 4),
+            tag: blob(statement, 5)
+        )
+    }
+
+    /// ``insert(_:into:)`` on a connection whose lock the caller already holds.
+    static func insert(_ row: Row, into table: String, using connection: inout Connection) throws {
+        guard let handle: OpaquePointer = connection.handle else { throw DatabaseError.closed }
+        let sql: String = #"""
+            INSERT INTO "\#(table)" (id, schema, modified, failure, value, base, tag) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            ON CONFLICT (id) DO UPDATE SET schema = excluded.schema, modified = excluded.modified,
+                failure = excluded.failure, value = excluded.value, base = excluded.base, tag = excluded.tag
+            """#
+        let statement: OpaquePointer
+        do { statement = try Database.statement(sql, in: &connection) }
+        catch let error as DatabaseError where error.message.hasPrefix("no such table") {
+            // One STRICT table per type. `id` is ANY so it keeps the JSON scalar's own type: an integer id stays
+            // an integer. The partial index finds the rows waiting to upload without scanning the others.
+            let create: String = #"""
+                CREATE TABLE "\#(table)" (
+                    id ANY PRIMARY KEY NOT NULL, schema BLOB, modified INTEGER NOT NULL,
+                    failure TEXT, value BLOB, base BLOB, tag BLOB
+                ) STRICT;
+                CREATE INDEX "\#(table).pending" ON "\#(table)" (modified) WHERE tag IS NULL OR base IS NOT NULL;
+                """#
+            let created: Int32 = sqlite3_exec(handle, create, nil, nil, nil)
+            guard created == SQLITE_OK else { throw DatabaseError(code: created, handle: handle) }
+            statement = try Database.statement(sql, in: &connection)
+        }
+        // Reset, not finalize: the statement is kept for the next call. Clearing frees the copied blobs.
+        defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
+
+        // Each bind returns SQLITE_OK or the first error, so they are checked together.
+        let schema: Data? = row.schema.map { (schema: UUID) -> Data in withUnsafeBytes(of: schema.uuid) { Data($0) } }
+        let milliseconds: Int64 = Int64((row.modified.timeIntervalSince1970 * 1000).rounded())
+        let codes: [Int32] = [
+            try bind(row.id, to: statement, at: 1),
+            bind(schema, to: statement, at: 2),
+            sqlite3_bind_int64(statement, 3, milliseconds),
+            row.failure.map { (failure: Failure) -> Int32 in
+                sqlite3_bind_text(statement, 4, failure.rawValue, -1, transient)
+            } ?? sqlite3_bind_null(statement, 4),
+            bind(row.value, to: statement, at: 5),
+            bind(row.base, to: statement, at: 6),
+            bind(row.tag, to: statement, at: 7),
+        ]
+        if let failed: Int32 = codes.first(where: { $0 != SQLITE_OK }) {
+            throw DatabaseError(code: failed, handle: handle)
+        }
+        let stepped: Int32 = sqlite3_step(statement)
+        guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
     }
 }
 
