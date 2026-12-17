@@ -113,11 +113,11 @@ extension Database.Context {
                 """)
         }
         do {
-            let draft: Database.Row? = try drafts.row(id: row.id, in: table)
+            let draft: Database.Row? = try drafts.fetch(id: row.id, in: table)
             if let draft, draft.failure == nil {
                 row.base = draft.base
             } else {
-                row.base = try container.row(id: row.id, in: table)?.value
+                row.base = try container.fetch(id: row.id, in: table)?.value
             }
             try drafts.write(row, in: table)
         } catch {

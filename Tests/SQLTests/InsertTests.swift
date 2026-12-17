@@ -11,14 +11,14 @@ import Versioning
         context.insert(SQLTests.person)
 
         let id: Database.Row.ID = try JSONRepresentation(SQLTests.person.id)
-        let draft: Database.Row = try #require(try context.drafts.row(id: id, in: "Person"))
+        let draft: Database.Row = try #require(try context.drafts.fetch(id: id, in: "Person"))
         #expect(try draft.decode(Person.self) == SQLTests.person)
         #expect(draft.schema == (try context.schema(for: Person.self)).id)
         #expect(draft.failure == nil)
         #expect(draft.base == nil)
         #expect(draft.tag == nil)
         // Nothing reaches the disk until commit.
-        #expect(try database.row(id: id, in: "Person") == nil)
+        #expect(try database.fetch(id: id, in: "Person") == nil)
         #expect(context.pending.withLock { $0 == nil })
     }
 
@@ -31,7 +31,7 @@ import Versioning
         context.insert(order)
 
         // An integer id stays an integer.
-        let draft: Database.Row = try #require(try context.drafts.row(id: .number("1042"), in: "Order"))
+        let draft: Database.Row = try #require(try context.drafts.fetch(id: .number("1042"), in: "Order"))
         #expect(try draft.decode(Order.self) == order)
     }
 
@@ -45,7 +45,7 @@ import Versioning
         var edited: Person = SQLTests.person
         edited.nickname = "Countess"
         context.insert(edited)
-        #expect(try context.drafts.row(id: id, in: "Person")?.base == original.value)
+        #expect(try context.drafts.fetch(id: id, in: "Person")?.base == original.value)
 
         // The disk changes after checkout; the draft keeps the version it started from.
         var newer: Person = SQLTests.person
@@ -53,7 +53,7 @@ import Versioning
         try database.write(try Database.Row(newer), in: "Person")
         edited.nickname = "Ada"
         context.insert(edited)
-        #expect(try context.drafts.row(id: id, in: "Person")?.base == original.value)
+        #expect(try context.drafts.fetch(id: id, in: "Person")?.base == original.value)
     }
 
     @Test func insertingResolvesAFailure() throws {
@@ -68,14 +68,14 @@ import Versioning
         newer.age = 37
         let disk: Database.Row = try Database.Row(newer)
         try database.write(disk, in: "Person")
-        var failed: Database.Row = try #require(try context.drafts.row(id: id, in: "Person"))
+        var failed: Database.Row = try #require(try context.drafts.fetch(id: id, in: "Person"))
         failed.failure = .localMergeConflict
         try context.drafts.write(failed, in: "Person")
-        #expect(try context.drafts.row(id: id, in: "Person")?.failure == .localMergeConflict)
+        #expect(try context.drafts.fetch(id: id, in: "Person")?.failure == .localMergeConflict)
 
         // The app's resolution clears it, against the disk's value now.
         context.insert(newer)
-        let resolved: Database.Row = try #require(try context.drafts.row(id: id, in: "Person"))
+        let resolved: Database.Row = try #require(try context.drafts.fetch(id: id, in: "Person"))
         #expect(resolved.failure == nil)
         #expect(resolved.base == disk.value)
     }
@@ -98,7 +98,7 @@ import Versioning
         row.tag = Data([1, 2])
         row.schema = UUID()
         try database.write(row, in: "Person")
-        let read: Database.Row = try #require(try database.row(id: row.id, in: "Person"))
+        let read: Database.Row = try #require(try database.fetch(id: row.id, in: "Person"))
         #expect(read.failure == .recordTooLarge)
         #expect(read.schema == row.schema)
         #expect(read.tag == row.tag)
@@ -112,7 +112,7 @@ import Versioning
         let context: Database.Context = database.mainContext
         context.insert(SQLTests.profile)
         let id: Database.Row.ID = try JSONRepresentation(SQLTests.profile.id)
-        let draft: Database.Row = try #require(try context.drafts.row(id: id, in: "Profile"))
+        let draft: Database.Row = try #require(try context.drafts.fetch(id: id, in: "Profile"))
         #expect(try draft.decode(Profile.self) == SQLTests.profile)
         // The same value JSONEncoder and JSONDecoder would give.
         let viaJSON: Profile = try JSONDecoder().decode(Profile.self, from: JSONEncoder().encode(SQLTests.profile))

@@ -25,15 +25,15 @@ import Testing
         var second: Database.Row = first
         second.failure = .localMergeConflict
         try database.write(second, in: "Person")
-        #expect(try database.row(id: first.id, in: "Person")?.failure == .localMergeConflict)
+        #expect(try database.fetch(id: first.id, in: "Person")?.failure == .localMergeConflict)
         // A missing table is not kept, so the table can be created later.
-        #expect(try database.row(id: first.id, in: "Order") == nil)
+        #expect(try database.fetch(id: first.id, in: "Order") == nil)
         let kept: Int = database.connection.withLock { connection in connection.statements.count }
         #expect(kept == 2)
         // SQLite refuses to close with unfinalized statements; close finalizes them first.
         try database.close()
         #expect(!database.isOpen)
-        #expect(throws: DatabaseError.self) { try database.row(id: first.id, in: "Person") }
+        #expect(throws: DatabaseError.self) { try database.fetch(id: first.id, in: "Person") }
     }
 
     @Test func createsAFile() throws {

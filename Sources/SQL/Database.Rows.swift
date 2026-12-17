@@ -30,7 +30,7 @@ extension Database {
     /// The row with `id` in `table`, or nil when there is none.
     ///
     /// A table is created by the first write of its type, so a missing table means no rows rather than an error.
-    func row(id: Row.ID, in table: String) throws -> Row? {
+    func fetch(id: Row.ID, in table: String) throws -> Row? {
         try connection.withLock { connection in
             guard let handle: OpaquePointer = connection.handle else { throw DatabaseError.closed }
             let sql: String = #"SELECT schema, modified, failure, value, base, tag FROM "\#(table)" WHERE id = ?1"#
