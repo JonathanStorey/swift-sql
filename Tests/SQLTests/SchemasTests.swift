@@ -8,7 +8,6 @@ import Versioning
     @Test func tableNames() {
         #expect(Database.tableName(for: Person.self) == "Person")
         #expect(Database.tableName(for: Order.Line.self) == "Order.Line")
-        #expect(Database.tableName(for: JSONSchema.self) == "JSONSchema")
     }
 
     // MARK: Kept for the process
@@ -63,24 +62,10 @@ import Versioning
         #expect(context.pending.withLock { $0 == nil })
     }
 
-    // MARK: Stored on disk as records
-
-    @Test func everySchemaATableHasUsedIsKept() throws {
-        struct Version1: Codable, Identifiable { var id: Int; var name: String }
-        struct Version2: Codable, Identifiable { var id: Int; var name: String; var age: Int? }
-        let database: Database = try Database()
-        let first: JSONSchema = try JSONSchema(for: Version1.self)
-        let second: JSONSchema = try JSONSchema(for: Version2.self)
-        #expect(first.id != second.id)
-        try database.insert(try Database.Row(first), into: "JSONSchema")
-        try database.insert(try Database.Row(second), into: "JSONSchema")
-        // Writing one again leaves it as it was: its id is its content.
-        try database.insert(try Database.Row(first), into: "JSONSchema")
-        try database.connection.withLock { connection in
-            #expect(try connection.fetch(JSONSchema.self, id: first.id) == first)
-            #expect(try connection.fetch(JSONSchema.self, id: second.id) == second)
-            #expect(try connection.fetch(JSONSchema.self).count == 2)
-        }
+    @Test func aChangedShapeHasANewId() throws {
+        struct Version1: Codable { var name: String }
+        struct Version2: Codable { var name: String; var age: Int? }
+        #expect(try Database.schemas[type: Version1.self].id != (try Database.schemas[type: Version2.self].id))
     }
 
     // MARK: Typed fetches

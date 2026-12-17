@@ -10,7 +10,7 @@ extension Database {
     /// A context starts empty. Its drafts live in a private in-memory database with the same tables as its
     /// container, so they cost nothing on disk and vanish with the context; committing merges them into the
     /// container in one transaction. Every draft is stamped with the id of its type's schema, from
-    /// ``Database/schemas``; committing writes the schema itself to disk.
+    /// ``Database/schemas``. Schemas themselves are never stored: a commit checks a merged value by decoding it.
     ///
     /// Each context has its own connection, so editing in one never waits on another, or on a commit. Its state
     /// lives behind locks, so it is `Sendable` and runs on whatever thread calls it.

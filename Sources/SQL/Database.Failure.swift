@@ -14,9 +14,8 @@ extension Database {
 
         // MARK: Reading the stored value
 
-        /// A newer version of the app wrote the row, so this one does not know its schema.
-        case unknownSchema
-        /// The schema is known, but the value does not decode as the current type.
+        /// The value, merged with the disk's, does not decode as the current type, so saving it would write data the
+        /// app cannot read back.
         case schemaMismatch
         /// swift-versioning could not migrate the value from an older schema.
         case migrationFailed
