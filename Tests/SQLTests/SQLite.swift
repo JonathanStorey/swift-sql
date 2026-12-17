@@ -5,6 +5,7 @@ import CSQLite
 #endif
 import Foundation
 @testable import SQL
+import Synchronization
 
 /// A private in-memory SQLite connection: the referee for the JSONB tests and the baseline for the benchmarks.
 final class SQLite {
