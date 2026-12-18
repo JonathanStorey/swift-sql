@@ -170,16 +170,20 @@ extension Database.Connection {
         // One read of the row. A settled row, the app's own schema with no failure and no merge waiting, decodes
         // straight from SQLite's buffer for the column: no Row is built and no bytes are copied. Any other row, or a
         // settled one that does not decode, is built from the same result for the full path.
+        // The body returns nothing, so `withRow` runs specialized: a generic result would be passed through
+        // unspecialized code on every fetch.
+        var found: T? = nil
         var read: Database.Row? = nil
-        let found: T? = try withRow(id: key, in: schema.table) { (statement: OpaquePointer) -> T? in
-            if isSettled(statement, as: schema.id) {
+        let app: UUID = schema.id
+        try withRow(id: key, in: schema.table) { (statement: OpaquePointer) -> Void in
+            if isSettled(statement, as: app) {
                 // A deletion made here, or none on either side.
-                guard let bytes: UnsafeRawBufferPointer = value(statement) else { return nil }
-                if let model: T = try? JSONBDecoder().decode(type, from: bytes) { return model }
+                guard let bytes: UnsafeRawBufferPointer = value(statement) else { return }
+                found = try? JSONBDecoder().decode(type, from: bytes)
+                if found != nil { return }
             }
             read = row(key, from: statement)
-            return nil
-        } ?? nil
+        }
         guard let stored: Database.Row = read else { return found }
 
         // The merge and stamps to write, if any differ from the stored row.
