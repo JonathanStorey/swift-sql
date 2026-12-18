@@ -428,6 +428,59 @@ struct Benchmarks {
             """)
     }
 
+    // MARK: Scenarios
+
+    /// Times each step of the scenario `manyNotesCreatedOfflineAllUploadInOneSync`, a hundred notes made on one
+    /// device, synced, and downloaded by another, per note, and what every scenario pays before its first step:
+    /// opening a database, and the first use of a type, which infers its schema and creates its table.
+    @Test func syncNotes() throws {
+        let count: Int = 100
+        let notes: [Note] = (0..<count).map { (index: Int) -> Note in Note(id: "n\(index)", title: "Note \(index)") }
+        let clock: ContinuousClock = ContinuousClock()
+        /// Microseconds in `duration`.
+        func microseconds(_ duration: Duration) -> Double {
+            let components: (seconds: Int64, attoseconds: Int64) = duration.components
+            return Double(components.seconds) * 1e6 + Double(components.attoseconds) / 1e12
+        }
+        let steps: [String] = ["Open a database", "First use of Note", "Insert, one transaction each", "Fetch pending",
+                               "Row.json", "Server save", "Confirm uploads", "Download", "First read (registers)", "Fetch every row"]
+        var best: [Double] = Array(repeating: .infinity, count: steps.count)
+        var sink: Int = 0
+        for _ in 0..<20 {
+            var times: [Double] = []
+            let server: TestServer = TestServer()
+            var phone: TestDevice! = nil
+            times.append(microseconds(try clock.measure { phone = try TestDevice(server) }))
+            let mac: TestDevice = try TestDevice(server)
+            let scratch: TestDevice = try TestDevice(server)
+            times.append(microseconds(try clock.measure { try scratch.insert(notes[0]) }))
+            times.append(microseconds(try clock.measure { for note: Note in notes { try phone.insert(note) } }) / Double(count))
+            var pending: [(type: String, row: Database.Row)] = []
+            times.append(microseconds(try clock.measure { pending = try phone.pending() }) / Double(count))
+            var texts: [String?] = []
+            times.append(microseconds(try clock.measure {
+                for (_, row) in pending { texts.append(try row.json) }
+            }) / Double(count))
+            var uploads: [TestDevice.Upload] = []
+            times.append(microseconds(clock.measure {
+                for (index, (type, row)) in pending.enumerated() {
+                    uploads.append((type: type, row: row, response: server.save(type: type, id: row.id, json: texts[index], expecting: nil)))
+                }
+            }) / Double(count))
+            times.append(microseconds(try clock.measure { try phone.confirm(uploads) }) / Double(count))
+            times.append(microseconds(try clock.measure { try mac.pull() }) / Double(count))
+            times.append(microseconds(try clock.measure { sink &+= try mac.note("n42")?.likes.rawValue ?? 0 }) / Double(count))
+            times.append(microseconds(try clock.measure { sink &+= try mac.rows().count }) / Double(count))
+            for index: Int in times.indices { best[index] = min(best[index], times[index]) }
+        }
+        let per: [String] = ["", "", " per note", " per note", " per note", " per note", " per note", " per note", " per note", " per note"]
+        let lines: [String] = steps.indices.map { (index: Int) -> String in
+            "  \(steps[index].padding(toLength: 30, withPad: " ", startingAt: 0)) \((best[index] * 100).rounded() / 100) µs\(per[index])"
+        }
+        print("Sync Notes, \(count) notes, best of 20\n" + lines.joined(separator: "\n"))
+        #expect(sink >= 0)
+    }
+
     // MARK: Overheads
 
     /// Times what every operation pays around its own work:

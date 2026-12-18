@@ -1,4 +1,5 @@
 public import Foundation
+import Versioning
 
 /// Decodes `Decodable` values from SQLite JSONB: the binary JSON format SQLite stores and reads natively
 /// (SQLite 3.45+). Read the column as a BLOB; no `json(col)` conversion is needed.
@@ -351,6 +352,7 @@ private final class JSONBDecoding: Decoder, SingleValueDecodingContainer {
                 throw corrupted("The JSONB has a number Decimal cannot represent.", at: codingPath())
             }
             return decimal as! T
+        case ObjectIdentifier(JSONRepresentation.self): return try representation(element, at: codingPath()) as! T
         default:
             let savedElement: JSONBElement = self.element
             let savedPath: [any CodingKey] = self.codingPath
@@ -362,6 +364,69 @@ private final class JSONBDecoding: Decoder, SingleValueDecodingContainer {
             }
             return try T(from: self)
         }
+    }
+
+    /// Reads any value as a `JSONRepresentation`, walking the JSONB directly. It reads what
+    /// `JSONRepresentation.init(from:)` reads, number spelling included, as merges compare numbers by their text:
+    /// a whole number that fits `Int64` or `UInt64` is written as one, and a fraction already in `Double`'s own spelling is
+    /// kept.
+    /// Any other number, such as `1e2`, `2.50` or a JSON5 form, is rare, and reads through `init(from:)` itself.
+    ///
+    /// `init(from:)` alone costs about 100 times as much: it finds each value's kind by trying containers and types
+    /// in turn, and every wrong try throws.
+    func representation(_ element: JSONBElement, at codingPath: @autoclosure () -> [any CodingKey]) throws -> JSONRepresentation {
+        switch element.type {
+        case ElementType.null:
+            return .null
+        case ElementType.true:
+            return .bool(true)
+        case ElementType.false:
+            return .bool(false)
+        case ElementType.int, ElementType.float:
+            // Up to 15 bytes, the usual case, makes a String without allocating.
+            let text: String = String(decoding: UnsafeBufferPointer(rebasing: bytes[element.payload]), as: UTF8.self)
+            if let value: Int64 = Int64(text) { return .number(String(value)) }
+            if let value: UInt64 = UInt64(text) { return .number(String(value)) }
+            // A fraction never ends in `.0`, so its `description` is the text `JSONEncoder` writes.
+            if let value: Double = Double(text), value.isFinite, value.rounded(.towardZero) != value, value.description == text {
+                return .number(text)
+            }
+        case ElementType.text...ElementType.textRaw:
+            return .string(try string(element, at: codingPath()))
+        case ElementType.array:
+            var elements: [JSONRepresentation] = []
+            var offset: Int = element.payload.lowerBound
+            while offset < element.payload.upperBound {
+                let index: Int = elements.count
+                let item: JSONBElement = try self.element(at: offset, end: element.payload.upperBound, codingPath: codingPath() + [JSONBIndexKey(intValue: index)])
+                elements.append(try representation(item, at: codingPath() + [JSONBIndexKey(intValue: index)]))
+                offset = item.payload.upperBound
+            }
+            return .array(elements)
+        case ElementType.object:
+            var object: JSONRepresentation.Object = []
+            var offset: Int = element.payload.lowerBound
+            while offset < element.payload.upperBound {
+                let key: JSONBElement = try self.element(at: offset, end: element.payload.upperBound, codingPath: codingPath())
+                let name: String = try string(key, at: codingPath())
+                let value: JSONBElement = try self.element(at: key.payload.upperBound, end: element.payload.upperBound, codingPath: codingPath() + [JSONRepresentation.Path.Segment.key(name)])
+                object.append((key: name, value: try representation(value, at: codingPath() + [JSONRepresentation.Path.Segment.key(name)])))
+                offset = value.payload.upperBound
+            }
+            return .object(object)
+        default:
+            break
+        }
+        // Any other number, as `init(from:)` reads it from this element.
+        let savedElement: JSONBElement = self.element
+        let savedPath: [any CodingKey] = self.codingPath
+        self.element = element
+        self.codingPath = codingPath()
+        defer {
+            self.element = savedElement
+            self.codingPath = savedPath
+        }
+        return try JSONRepresentation(from: self)
     }
 
     // MARK: Decoder

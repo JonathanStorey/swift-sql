@@ -1,6 +1,7 @@
 import Foundation
-import SQL
+@testable import SQL
 import Testing
+import Versioning
 
 @Suite struct JSONBDecoderTests {
     let sqlite: SQLite = SQLite()
@@ -54,6 +55,44 @@ import Testing
         let blob: Data = sqlite.jsonb(#"{"hex":0x1F,"negativeHex":-0x10,"half":.5,"whole":5.,"plus":+7,"quote":'it\'s',"infinity":Infinity,"escapes":"a\tbé\x41","surrogates":"😀"}"#)
         let expected: Values = Values(hex: 31, negativeHex: -16, half: 0.5, whole: 5, plus: 7, quote: "it's", infinity: .infinity, escapes: "a\tbéA", surrogates: "😀")
         #expect(try JSONBDecoder().decode(Values.self, from: blob) == expected)
+    }
+
+    // MARK: JSONRepresentation
+
+    /// The direct read gives what `JSONRepresentation.init(from:)` gives through `JSONDecoder`, number spelling
+    /// included, from our JSONB and from SQLite's.
+    @Test func representationMatchesJSONDecoder() throws {
+        let texts: [String] = [
+            #"{"id":"n1","title":"Groceries","body":"","likes":3}"#,
+            #"[null,true,false,0,-0,7,-42,9223372036854775807,-9223372036854775808,18446744073709551615]"#,
+            #"[123456789012345678901234567890,0.5,-2.25,0.1,1e2,2.50,8.0,1E-7,3.14159265358979323846264338327950288]"#,
+            #"{"nested":{"list":[{"a":[]},{}],"text":"tab\tquote\"slash\/é😀\u00e9"},"empty":""}"#,
+        ]
+        for text: String in texts {
+            let expected: JSONRepresentation = try JSONDecoder().decode(JSONRepresentation.self, from: Data(text.utf8))
+            #expect(try JSONBDecoder().decode(JSONRepresentation.self, from: JSONBEncoder().encode(parsing: text)) == expected, "\(text)")
+            #expect(try JSONBDecoder().decode(JSONRepresentation.self, from: sqlite.jsonb(text)) == expected, "\(text) through SQLite")
+        }
+    }
+
+    @Test func representationKeepsKeyOrder() throws {
+        let text: String = #"{"b":1,"a":{"d":2,"c":3}}"#
+        #expect(try JSONBDecoder().decode(JSONRepresentation.self, from: JSONBEncoder().encode(parsing: text)).description == text)
+    }
+
+    @Test func representationReadsJSON5() throws {
+        let blob: Data = sqlite.jsonb(#"{"hex":0x1F,"half":.5,"whole":5.,"plus":+7,"quote":'it\'s'}"#)
+        let expected: JSONRepresentation = ["hex": 31, "half": 0.5, "whole": 5, "plus": 7, "quote": "it's"]
+        #expect(try JSONBDecoder().decode(JSONRepresentation.self, from: blob) == expected)
+    }
+
+    @Test func representationAsAProperty() throws {
+        struct Holder: Codable, Equatable {
+            var name: String
+            var extra: JSONRepresentation
+        }
+        let holder: Holder = Holder(name: "x", extra: ["list": [1, "two", nil], "flag": true])
+        #expect(try JSONBDecoder().decode(Holder.self, from: JSONBEncoder().encode(holder)) == holder)
     }
 
     @Test func keysInAnyOrder() throws {
