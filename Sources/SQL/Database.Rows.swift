@@ -257,8 +257,9 @@ extension Database.Connection {
     ///     try connection.delete(Person.self, id: person.id)
     ///
     /// The tombstone is saved over the stored row by ``Database/Row/merging(_:)``, as ``insert(_:)`` saves a value: it
-    /// keeps the stored `tag`, with the server's version as `base`, so syncing sees a deletion to upload. With no
-    /// stored row, or one already deleted, it writes nothing.
+    /// keeps the stored `tag`, with the server's version as `base`, so syncing sees a deletion to upload. A row that
+    /// never synced is removed instead, as the server has nothing to delete. With no stored row, or one already
+    /// deleted, it writes nothing.
     ///
     /// A type with no schema, or an id that cannot encode, is a programmer error and traps.
     /// - Throws: A database error, so a transaction rolls back.
@@ -278,7 +279,9 @@ extension Database.Connection {
         guard let stored: Database.Row = try fetch(id: tombstone.id, in: table) else { return }
         tombstone.base = stored.value
         guard let written: Database.Row = try stored.merging(tombstone) else { return }
-        try insert(written, into: table)
+        // A tombstone the server never saw has nothing to tell it, so the row itself goes, as saving does.
+        if written.tag == nil { _ = try remove(id: written.id, from: table) }
+        else { try insert(written, into: table) }
     }
 
     /// Writes every field of `row` to `table`, replacing the row with the same id: an upsert, as
@@ -378,7 +381,7 @@ extension Database.Connection {
 
     /// Saves `draft` over the row with its id in `table`: merged with the stored row by
     /// ``Database/Row/merging(_:)``, written as it is when there is none, or left alone when there is nothing to
-    /// write. Runs inside ``Database/transaction(_:)``, so a whole save commits or rolls back together.
+    /// write. A tombstone for a row that never synced removes the row instead, as the server has nothing to delete. Runs inside ``Database/transaction(_:)``, so a whole save commits or rolls back together.
     /// - Throws: ``Database/Failure/localMergeConflict``, or a database error.
     fileprivate mutating func save(_ draft: Database.Row, into table: String) throws {
         // Not `stored?.merging(draft) ?? draft`: a stored row that merges to nil means nothing to write, not the draft.
@@ -389,7 +392,9 @@ extension Database.Connection {
             written = draft
         }
         guard let written else { return }
-        try insert(written, into: table)
+        // A tombstone the server never saw has nothing to tell it, so the row itself goes.
+        if written.isDeleted && written.tag == nil { _ = try remove(id: written.id, from: table) }
+        else { try insert(written, into: table) }
     }
 
     /// The compiled statement for `sql`, compiled the first time and kept until the database closes.

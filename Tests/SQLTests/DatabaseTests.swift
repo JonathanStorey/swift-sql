@@ -343,4 +343,12 @@ import Testing
         let rows: [Database.Row] = try database.connection.withLock { connection in try connection.fetch(in: "Person") }
         #expect(rows.isEmpty)
     }
+
+    @Test func deletingAModelThatNeverSyncedRemovesIt() throws {
+        let database: Database = try Database()
+        let person: Person = SQLTests.person
+        try database.transaction { (connection: inout Database.Connection) in try connection.insert(person) }
+        try database.transaction { (connection: inout Database.Connection) in try connection.delete(Person.self, id: person.id) }
+        #expect(try database.fetch(id: try JSONRepresentation(person.id), in: "Person") == nil)
+    }
 }

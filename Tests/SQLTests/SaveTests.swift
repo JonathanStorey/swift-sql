@@ -64,15 +64,40 @@ import Versioning
         #expect(try stored(1, in: database) == edited)
     }
 
-    @Test func saveWritesATombstone() throws {
+    @Test func saveWritesATombstoneForASyncedModel() throws {
+        let database: Database = try Database()
+        let context: Database.Context = database.mainContext
+        // In sync with the server.
+        var synced: Database.Row = try Database.Row(original)
+        synced.tag = Data([1])
+        try database.insert(synced, into: table)
+        context.delete(Note.self, id: 1)
+        try context.save()
+        let row: Database.Row = try #require(try database.fetch(id: JSONRepresentation(1), in: table))
+        #expect(row.isDeleted)
+        #expect(row.tag == Data([1]))
+        #expect(row.base == synced.value)
+        #expect(try drafts(of: context).isEmpty)
+    }
+
+    @Test func saveRemovesAModelThatNeverSynced() throws {
         let database: Database = try Database()
         let context: Database.Context = database.mainContext
         context.insert(original)
         try context.save()
         context.delete(Note.self, id: 1)
         try context.save()
-        let row: Database.Row = try #require(try database.fetch(id: JSONRepresentation(1), in: table))
-        #expect(row.isDeleted)
+        #expect(try database.fetch(id: JSONRepresentation(1), in: table) == nil)
+        #expect(try drafts(of: context).isEmpty)
+    }
+
+    @Test func saveWritesNothingForAModelInsertedAndDeletedBeforeSaving() throws {
+        let database: Database = try Database()
+        let context: Database.Context = database.mainContext
+        context.insert(original)
+        context.delete(Note.self, id: 1)
+        try context.save()
+        #expect(try database.fetch(id: JSONRepresentation(1), in: table) == nil)
         #expect(try drafts(of: context).isEmpty)
     }
 
