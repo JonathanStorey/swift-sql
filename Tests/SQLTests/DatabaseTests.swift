@@ -154,4 +154,54 @@ import Testing
         }
         #expect(!database.isOpen)
     }
+
+    // MARK: Reading a model
+
+    /// A type whose table holds rows that do not decode as it.
+    struct Titled: Codable, Identifiable {
+        var id: UUID
+        var title: String
+    }
+
+    @Test func fetchesAModel() throws {
+        let database: Database = try Database()
+        let person: Person = SQLTests.person
+        try database.insert(try Database.Row(person), into: "Person")
+        let fetched: Person? = database.connection.withLock { connection in connection.fetch(Person.self, id: person.id) }
+        #expect(fetched == person)
+    }
+
+    @Test func fetchesNilForAMissingTableRowOrTombstone() throws {
+        let database: Database = try Database()
+        let person: Person = SQLTests.person
+        // No table yet.
+        #expect(database.connection.withLock { connection in connection.fetch(Person.self, id: person.id) } == nil)
+        // A table without that row.
+        try database.insert(try Database.Row(person), into: "Person")
+        #expect(database.connection.withLock { connection in connection.fetch(Person.self, id: UUID()) } == nil)
+        // A tombstone, which is not a failure.
+        var tombstone: Database.Row = try Database.Row(person)
+        tombstone.value = nil
+        try database.insert(tombstone, into: "Person")
+        #expect(database.connection.withLock { connection in connection.fetch(Person.self, id: person.id) } == nil)
+        #expect(try database.fetch(id: tombstone.id, in: "Person")?.failure == nil)
+    }
+
+    @Test func stampsARowThatDoesNotDecode() throws {
+        let database: Database = try Database()
+        let person: Person = SQLTests.person
+        let table: String = Database.tableName(for: Titled.self)
+        let row: Database.Row = try Database.Row(person)
+        try database.insert(row, into: table)
+        let before: Database.Row? = try database.fetch(id: row.id, in: table)
+        #expect(database.connection.withLock { connection in connection.fetch(Titled.self, id: person.id) } == nil)
+        let stamped: Database.Row? = try database.fetch(id: row.id, in: table)
+        #expect(stamped?.failure == .schemaMismatch)
+        // Only the failure changes: the value and its time are kept.
+        #expect(stamped?.value == row.value)
+        #expect(stamped?.modified == before?.modified)
+        // A second fetch still reads nil and leaves the stamp as it is.
+        #expect(database.connection.withLock { connection in connection.fetch(Titled.self, id: person.id) } == nil)
+        #expect(try database.fetch(id: row.id, in: table)?.failure == .schemaMismatch)
+    }
 }

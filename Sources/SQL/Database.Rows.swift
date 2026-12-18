@@ -143,6 +143,39 @@ extension Database.Connection {
         return row(id, from: statement)
     }
 
+    /// The model with `id`, decoded as `type` from its own table, or nil when there is none, it is deleted, or it
+    /// does not decode. On a connection whose lock the caller holds, as inside ``Database/transaction(_:)``.
+    ///
+    ///     let person: Person? = connection.fetch(Person.self, id: id)
+    ///
+    /// Nothing here is the app's to recover from, so it does not throw:
+    /// - A row that does not decode as `type` is stamped ``Database/Failure/schemaMismatch``, once, and reads as nil.
+    ///   If the stamp cannot be written it is skipped, since the read itself was sound; the next fetch tries again.
+    /// - A database error, such as an I/O error, a corrupt file, or a closed database, traps.
+    mutating func fetch<T: Decodable & Identifiable>(_ type: T.Type, id: T.ID) -> T? where T.ID: Encodable {
+        let table: String = Database.tableName(for: type)
+        let stored: Database.Row
+        do {
+            // An id that cannot encode is a programmer error, as it is for `Context.insert(_:)`.
+            let key: Database.Row.ID = try JSONRepresentation(id)
+            guard let found: Database.Row = try fetch(id: key, in: table) else { return nil }
+            stored = found
+        } catch {
+            preconditionFailure("Fetching \(id) from \(table) failed: \(error)")
+        }
+        guard let value: Data = stored.value else { return nil }
+        do {
+            return try JSONBDecoder().decode(type, from: value)
+        } catch {
+            if stored.failure != .schemaMismatch {
+                var stamped: Database.Row = stored
+                stamped.failure = .schemaMismatch
+                try? insert(stamped, into: table)
+            }
+            return nil
+        }
+    }
+
     /// Writes every field of `row` to `table`, replacing the row with the same id: an upsert, as
     /// ``Database/Context/insert(_:)`` is. Creates the table the first time a type is written.
     mutating func insert(_ row: Database.Row, into table: String) throws {
