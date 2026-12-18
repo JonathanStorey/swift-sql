@@ -163,12 +163,31 @@ import Testing
         var title: String
     }
 
-    @Test func fetchesAModel() throws {
+    /// `Person` as a newer version of the app has it, with a field this one does not know.
+    struct NewerPerson: Codable, Identifiable {
+        var id: UUID
+        var firstName: String
+        var lastName: String
+        var age: Int
+        var isActive: Bool
+        var createdAt: Date
+        var color: String
+    }
+
+    @Test func fetchesAModelAndStampsItsSchema() throws {
         let database: Database = try Database()
         let person: Person = SQLTests.person
-        try database.insert(try Database.Row(person), into: "Person")
+        // As a sync download writes it: no schema yet.
+        let row: Database.Row = try Database.Row(person)
+        try database.insert(row, into: "Person")
         let fetched: Person? = database.connection.withLock { connection in connection.fetch(Person.self, id: person.id) }
         #expect(fetched == person)
+        // It encodes back to the same bytes, so the app's schema describes it.
+        let stored: Database.Row? = try database.fetch(id: row.id, in: "Person")
+        let schema: UUID = try Database.schemas[type: Person.self].id
+        #expect(stored?.schema == schema)
+        #expect(stored?.value == row.value)
+        #expect(stored?.failure == nil)
     }
 
     @Test func fetchesNilForAMissingTableRowOrTombstone() throws {
@@ -179,15 +198,34 @@ import Testing
         // A table without that row.
         try database.insert(try Database.Row(person), into: "Person")
         #expect(database.connection.withLock { connection in connection.fetch(Person.self, id: UUID()) } == nil)
-        // A tombstone, which is not a failure.
+        // A tombstone, which is not a failure and is left as it is.
         var tombstone: Database.Row = try Database.Row(person)
         tombstone.value = nil
         try database.insert(tombstone, into: "Person")
         #expect(database.connection.withLock { connection in connection.fetch(Person.self, id: person.id) } == nil)
-        #expect(try database.fetch(id: tombstone.id, in: "Person")?.failure == nil)
+        let stored: Database.Row? = try database.fetch(id: tombstone.id, in: "Person")
+        #expect(stored?.failure == nil)
+        #expect(stored?.schema == nil)
     }
 
-    @Test func stampsARowThatDoesNotDecode() throws {
+    @Test func leavesTheSchemaOfARowWithFieldsTheAppLacks() throws {
+        let database: Database = try Database()
+        let person: Person = SQLTests.person
+        let newer: NewerPerson = NewerPerson(
+            id: person.id, firstName: person.firstName, lastName: person.lastName, age: person.age,
+            isActive: person.isActive, createdAt: person.createdAt, color: "red"
+        )
+        let row: Database.Row = try Database.Row(newer)
+        try database.insert(row, into: "Person")
+        let fetched: Person? = database.connection.withLock { connection in connection.fetch(Person.self, id: person.id) }
+        #expect(fetched == person)
+        // The app would drop the color, so its schema is not stamped and saving carries the color forward.
+        let stored: Database.Row? = try database.fetch(id: row.id, in: "Person")
+        #expect(stored?.schema == nil)
+        #expect(stored?.failure == nil)
+    }
+
+    @Test func stampsARowThatDoesNotDecodeAndClearsItOnceItDoes() throws {
         let database: Database = try Database()
         let person: Person = SQLTests.person
         let table: String = Database.tableName(for: Titled.self)
@@ -197,11 +235,22 @@ import Testing
         #expect(database.connection.withLock { connection in connection.fetch(Titled.self, id: person.id) } == nil)
         let stamped: Database.Row? = try database.fetch(id: row.id, in: table)
         #expect(stamped?.failure == .schemaMismatch)
-        // Only the failure changes: the value and its time are kept.
+        // Only the failure changes: the schema, the value, and its time are kept.
+        #expect(stamped?.schema == nil)
         #expect(stamped?.value == row.value)
         #expect(stamped?.modified == before?.modified)
         // A second fetch still reads nil and leaves the stamp as it is.
         #expect(database.connection.withLock { connection in connection.fetch(Titled.self, id: person.id) } == nil)
         #expect(try database.fetch(id: row.id, in: table)?.failure == .schemaMismatch)
+
+        // A value that decodes, as after an app update, clears the stamp.
+        var fixed: Database.Row = try Database.Row(Titled(id: person.id, title: "Title"))
+        fixed.failure = .schemaMismatch
+        try database.insert(fixed, into: table)
+        #expect(database.connection.withLock { connection in connection.fetch(Titled.self, id: person.id) }?.title == "Title")
+        let cleared: Database.Row? = try database.fetch(id: row.id, in: table)
+        #expect(cleared?.failure == nil)
+        let schema: UUID = try Database.schemas[type: Titled.self].id
+        #expect(cleared?.schema == schema)
     }
 }

@@ -148,32 +148,56 @@ extension Database.Connection {
     ///
     ///     let person: Person? = connection.fetch(Person.self, id: id)
     ///
-    /// Nothing here is the app's to recover from, so it does not throw:
-    /// - A row that does not decode as `type` is stamped ``Database/Failure/schemaMismatch``, once, and reads as nil.
-    ///   If the stamp cannot be written it is skipped, since the read itself was sound; the next fetch tries again.
-    /// - A database error, such as an I/O error, a corrupt file, or a closed database, traps.
-    mutating func fetch<T: Decodable & Identifiable>(_ type: T.Type, id: T.ID) -> T? where T.ID: Encodable {
-        let table: String = Database.tableName(for: type)
+    /// This is where a stored row first meets the app's type, so it is where rows are validated. A row's `schema`
+    /// means a schema that fully describes its value: saving carries forward the fields of a row whose schema is not
+    /// the app's, so the app's schema is stamped only when the app would write the value back unchanged.
+    ///
+    /// | Stored row | Returns | Writes |
+    /// |---|---|---|
+    /// | No table, no row, or a tombstone | nil | nothing |
+    /// | The app's schema | the model | nothing |
+    /// | Another schema or none, and it does not decode | nil | ``Database/Failure/schemaMismatch`` |
+    /// | Another schema or none, and it encodes back to the same bytes | the model | the app's schema |
+    /// | Another schema or none, and it encodes back differently | the model | nothing; saving carries its fields |
+    ///
+    /// A row stamped ``Database/Failure/schemaMismatch`` is decoded again on every fetch, so a newer version of the
+    /// app reads it, and the stamp is cleared once it decodes. Any other failure leaves the value readable. Only
+    /// `schema` and `failure` are ever written: the value, its time, and its sync state are the app's and the
+    /// server's to change, through saving. A stamp that cannot be written is skipped, since the read itself was
+    /// sound; the next fetch tries again.
+    ///
+    /// Nothing here is the app's to recover from, so it does not throw. A type with no schema, an id that cannot
+    /// encode, or a database error, such as an I/O error, a corrupt file, or a closed database, traps.
+    mutating func fetch<T: Codable & Identifiable & SendableMetatype>(_ type: T.Type, id: T.ID) -> T? where T.ID: Encodable {
+        let schema: (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type)
         let stored: Database.Row
         do {
-            // An id that cannot encode is a programmer error, as it is for `Context.insert(_:)`.
+            schema = try Database.schemas[type: type]
             let key: Database.Row.ID = try JSONRepresentation(id)
-            guard let found: Database.Row = try fetch(id: key, in: table) else { return nil }
+            guard let found: Database.Row = try fetch(id: key, in: schema.table) else { return nil }
             stored = found
         } catch {
-            preconditionFailure("Fetching \(id) from \(table) failed: \(error)")
+            preconditionFailure("Fetching \(id) as \(type) failed: \(error)")
         }
         guard let value: Data = stored.value else { return nil }
+
+        // The stamps to write, if any differ from the stored row's.
+        var stamped: Database.Row = stored
+        let model: T?
         do {
-            return try JSONBDecoder().decode(type, from: value)
+            let decoded: T = try JSONBDecoder().decode(type, from: value)
+            model = decoded
+            if stored.failure == .schemaMismatch { stamped.failure = nil }
+            // The fast path, for every row this app wrote or already validated, skips the encode.
+            if stored.schema != schema.id, (try? JSONBEncoder().encode(decoded)) == value { stamped.schema = schema.id }
         } catch {
-            if stored.failure != .schemaMismatch {
-                var stamped: Database.Row = stored
-                stamped.failure = .schemaMismatch
-                try? insert(stamped, into: table)
-            }
-            return nil
+            model = nil
+            stamped.failure = .schemaMismatch
         }
+        if stamped.schema != stored.schema || stamped.failure != stored.failure {
+            try? insert(stamped, into: schema.table)
+        }
+        return model
     }
 
     /// Writes every field of `row` to `table`, replacing the row with the same id: an upsert, as
