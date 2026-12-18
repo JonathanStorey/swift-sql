@@ -34,6 +34,20 @@ extension TestDevice {
     }
 }
 
+extension TestDevice {
+    /// A row in one line: its id, its failure, its tag's version, and the JSON of `ours`, `theirs` and `base`.
+    static func describe(_ row: Database.Row) throws -> String {
+        func json(_ value: Data?) throws -> String {
+            guard let value else { return "nil" }
+            if value == Database.Row.tombstone { return "tombstone" }
+            return try JSONBDecoder().decode(JSONRepresentation.self, from: value).description
+        }
+        let tag: String = row.tag.map { (tag: Data) -> String in String(TestServer.version(tag)) } ?? "nil"
+        let failure: String = row.failure.map { (failure: Database.Failure) -> String in failure.rawValue } ?? "none"
+        return "\(row.id) failure \(failure) tag \(tag) ours \(try json(row.ours)) theirs \(try json(row.theirs)) base \(try json(row.base))"
+    }
+}
+
 extension Scenarios {
     /// Many devices making random changes, then syncing until nothing changes: every device must end with what the
     /// server holds, with nothing waiting.
@@ -45,25 +59,42 @@ extension Scenarios {
             var devices: [TestDevice] = []
             for _ in 0..<count { devices.append(try TestDevice(server)) }
 
+            // What happened, step by step, to print when the devices do not converge.
+            var trace: [String] = []
             for step: Int in 0..<steps {
-                let device: TestDevice = devices[Int.random(in: 0..<count, using: &random)]
+                let index: Int = Int.random(in: 0..<count, using: &random)
+                let device: TestDevice = devices[index]
                 let id: String = ids[Int.random(in: 0..<ids.count, using: &random)]
                 switch Int.random(in: 0..<7, using: &random) {
                 case 0:
                     try device.insert(Note(id: id, title: "Created at \(step)"))
+                    trace.append("\(step): device \(index) creates \(id)")
                 case 1:
-                    if try device.note(id) != nil { try device.edit(note: id) { $0.title = "Titled at \(step)" } }
+                    if try device.note(id) != nil {
+                        try device.edit(note: id) { $0.title = "Titled at \(step)" }
+                        trace.append("\(step): device \(index) retitles \(id)")
+                    }
                 case 2:
-                    if try device.note(id) != nil { try device.edit(note: id) { $0.body = "Written at \(step)" } }
+                    if try device.note(id) != nil {
+                        try device.edit(note: id) { $0.body = "Written at \(step)" }
+                        trace.append("\(step): device \(index) rewrites \(id)")
+                    }
                 case 3:
-                    if try device.note(id) != nil { try device.edit(note: id) { $0.likes.rawValue += 1 } }
+                    if try device.note(id) != nil {
+                        try device.edit(note: id) { $0.likes.rawValue += 1 }
+                        trace.append("\(step): device \(index) likes \(id)")
+                    }
                 case 4:
                     try device.delete(note: id)
+                    trace.append("\(step): device \(index) deletes \(id)")
                 case 5:
                     try device.resolve()
+                    trace.append("\(step): device \(index) resolves")
                 default:
                     try device.sync()
+                    trace.append("\(step): device \(index) syncs, server at save \(server.saves)")
                 }
+                trace.append(contentsOf: try devices[index].rows().map { (row: Database.Row) throws -> String in "    \(try TestDevice.describe(row))" })
             }
 
             // Settle: every device resolves what waits for it and syncs, until a whole round sends nothing.
@@ -76,25 +107,33 @@ extension Scenarios {
                     return
                 }
                 let before: Int = server.saves
-                for device: TestDevice in devices {
+                for (index, device) in devices.enumerated() {
                     try device.resolve()
                     try device.sync()
+                    trace.append("settle \(rounds): device \(index) resolves and syncs, server at save \(server.saves)")
+                    trace.append(contentsOf: try device.rows().map { (row: Database.Row) throws -> String in "    \(try TestDevice.describe(row))" })
                 }
                 quiet = server.saves == before
             }
             for device: TestDevice in devices { try device.pull() }
 
+            var problems: [String] = []
             for id: String in ids {
                 let expected: Note? = try server.note(id)
                 for (index, device) in devices.enumerated() {
-                    #expect(try device.note(id) == expected, "Seed \(seed): device \(index) disagrees with the server on \(id).")
+                    if try device.note(id) != expected {
+                        problems.append("device \(index) disagrees with the server on \(id), which holds \(server.json(id) ?? "nothing")")
+                    }
                 }
             }
             for (index, device) in devices.enumerated() {
-                #expect(try device.pending().isEmpty, "Seed \(seed): device \(index) still has changes to send.")
-                for row: Database.Row in try device.rows() {
-                    #expect(row.failure == nil && row.base == nil, "Seed \(seed): device \(index) left \(row.id) unsettled.")
+                if try !device.pending().isEmpty { problems.append("device \(index) still has changes to send") }
+                for row: Database.Row in try device.rows() where row.failure != nil || row.base != nil {
+                    problems.append("device \(index) left \(try TestDevice.describe(row))")
                 }
+            }
+            if !problems.isEmpty {
+                Issue.record("Seed \(seed) did not converge after \(rounds) rounds:\n\(problems.joined(separator: "\n"))\nSteps:\n\(trace.joined(separator: "\n"))")
             }
         }
 
