@@ -8,8 +8,8 @@ extension Database {
     ///     let context: Database.Context = database.mainContext
     ///
     /// A context starts empty. Its drafts live in a private in-memory database with the same tables as its
-    /// container, so they cost nothing on disk and vanish with the context; committing merges them into the
-    /// container in one transaction. Every draft is stamped with the id of its type's schema, from
+    /// container, so they cost nothing on disk and vanish with the context; saving will merge them into the
+    /// container in one transaction, built from the same operations as any other. Every draft is stamped with the id of its type's schema, from
     /// ``Database/schemas``. Schemas themselves are never stored: a commit checks a merged value by decoding it.
     ///
     /// Each context has its own connection, so editing in one never waits on another, or on a commit. Its state
@@ -57,114 +57,5 @@ extension Database {
                 preconditionFailure("The main context's drafts could not be opened: \(error)")
             }
         }
-    }
-}
-
-extension Database.Context {
-    /// Inserts `model` into the context, or replaces the draft with the same id: an upsert, as SwiftData's
-    /// `ModelContext.insert(_:)` is for a model with a unique attribute.
-    ///
-    ///     context.insert(person)
-    ///
-    /// Nothing reaches the disk until the context commits. The draft's `ours` is the model. The first time the context
-    /// touches an id, the disk's value is checked out as the draft's `theirs`, the ancestor commit merges against.
-    /// Inserting again keeps that version, unless the draft has a ``Database/Failure``: inserting is then how the app
-    /// resolves it, so the failure clears and the disk's value now is checked out instead, the version the resolution
-    /// was made against. The draft is stamped with the id of its type's schema from ``Database/schemas``.
-    ///
-    /// It does not throw. A model that cannot be encoded, or a type whose schema cannot be inferred, is a programmer
-    /// error and traps. Stored enums must be raw-value enums that conform to `CaseIterable`, so their schema lists
-    /// every case; enums with associated values cannot be stored. An error of the database itself is kept, and
-    /// thrown by the next commit.
-    public func insert<T: Codable & Identifiable & SendableMetatype>(_ model: T) where T.ID: Codable {
-        // Encoded, and the schema found, before touching either database, so no lock is held while they run.
-        var row: Database.Row
-        let table: String
-        do {
-            let schema: (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type) = try Database.schemas[type: T.self]
-            table = schema.table
-            row = try Database.Row(model)
-            row.schema = schema.id
-        } catch {
-            preconditionFailure("""
-                \(T.self) cannot be stored: \(error)
-                Stored enums must be raw-value enums that conform to CaseIterable, and dictionaries must be keyed by String.
-                """)
-        }
-        // One hold of the drafts' lock for the read and the write, so two calls for the same id cannot both see no
-        // draft and check out different versions. The checked-out version is kept unless the draft has a failure;
-        // otherwise it is the container's value now. The container is read inside the lock: locks are always taken drafts first,
-        // container second, never the reverse.
-        do {
-            try drafts.connection.withLock { connection in
-                let draft: Database.Row? = try connection.fetch(id: row.id, in: table)
-                if let draft, draft.failure == nil {
-                    row.theirs = draft.theirs
-                } else {
-                    row.theirs = try container.fetch(id: row.id, in: table)?.value
-                }
-                try connection.insert(row, into: table)
-            }
-        } catch {
-            pending.withLock { if $0 == nil { $0 = error } }
-        }
-    }
-
-    /// Deletes the model of `type` with `id`, as SwiftData's `ModelContext.delete(_:)` does: the context keeps a
-    /// tombstone, a draft whose `ours` is ``Database/Row/tombstone``, and the deletion reaches the disk when the
-    /// context commits.
-    ///
-    ///     context.delete(Person.self, id: person.id)
-    ///
-    /// Deleting checks out the disk's value as inserting does, so a commit can tell whether the disk changed since, and stamps
-    /// the tombstone with its type's schema. Inserting the same id afterward brings the model back. Like
-    /// `insert(_:)`, it does not throw: a type whose schema cannot be inferred traps, and an error of the database
-    /// itself is kept for the next commit.
-    public func delete<T: Codable & Identifiable & SendableMetatype>(_ type: T.Type, id: T.ID) where T.ID: Codable {
-        var tombstone: Database.Row
-        let table: String
-        do {
-            let schema: (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type) = try Database.schemas[type: type]
-            table = schema.table
-            tombstone = Database.Row(id: try JSONRepresentation(id), schema: schema.id, modified: Date(), ours: Database.Row.tombstone)
-        } catch {
-            preconditionFailure("""
-                \(T.self) cannot be stored: \(error)
-                Stored enums must be raw-value enums that conform to CaseIterable, and dictionaries must be keyed by String.
-                """)
-        }
-        // The same read and write as insert(_:), which explains them; the two must stay in step.
-        do {
-            try drafts.connection.withLock { connection in
-                let draft: Database.Row? = try connection.fetch(id: tombstone.id, in: table)
-                if let draft, draft.failure == nil {
-                    tombstone.theirs = draft.theirs
-                } else {
-                    tombstone.theirs = try container.fetch(id: tombstone.id, in: table)?.value
-                }
-                try connection.insert(tombstone, into: table)
-            }
-        } catch {
-            pending.withLock { if $0 == nil { $0 = error } }
-        }
-    }
-
-    /// Saves every draft to the container, all or nothing, as SwiftData's `ModelContext.save()` does, and empties the
-    /// context.
-    ///
-    ///     try context.save()
-    ///
-    /// A database error that an earlier `insert(_:)` or `delete(_:id:)` kept is thrown first, before anything is
-    /// written, as the drafts may be incomplete; it is thrown once. A draft that cannot be saved, such as a delete
-    /// of a model edited since, is stamped with its ``Database/Failure`` and thrown, and nothing is saved: inserting
-    /// the model again resolves it, and saving again retries.
-    /// - Throws: The kept error, a ``Database/Failure``, or a database error.
-    public func save() throws {
-        let kept: (any Error)? = pending.withLock { (pending: inout (any Error)?) -> (any Error)? in
-            defer { pending = nil }
-            return pending
-        }
-        if let kept { throw kept }
-        try container.save(drafts: drafts)
     }
 }

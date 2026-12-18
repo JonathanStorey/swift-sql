@@ -47,7 +47,8 @@ extension Database {
         /// the server deleted it.
         public var theirs: Data?
         /// The server's version `ours` was made from, while the server has moved on to `theirs`: the ancestor of a
-        /// merge still to make. Nil while `ours` was made from `theirs`.
+        /// merge still to make. Nil while `ours` was made from `theirs`, and ``tombstone`` when it was made from
+        /// nothing, such as a row created here under an id the server then sent too.
         public var base: Data?
         /// The server's metadata for `theirs`, such as an ETag or `CKRecord` system fields; nil means never synced.
         public var tag: Data?
@@ -90,6 +91,23 @@ extension Database {
 
         /// Whether the row holds a change the server has not seen: it was never uploaded, or it was edited since.
         public var needsUpload: Bool { ours != nil }
+
+        /// Whether the server moved on under this device's change, so `ours` must merge with `theirs` before it
+        /// uploads. A typed fetch, or fetching the rows to upload, makes the merge once the row's type is known.
+        public var needsMerge: Bool { base != nil }
+
+        /// The document as compact JSON text, as a server stores it, or nil when deleted.
+        ///
+        ///     let body: String? = try row.json   // {"id":1,"name":"Ada"}
+        ///
+        /// Read without a type, so every field is written, including ones the app's type does not know.
+        /// - Throws: `DecodingError` when the stored JSONB is not valid.
+        public var json: String? {
+            get throws {
+                guard let value: Data = value else { return nil }
+                return try JSONBDecoder().decode(JSONRepresentation.self, from: value).description
+            }
+        }
 
         /// Decodes the document as `type`.
         /// - Throws: `DecodingError.valueNotFound` for a deleted row, or the decoder's error.

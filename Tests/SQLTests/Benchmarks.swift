@@ -2,6 +2,7 @@ import Foundation
 import Synchronization
 @testable import SQL
 import Testing
+import Versioning
 
 /// Encoding and decoding speed against `JSONEncoder` and `JSONDecoder`. Run with `BENCHMARK=1 swift test -c release -Xswiftc -enable-testing --filter Benchmarks` (testing is enabled because some suites use `@testable import`).
 ///
@@ -27,7 +28,7 @@ struct Benchmarks {
         try compare(SQLTests.profile, named: "Profile", iterations: 30_000)
     }
 
-    // MARK: Inserting into a context
+    // MARK: Inserting through a connection
 
     @Test func insertPerson() throws {
         try insert(named: "Person", iterations: 30_000) { (index: Int) -> Person in
@@ -53,31 +54,35 @@ struct Benchmarks {
         }
     }
 
-    // MARK: Saving a context
+    // MARK: Writing a batch in one transaction
 
-    /// Times `save()` per row, best of ten runs of 1,000 rows each, on a table that grows as a running app's does:
-    /// - new models, the fast-forward path with nothing stored;
-    /// - an edit of each, which reads the stored row, compares it with the draft's base, and replaces it.
-    @Test func savePerson() throws {
+    /// Times typed inserts per row, best of ten runs of 1,000 rows each in one `transaction(_:)`, as a save or a
+    /// server batch writes them, on a table that grows as a running app's does:
+    /// - new models, with nothing stored;
+    /// - an edit of each, which reads the stored row, merges, and replaces it.
+    @Test func batchPerson() throws {
         let database: Database = try Database()
-        let context: Database.Context = database.mainContext
         let clock: ContinuousClock = ContinuousClock()
         let count: Int = 1_000
-        var saveNew: Duration = .seconds(3_600)
-        var saveEdits: Duration = .seconds(3_600)
+        var batchNew: Duration = .seconds(3_600)
+        var batchEdits: Duration = .seconds(3_600)
         for _ in 0..<10 {
             var people: [Person] = (0..<count).map { (_: Int) -> Person in
                 var person: Person = SQLTests.person
                 person.id = UUID()
                 return person
             }
-            for person: Person in people { context.insert(person) }
-            saveNew = min(saveNew, try clock.measure { try context.save() })
-            for index: Int in people.indices {
-                people[index].age += 1
-                context.insert(people[index])
-            }
-            saveEdits = min(saveEdits, try clock.measure { try context.save() })
+            batchNew = min(batchNew, try clock.measure {
+                try database.transaction { (connection: inout Database.Connection) -> Void in
+                    for person: Person in people { try connection.insert(person) }
+                }
+            })
+            for index: Int in people.indices { people[index].age += 1 }
+            batchEdits = min(batchEdits, try clock.measure {
+                try database.transaction { (connection: inout Database.Connection) -> Void in
+                    for person: Person in people { try connection.insert(person) }
+                }
+            })
         }
         /// Nanoseconds per row.
         func perRow(_ duration: Duration) -> Int {
@@ -85,11 +90,10 @@ struct Benchmarks {
             return Int(((Double(components.seconds) * 1e9 + Double(components.attoseconds) / 1e9) / Double(count)).rounded())
         }
         print("""
-            Save Person, per row of \(count)
-              New models           \(perRow(saveNew)) ns
-              Edits                \(perRow(saveEdits)) ns
+            Batch Person, per row of \(count) in one transaction
+              New models           \(perRow(batchNew)) ns
+              Edits                \(perRow(batchEdits)) ns
             """)
-        #expect(try context.drafts.connection.withLock { try $0.fetch(in: "Person") }.isEmpty)
     }
 
     // MARK: Reading and writing through a transaction
@@ -120,13 +124,13 @@ struct Benchmarks {
         var next: Int = 0
 
         let fetchValid: Double = try nanoseconds(iterations) {
-            sink &+= try database.transaction { (connection: inout Database.Connection) -> Int in
-                connection.fetch(Person.self, id: person.id)?.age ?? 0
+            sink &+= try database.transaction { (connection: inout Database.Connection) throws -> Int in
+                try connection.fetch(Person.self, id: person.id)?.age ?? 0
             }
         }
         let fetchForeign: Double = try nanoseconds(iterations) {
-            sink &+= try database.transaction { (connection: inout Database.Connection) -> Int in
-                connection.fetch(Person.self, id: newer.id)?.age ?? 0
+            sink &+= try database.transaction { (connection: inout Database.Connection) throws -> Int in
+                try connection.fetch(Person.self, id: newer.id)?.age ?? 0
             }
         }
         let insertChanged: Double = try nanoseconds(iterations) {
@@ -153,11 +157,10 @@ struct Benchmarks {
         #expect(sink > 0)
     }
 
-    /// Times three things for values `make` builds, each with its own id:
+    /// Times three things for values `make` builds, each with its own id, each write in its own transaction:
     /// - encoding a row, the part of an insert that happens before any database is touched;
-    /// - inserting a new id, which checks out from disk (finding nothing) and then writes the draft;
-    /// - inserting the same id again, as each keystroke of an edit does, which reads and replaces the draft;
-    /// - deleting that id, which reads the draft and replaces it with a tombstone.
+    /// - inserting a new id, which finds nothing stored and writes the row;
+    /// - deleting it again, which finds a row that never synced and removes it.
     ///
     /// The disk already holds a row of the type, as in a running app, so its table exists.
     private func insert<T: Codable & Identifiable & SendableMetatype>(named name: String, iterations: Int, _ make: (Int) -> T) throws where T.ID: Codable {
@@ -165,7 +168,6 @@ struct Benchmarks {
         let values: [T] = (0..<(iterations * 5)).map(make)
         let database: Database = try Database()
         try database.insert(try Database.Row(make(-1)), into: Database.tableName(for: T.self))
-        let context: Database.Context = database.mainContext
         var sink: Int = 0
         var next: Int = 0
 
@@ -174,23 +176,26 @@ struct Benchmarks {
             next += 1
         }
         next = 0
-        let insertNew: Double = nanoseconds(iterations) {
-            context.insert(values[next])
+        let insertNew: Double = try nanoseconds(iterations) {
+            let value: T = values[next]
             next += 1
+            try database.transaction { (connection: inout Database.Connection) -> Void in try connection.insert(value) }
         }
-        let edited: T = values[0]
-        let insertAgain: Double = nanoseconds(iterations) { context.insert(edited) }
-        let deleteAgain: Double = nanoseconds(iterations) { context.delete(T.self, id: edited.id) }
+        next = 0
+        let deleteNew: Double = try nanoseconds(iterations) {
+            let id: T.ID = values[next].id
+            next += 1
+            try database.transaction { (connection: inout Database.Connection) -> Void in try connection.delete(T.self, id: id) }
+        }
 
         print("""
-            Insert \(name): JSONB \(try JSONBEncoder().encode(edited).count) bytes
+            Insert \(name): JSONB \(try JSONBEncoder().encode(values[0]).count) bytes, one transaction each
               Encode a row         \(Int(encode.rounded())) ns
               Insert a new id      \(Int(insertNew.rounded())) ns
-              Insert the same id   \(Int(insertAgain.rounded())) ns
-              Delete the same id   \(Int(deleteAgain.rounded())) ns
+              Delete it again      \(Int(deleteNew.rounded())) ns
             """)
         #expect(sink > 0)
-        #expect(context.pending.withLock { $0 == nil })
+        #expect(try database.fetch(id: try JSONRepresentation(values[0].id), in: Database.tableName(for: T.self)) == nil)
     }
 
     private func compare<T: Codable>(_ value: T, named name: String, iterations: Int) throws {
