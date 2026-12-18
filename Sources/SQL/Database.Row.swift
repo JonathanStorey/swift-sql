@@ -109,13 +109,6 @@ extension Database {
             }
         }
 
-        /// Which rows a fetch returns.
-        public enum Filter: Hashable, Sendable {
-            /// Rows waiting to upload, oldest change first: changed here, merged with the server's version if it
-            /// moved on, and free of failures.
-            case pending
-        }
-
         /// Decodes the document as `type`.
         /// - Throws: `DecodingError.valueNotFound` for a deleted row, or the decoder's error.
         public func decode<Model: Decodable>(_ type: Model.Type = Model.self) throws -> Model {

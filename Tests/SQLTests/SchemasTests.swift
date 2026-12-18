@@ -51,30 +51,6 @@ import Versioning
         #expect(point.table != size.table)
     }
 
-    // MARK: Stamped on drafts
-
-    @Test func insertStampsTheDraft() throws {
-        // The database is held: a context keeps its container unowned, and inserting reads it.
-        let database: Database = try Database()
-        let context: Database.Context = database.mainContext
-        context.insert(SQLTests.person)
-        let draft: Database.Row = try #require(try context.drafts.fetch(id: JSONRepresentation(SQLTests.person.id), in: "Person"))
-        #expect(draft.schema == (try JSONSchema(for: Person.self)).id)
-        // The drafts hold rows only: committing writes the schema to disk.
-        #expect(try context.drafts.connection.withLock { try $0.fetch(in: "JSONSchema") }.isEmpty)
-        #expect(context.pending.withLock { $0 == nil })
-    }
-
-    @Test func deleteStampsTheTombstone() throws {
-        let database: Database = try Database()
-        let context: Database.Context = database.mainContext
-        context.delete(Order.self, id: 7)
-        let tombstone: Database.Row = try #require(try context.drafts.fetch(id: JSONRepresentation(7), in: "Order"))
-        #expect(tombstone.isDeleted)
-        #expect(tombstone.schema == (try JSONSchema(for: Order.self)).id)
-        #expect(context.pending.withLock { $0 == nil })
-    }
-
     @Test func aChangedShapeHasANewId() throws {
         struct Version1: Codable { var name: String }
         struct Version2: Codable { var name: String; var age: Int? }

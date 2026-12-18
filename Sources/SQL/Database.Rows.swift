@@ -169,7 +169,7 @@ extension Database.Connection {
         return model
     }
 
-    /// Writes `value` to its type's table over the row with its id, keeping what the stored row knows that the app's
+    /// Writes `model` to its type's table over the row with its id, keeping what the stored row knows that the app's
     /// type does not. On a connection whose lock the caller holds, as inside ``Database/transaction(_:)``.
     ///
     ///     try connection.insert(person)
@@ -184,23 +184,22 @@ extension Database.Connection {
     /// A value equal to the stored one writes nothing. A tombstone is brought back, and any failure clears.
     ///
     /// It replaces whatever is stored: without the version the app read, it cannot tell a stale model from a new one.
-    /// A ``Database/Context`` keeps that version for each draft, so apps insert through one.
+    /// A context will keep that version for each draft.
     ///
-    /// A type with no schema, or a value or id that cannot encode, is a programmer error and traps, as in
-    /// ``Database/Context/insert(_:)``.
+    /// A type with no schema, or a model or id that cannot encode, is a programmer error and traps.
     /// - Throws: ``Database/Failure/schemaMismatch`` when the carried value does not decode as `T`, or a database
     ///   error, so a transaction rolls back.
-    public mutating func insert<T: Codable & Identifiable & SendableMetatype>(_ value: T) throws where T.ID: Encodable {
+    public mutating func insert<T: Codable & Identifiable & SendableMetatype>(_ model: T) throws where T.ID: Encodable {
         var incoming: Database.Row
         let table: String
         do {
             let schema: (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type, merge: DefaultMerge<JSONRepresentation>) = try Database.schemas[type: T.self]
             table = schema.table
             incoming = Database.Row(
-                id: try JSONRepresentation(value.id),
+                id: try JSONRepresentation(model.id),
                 schema: schema.id,
                 modified: Date(),
-                ours: try JSONBEncoder().encode(value)
+                ours: try JSONBEncoder().encode(model)
             )
         } catch {
             preconditionFailure("""
@@ -215,7 +214,7 @@ extension Database.Connection {
     }
 
     /// Deletes the model of `type` with `id` by leaving a tombstone, a row whose `ours` is ``Database/Row/tombstone``,
-    /// so the deletion can sync, as ``Database/Context/delete(_:id:)`` does. On a connection whose lock the caller
+    /// so the deletion can sync. On a connection whose lock the caller
     /// holds, as inside ``Database/transaction(_:)``.
     ///
     ///     try connection.delete(Person.self, id: person.id)
@@ -251,7 +250,7 @@ extension Database.Connection {
     /// may not even have, such as one a newer version added. On a connection whose lock the caller holds, as inside
     /// ``Database/transaction(_:)``, so a whole batch of changes commits with the server's cursor for it.
     ///
-    ///     try connection.insert(json: text, id: .string(recordName), tag: systemFields, into: "Person")
+    ///     try connection.insert(json: text, id: .string(recordName), tag: systemFields, type: "Person")
     ///
     /// `table` is a type's name as ``Database/tableName(for:)`` writes it, and `id` the model's id as JSON, the form
     /// rows keep: `.number("42")` for an `Int`, `.string(…)` for a `UUID`. `tag` is the server's metadata for this
@@ -260,7 +259,7 @@ extension Database.Connection {
     /// have equal bytes.
     ///
     /// It never merges, as the row's type may not be known yet: it becomes `theirs`, and an edit made here waits in
-    /// `ours` with the version it was made from in `base`, for a typed ``fetch(_:id:)`` or ``fetch(_:type:limit:)``
+    /// `ours` with the version it was made from in `base`, for a typed ``fetch(_:id:)`` or ``fetchPending(type:limit:)``
     /// to merge them.
     ///
     /// | Stored row | Outcome |
@@ -273,22 +272,22 @@ extension Database.Connection {
     /// A new server version clears any failure, as each was judged against the version before.
     /// - Throws: `DecodingError` when `json` is not JSON, a ``DatabaseError`` for a table name that is empty, holds a
     ///   double quote, or begins with `sqlite_` or `_`, or a database error, so a transaction rolls back.
-    public mutating func insert(json: String, id: Database.Row.ID, tag: Data, into table: String) throws {
+    public mutating func insert(json: String, id: Database.Row.ID, tag: Data, type table: String) throws {
         try validate(table)
         let theirs: Data = try JSONBEncoder().encode(try JSONRepresentation(parsing: json))
         try receive(theirs, id: id, tag: tag, in: table)
     }
 
-    /// Records that the server deleted the record with `id` from `table`, as ``insert(json:id:tag:into:)`` records a
+    /// Records that the server deleted the record with `id` from `table`, as ``insert(json:id:tag:type:)`` records a
     /// new version: `theirs` becomes nil, with the server's `tag` for the deletion.
     ///
-    ///     try connection.delete(id: .string(recordName), tag: systemFields, from: "Person")
+    ///     try connection.delete(id: .string(recordName), tag: systemFields, type: "Person")
     ///
     /// A row with no edit here, or one deleted here too, is removed. An edit made here is kept, waiting to merge,
     /// and the merge stamps ``Database/Failure/deletedOnServer`` so the app can choose to restore it or let it go.
     /// - Throws: A ``DatabaseError`` for a table name that is empty, holds a double quote, or begins with `sqlite_` or `_`,
     ///   or a database error, so a transaction rolls back.
-    public mutating func delete(id: Database.Row.ID, tag: Data, from table: String) throws {
+    public mutating func delete(id: Database.Row.ID, tag: Data, type table: String) throws {
         try validate(table)
         try receive(nil, id: id, tag: tag, in: table)
     }
@@ -296,8 +295,8 @@ extension Database.Connection {
     /// The rows waiting to upload, oldest change first, with the table each belongs to. On a connection whose lock
     /// the caller holds, as inside ``Database/transaction(_:)``.
     ///
-    ///     let pending: [(table: String, row: Database.Row)] = try connection.fetch(.pending, limit: 400)
-    ///     for (table, row) in pending {
+    ///     let pending: [(type: String, row: Database.Row)] = try connection.fetchPending(limit: 400)
+    ///     for (type, row) in pending {
     ///         // Upload `try row.json`, or a deletion when it is nil, with `row.tag` as the precondition.
     ///     }
     ///
@@ -312,7 +311,7 @@ extension Database.Connection {
     /// resolves it. So a limit can return fewer rows than there are to upload.
     /// - Throws: A ``DatabaseError`` for a table name that is empty, holds a double quote, or begins with `sqlite_` or `_`,
     ///   or a database error.
-    public mutating func fetch(_ filter: Database.Row.Filter, type: String? = nil, limit: Int? = nil) throws -> [(table: String, row: Database.Row)] {
+    public mutating func fetchPending(type: String? = nil, limit: Int? = nil) throws -> [(type: String, row: Database.Row)] {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
         // One table, or every table this database has created.
         let tables: [String]
@@ -325,7 +324,7 @@ extension Database.Connection {
 
         // Read first, then merge, so no write happens while a statement is stepping. The partial index on `modified`
         // holds exactly the rows with `ours`, already in order.
-        var found: [(table: String, row: Database.Row)] = []
+        var found: [(type: String, row: Database.Row)] = []
         for table: String in tables {
             let sql: String = #"SELECT schema, modified, failure, ours, theirs, base, tag, id FROM "\#(table)" WHERE ours IS NOT NULL AND failure IS NULL ORDER BY modified LIMIT ?1"#
             let statement: OpaquePointer
@@ -337,7 +336,7 @@ extension Database.Connection {
             guard bound == SQLITE_OK else { throw DatabaseError(code: bound, handle: handle) }
             var stepped: Int32 = sqlite3_step(statement)
             while stepped == SQLITE_ROW {
-                found.append((table: table, row: row(try rowID(statement, 7), from: statement)))
+                found.append((type: table, row: row(try rowID(statement, 7), from: statement)))
                 stepped = sqlite3_step(statement)
             }
             guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
@@ -345,11 +344,11 @@ extension Database.Connection {
         if tables.count > 1 { found.sort { $0.row.modified < $1.row.modified } }
         if let limit, limit >= 0, found.count > limit { found.removeLast(found.count - limit) }
 
-        var pending: [(table: String, row: Database.Row)] = []
+        var pending: [(type: String, row: Database.Row)] = []
         pending.reserveCapacity(found.count)
         for (table, stored) in found {
             guard stored.needsMerge else {
-                pending.append((table: table, row: stored))
+                pending.append((type: table, row: stored))
                 continue
             }
             guard let entry: (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type, merge: DefaultMerge<JSONRepresentation>) =
@@ -365,22 +364,22 @@ extension Database.Connection {
             // A merge that settles on the server's version leaves nothing to upload.
             if merged.ours == nil && merged.theirs == nil { _ = try remove(id: merged.id, from: table) }
             else { try insert(merged, into: table) }
-            if merged.needsUpload { pending.append((table: table, row: merged)) }
+            if merged.needsUpload { pending.append((type: table, row: merged)) }
         }
         return pending
     }
 
-    /// Records that the server accepted `row`, as ``fetch(_:type:limit:)`` returned it, and gave its new version
+    /// Records that the server accepted `row`, as ``fetchPending(type:limit:)`` returned it, and gave its new version
     /// `tag`. On a connection whose lock the caller holds, as inside ``Database/transaction(_:)``.
     ///
-    ///     try connection.insert(uploaded: row, tag: systemFields, into: table)
+    ///     try connection.insert(uploaded: row, tag: systemFields, type: type)
     ///
     /// What was sent becomes `theirs`, with `tag`, and `base` and any failure clear. `ours` clears too, so the row is
     /// in sync, unless the app changed it again while the upload ran: then the new change waits to upload over what
     /// was sent. An uploaded deletion removes the row. A row removed since does nothing.
     /// - Throws: A ``DatabaseError`` for a table name that is empty, holds a double quote, or begins with `sqlite_` or `_`,
     ///   or a database error, so a transaction rolls back.
-    public mutating func insert(uploaded row: Database.Row, tag: Data, into table: String) throws {
+    public mutating func insert(uploaded row: Database.Row, tag: Data, type table: String) throws {
         try validate(table)
         guard var stored: Database.Row = try fetch(id: row.id, in: table) else { return }
         let sent: Data? = row.value
@@ -397,13 +396,13 @@ extension Database.Connection {
     /// row stops uploading until the app resolves it. On a connection whose lock the caller holds, as inside
     /// ``Database/transaction(_:)``.
     ///
-    ///     try connection.failure(.recordTooLarge, id: row.id, table: table)
+    ///     try connection.insert(failure: .recordTooLarge, id: row.id, type: type)
     ///
     /// Only `failure` is written. Inserting or deleting the model clears it, as does a new version from the server.
     /// A missing row does nothing.
     /// - Throws: A ``DatabaseError`` for a table name that is empty, holds a double quote, or begins with `sqlite_` or `_`,
     ///   or a database error, so a transaction rolls back.
-    public mutating func failure(_ failure: Database.Failure, id: Database.Row.ID, table: String) throws {
+    public mutating func insert(failure: Database.Failure, id: Database.Row.ID, type table: String) throws {
         try validate(table)
         guard var stored: Database.Row = try fetch(id: id, in: table), stored.failure != failure else { return }
         stored.failure = failure
@@ -415,7 +414,7 @@ extension Database.Connection {
     /// the batch of changes it ends.
     ///
     ///     try database.transaction { (connection: inout Database.Connection) in
-    ///         for record in changed { try connection.insert(json: record.json, id: record.id, tag: record.tag, into: record.type) }
+    ///         for record in changed { try connection.insert(json: record.json, id: record.id, tag: record.tag, type: record.type) }
     ///         try connection.insert(token: newToken, zone: "Notes")
     ///     }
     ///
@@ -462,10 +461,10 @@ extension Database.Connection {
     /// The token kept for `zone` by ``insert(token:zone:)``, or nil when there is none, so a fetch of changes starts
     /// from the beginning. On a connection whose lock the caller holds, as inside ``Database/transaction(_:)``.
     ///
-    ///     let token: Data? = try connection.fetch(.token, in: "Notes")
+    ///     let token: Data? = try connection.fetchToken(zone: "Notes")
     ///
     /// - Throws: A database error.
-    public mutating func fetch(_ token: Database.Token, in zone: String? = nil) throws -> Data? {
+    public mutating func fetchToken(zone: String? = nil) throws -> Data? {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
         let statement: OpaquePointer
         do { statement = try self.statement(#"SELECT token FROM "_tokens" WHERE zone = ?1"#) }
@@ -480,7 +479,7 @@ extension Database.Connection {
     }
 
     /// Writes `theirs`, the server's version with `tag`, or nil for its deletion, under the row with `id` in `table`,
-    /// by the rules of ``insert(json:id:tag:into:)``. Never merges.
+    /// by the rules of ``insert(json:id:tag:type:)``. Never merges.
     fileprivate mutating func receive(_ theirs: Data?, id: Database.Row.ID, tag: Data, in table: String) throws {
         guard let stored: Database.Row = try fetch(id: id, in: table) else {
             // Nothing here: the server's version as it is, or nothing at all for a deletion.
@@ -510,8 +509,8 @@ extension Database.Connection {
         else if written != stored { try insert(written, into: table) }
     }
 
-    /// Writes every field of `row` to `table`, replacing the row with the same id: an upsert, as
-    /// ``Database/Context/insert(_:)`` is. Creates the table the first time a type is written.
+    /// Writes every field of `row` to `table`, replacing the row with the same id: an upsert, as a context's drafts
+    /// are written. Creates the table the first time a type is written.
     mutating func insert(_ row: Database.Row, into table: String) throws {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
         let sql: String = #"""
@@ -609,7 +608,7 @@ extension Database.Connection {
     }
 
     /// Writes `draft`, a change made here, over `stored`, the row with its id in `table` as just fetched: the one
-    /// write behind the typed ``insert(_:)`` and ``delete(_:id:)`` and a context's save.
+    /// write behind the typed ``insert(_:)`` and ``delete(_:id:)``, and the one a context's save will use.
     ///
     ///     try connection.merge(draft, over: try connection.fetch(id: draft.id, in: table), into: table)
     ///
@@ -672,15 +671,6 @@ extension Database.Connection {
         }
         statements[sql] = statement
         return statement
-    }
-}
-
-extension Database {
-    /// What ``Connection/fetch(_:in:)`` reads: the server's token for a zone, kept by
-    /// ``Connection/insert(token:zone:)``. Its one case lets the fetch read as `fetch(.token, in: zone)`, beside
-    /// `fetch(.pending)`, while returning a token rather than rows.
-    public enum Token: Hashable, Sendable {
-        case token
     }
 }
 
