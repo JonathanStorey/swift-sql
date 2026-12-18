@@ -2,6 +2,7 @@ import Foundation
 import Synchronization
 @testable import SQL
 import Testing
+import Versioning
 
 /// Encoding and decoding speed against `JSONEncoder` and `JSONDecoder`. Run with `BENCHMARK=1 swift test -c release -Xswiftc -enable-testing --filter Benchmarks` (testing is enabled because some suites use `@testable import`).
 ///
