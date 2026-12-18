@@ -1,3 +1,8 @@
+#if canImport(SQLite3)
+import SQLite3
+#else
+import CSQLite
+#endif
 import Foundation
 @testable import SQL
 import Synchronization
@@ -456,5 +461,85 @@ import Versioning
             }
         }
         #expect(try database.connection.withLock { connection in try connection.fetch(Person.self, id: person.id) } == nil)
+    }
+
+    // MARK: Fast paths
+
+    @Test func aFileUsesWriteAheadLogging() throws {
+        let url: URL = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).sqlite")
+        defer {
+            for suffix: String in ["", "-wal", "-shm"] {
+                try? FileManager.default.removeItem(at: URL(filePath: url.path(percentEncoded: false) + suffix))
+            }
+        }
+        let database: Database = try Database(at: url)
+        let mode: String? = database.connection.withLock { (connection: inout Database.Connection) -> String? in
+            var statement: OpaquePointer? = nil
+            guard sqlite3_prepare_v2(connection.handle, "PRAGMA journal_mode", -1, &statement, nil) == SQLITE_OK else { return nil }
+            defer { sqlite3_finalize(statement) }
+            guard sqlite3_step(statement) == SQLITE_ROW, let text: UnsafePointer<UInt8> = sqlite3_column_text(statement, 0) else { return nil }
+            return String(cString: text)
+        }
+        #expect(mode == "wal")
+        // And a transaction commits through it.
+        try database.transaction { (connection: inout Database.Connection) in try connection.insert(SQLTests.person) }
+        #expect(try database.transaction { (connection: inout Database.Connection) throws -> Int? in
+            try connection.fetch(Person.self, id: SQLTests.person.id)?.age
+        } == SQLTests.person.age)
+    }
+
+    @Test func fastKeysMatchTheEncodersKeys() throws {
+        struct Composite: Codable { var a: Int; var b: String }
+        #expect(try Database.Row.ID(id: SQLTests.person.id) == JSONRepresentation(SQLTests.person.id))
+        for integer: Int in [0, 42, -7, .max, .min] {
+            #expect(try Database.Row.ID(id: integer) == JSONRepresentation(integer))
+        }
+        for string: String in ["", "a", "quote \" and \\", "日本"] {
+            #expect(try Database.Row.ID(id: string) == JSONRepresentation(string))
+        }
+        let composite: Composite = Composite(a: 1, b: "x")
+        #expect(try Database.Row.ID(id: composite) == JSONRepresentation(composite))
+    }
+
+    @Test func checkingTellsWhetherEveryKeyWasRead() throws {
+        let decoder: JSONBDecoder = JSONBDecoder()
+        let person: Person = SQLTests.person
+        // The app's own bytes: every key read, nil optionals left out.
+        let exact: (value: Person, readsEveryKey: Bool) = try decoder.decode(Person.self, checking: JSONBEncoder().encode(person))
+        #expect(exact.value == person && exact.readsEveryKey)
+        // A field the type lacks.
+        let newer: NewerPerson = NewerPerson(
+            id: person.id, firstName: person.firstName, lastName: person.lastName, age: person.age,
+            isActive: person.isActive, createdAt: person.createdAt, color: "red"
+        )
+        let extra: (value: Person, readsEveryKey: Bool) = try decoder.decode(Person.self, checking: JSONBEncoder().encode(newer))
+        #expect(extra.value.firstName == person.firstName && !extra.readsEveryKey)
+        // Nested objects and dictionaries count too.
+        let order: Order = SQLTests.order
+        #expect(try decoder.decode(Order.self, checking: JSONBEncoder().encode(order)).readsEveryKey)
+        var tree: JSONRepresentation = try JSONRepresentation(order)
+        if case .object(var fields) = tree, let index: Int = fields.firstIndex(where: { $0.key == "shipping" }),
+           case .object(var address) = fields[index].value {
+            address.append((key: "floor", value: .number("3")))
+            fields[index].value = .object(address)
+            tree = .object(fields)
+        }
+        #expect(try !decoder.decode(Order.self, checking: JSONBEncoder().encode(tree)).readsEveryKey)
+        #expect(try decoder.decode(Profile.self, checking: JSONBEncoder().encode(SQLTests.profile)).readsEveryKey)
+    }
+
+    @Test func aRowWithAnExtraFieldIsStillReadAndNeverStamped() throws {
+        let database: Database = try Database()
+        let person: Person = SQLTests.person
+        let newer: NewerPerson = NewerPerson(
+            id: person.id, firstName: person.firstName, lastName: person.lastName, age: person.age,
+            isActive: person.isActive, createdAt: person.createdAt, color: "red"
+        )
+        try database.insert(try Database.Row(newer), into: "Person")
+        for _ in 0..<2 {
+            let fetched: Person? = try database.connection.withLock { connection in try connection.fetch(Person.self, id: person.id) }
+            #expect(fetched?.firstName == person.firstName)
+            #expect(try database.fetch(id: JSONRepresentation(person.id), in: "Person")?.schema == nil)
+        }
     }
 }

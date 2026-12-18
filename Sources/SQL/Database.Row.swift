@@ -58,7 +58,7 @@ extension Database {
         /// `schema` stays nil until the database writes the row and stamps it with the schema of the table's type.
         public init<T: Codable & Identifiable>(_ value: T) throws where T.ID: Codable {
             self.init(
-                id: try JSONRepresentation(value.id),
+                id: try ID(id: value.id),
                 schema: nil,
                 modified: Date(),
                 ours: try JSONBEncoder().encode(value)
@@ -116,6 +116,21 @@ extension Database {
                 throw DecodingError.valueNotFound(type, .init(codingPath: [], debugDescription: "The row \(id) is deleted."))
             }
             return try JSONBDecoder().decode(type, from: value)
+        }
+    }
+}
+
+extension JSONRepresentation {
+    /// The key a row keeps for a model's `id`: the same JSON as ``init(_:)``, built directly for the id types apps
+    /// use most, `UUID`, `String` and `Int`, without running an encoder.
+    ///
+    ///     let key: Database.Row.ID = try Database.Row.ID(id: person.id)   // .string("E621E1F8-…")
+    init(id: some Encodable) throws {
+        switch id {
+        case let uuid as UUID: self = .string(uuid.uuidString)
+        case let string as String: self = .string(string)
+        case let integer as Int: self = .number(String(integer))
+        default: try self.init(id)
         }
     }
 }

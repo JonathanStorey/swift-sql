@@ -25,6 +25,24 @@ public struct JSONBDecoder {
         }
         return try decoding.read(type, from: root, at: [])
     }
+
+    /// Decodes as ``decode(_:from:)`` does, and tells whether `type` read every key of every object in `data`.
+    ///
+    ///     let (model, readsEveryKey) = try JSONBDecoder().decode(Person.self, checking: blob)
+    ///
+    /// When it did not, the JSONB holds something the type would not write back, such as a field a newer version
+    /// added, so encoding the model again cannot give the same bytes. When it did, the bytes may still differ, as
+    /// in number spelling or key order, or a key read twice counted twice: only encoding again can tell.
+    func decode<T: Decodable>(_ type: T.Type, checking data: Data) throws -> (value: T, readsEveryKey: Bool) {
+        let decoding: JSONBDecoding = JSONBDecoding(bytes: [UInt8](data))
+        decoding.counts = true
+        let root: JSONBElement = try decoding.element(at: 0, end: decoding.bytes.count, codingPath: [])
+        guard root.payload.upperBound == decoding.bytes.count else {
+            throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "The JSONB has \(decoding.bytes.count - root.payload.upperBound) bytes after its top-level value."))
+        }
+        let value: T = try decoding.read(type, from: root, at: [])
+        return (value: value, readsEveryKey: decoding.reads >= decoding.entries)
+    }
 }
 
 /// One JSONB element: its type, and where its payload lies in the buffer.
@@ -39,6 +57,13 @@ private final class JSONBDecoding: Decoder, SingleValueDecodingContainer {
     var element: JSONBElement
     var codingPath: [any CodingKey]
     let userInfo: [CodingUserInfoKey: Any] = [:]
+
+    /// Whether keyed containers count their entries and the keys read, for `decode(_:checking:)`.
+    var counts: Bool = false
+    /// The entries of every object a keyed container was made for, while counting.
+    var entries: Int = 0
+    /// The keys found, while counting: once each, unless read again after another key.
+    var reads: Int = 0
 
     /// Stands in for a missing value, as `superDecoder()` reads when there is no `"super"` key.
     static let null: JSONBElement = (ElementType.null, 0..<0)
@@ -375,12 +400,25 @@ private final class JSONBKeyedContainer<Key: CodingKey>: KeyedDecodingContainerP
     let codingPath: [any CodingKey]
     /// The offset of the entry matched last, where the next search starts.
     private var cursor: Int
+    /// The offset of the entry counted last, while counting, so a key read again at once counts once, as
+    /// `decodeIfPresent` reads it through `contains`, `decodeNil`, and `decode`.
+    private var counted: Int = -1
 
     init(decoding: JSONBDecoding, object: Range<Int>, codingPath: [any CodingKey]) {
         self.decoding = decoding
         self.object = object
         self.codingPath = codingPath
         self.cursor = object.lowerBound
+        guard decoding.counts else { return }
+        // Every entry, so a key the type never asks for shows as unread. A corrupt entry stops the count; reading
+        // it reports the corruption.
+        var offset: Int = object.lowerBound
+        while offset < object.upperBound,
+              let key: JSONBElement = try? decoding.element(at: offset, end: object.upperBound, codingPath: codingPath),
+              let value: JSONBElement = try? decoding.element(at: key.payload.upperBound, end: object.upperBound, codingPath: codingPath) {
+            decoding.entries += 1
+            offset = value.payload.upperBound
+        }
     }
 
     /// The value for `name`, or nil when the object has no such key. The search starts at the entry matched last
@@ -395,6 +433,10 @@ private final class JSONBKeyedContainer<Key: CodingKey>: KeyedDecodingContainerP
                 let value: JSONBElement = try decoding.element(at: key.payload.upperBound, end: object.upperBound, codingPath: codingPath)
                 if try decoding.text(key, equals: utf8, at: codingPath) {
                     cursor = offset
+                    if decoding.counts, offset != counted {
+                        decoding.reads += 1
+                        counted = offset
+                    }
                     return value
                 }
                 offset = value.payload.upperBound

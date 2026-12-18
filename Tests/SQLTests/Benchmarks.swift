@@ -124,13 +124,22 @@ struct Benchmarks {
         let stringKey: Double = try nanoseconds(iterations) {
             if case .string(let text) = try JSONRepresentation("record-1042") { sink &+= text.utf8.count }
         }
+        let uuidFast: Double = try nanoseconds(iterations) {
+            if case .string(let text) = try Database.Row.ID(id: uuid) { sink &+= text.utf8.count }
+        }
+        let intFast: Double = try nanoseconds(iterations) {
+            if case .number(let text) = try Database.Row.ID(id: 1_042) { sink &+= text.utf8.count }
+        }
+        let stringFast: Double = try nanoseconds(iterations) {
+            if case .string(let text) = try Database.Row.ID(id: "record-1042") { sink &+= text.utf8.count }
+        }
 
         print("""
             Overheads
               Empty transaction      \(Int(transaction.rounded())) ns
-              Key from a UUID id     \(Int(uuidKey.rounded())) ns
-              Key from an Int id     \(Int(intKey.rounded())) ns
-              Key from a String id   \(Int(stringKey.rounded())) ns
+              Key from a UUID id     \(Int(uuidKey.rounded())) ns, fast \(Int(uuidFast.rounded())) ns
+              Key from an Int id     \(Int(intKey.rounded())) ns, fast \(Int(intFast.rounded())) ns
+              Key from a String id   \(Int(stringKey.rounded())) ns, fast \(Int(stringFast.rounded())) ns
             """)
         #expect(sink > 0)
     }

@@ -44,12 +44,19 @@ extension Database {
     public func transaction<R: Sendable>(_ body: (inout Connection) throws -> R) throws -> R {
         try connection.withLock { connection in
             guard let handle: OpaquePointer = connection.handle else { throw DatabaseError.closed }
-            let began: Int32 = sqlite3_exec(handle, "BEGIN IMMEDIATE", nil, nil, nil)
-            guard began == SQLITE_OK else { throw DatabaseError(code: began, handle: handle) }
+            // Prepared once and kept, as every other statement is, so neither is parsed again per transaction.
+            let begin: OpaquePointer = try connection.statement("BEGIN IMMEDIATE")
+            let began: Int32 = sqlite3_step(begin)
+            let beginError: DatabaseError? = began == SQLITE_DONE ? nil : DatabaseError(code: began, handle: handle)
+            sqlite3_reset(begin)
+            if let beginError { throw beginError }
             do {
                 let result: R = try body(&connection)
-                let committed: Int32 = sqlite3_exec(handle, "COMMIT", nil, nil, nil)
-                guard committed == SQLITE_OK else { throw DatabaseError(code: committed, handle: handle) }
+                let commit: OpaquePointer = try connection.statement("COMMIT")
+                let committed: Int32 = sqlite3_step(commit)
+                let commitError: DatabaseError? = committed == SQLITE_DONE ? nil : DatabaseError(code: committed, handle: handle)
+                sqlite3_reset(commit)
+                if let commitError { throw commitError }
                 return result
             } catch {
                 // A failed COMMIT leaves the transaction open, so it rolls back too.
@@ -127,7 +134,7 @@ extension Database.Connection {
         let key: Database.Row.ID
         do {
             schema = try Database.schemas[type: type]
-            key = try JSONRepresentation(id)
+            key = try Database.Row.ID(id: id)
         } catch {
             preconditionFailure("""
                 \(type) cannot be stored: \(error)
@@ -148,11 +155,17 @@ extension Database.Connection {
         let model: T?
         if let value: Data = stamped.value {
             do {
-                let decoded: T = try JSONBDecoder().decode(type, from: value)
-                model = decoded
+                if stamped.schema == schema.id {
+                    // The fast path, for every row this app wrote or already validated.
+                    model = try JSONBDecoder().decode(type, from: value)
+                } else {
+                    // Encoding again can give the same bytes only when the type read every key, so a row with
+                    // fields the app lacks, such as a newer version's or the server's, skips the encode.
+                    let checked: (value: T, readsEveryKey: Bool) = try JSONBDecoder().decode(type, checking: value)
+                    model = checked.value
+                    if checked.readsEveryKey, (try? JSONBEncoder().encode(checked.value)) == value { stamped.schema = schema.id }
+                }
                 if merged, stamped.failure == .schemaMismatch { stamped.failure = nil }
-                // The fast path, for every row this app wrote or already validated, skips the encode.
-                if stamped.schema != schema.id, (try? JSONBEncoder().encode(decoded)) == value { stamped.schema = schema.id }
             } catch {
                 model = nil
                 stamped.failure = .schemaMismatch
@@ -196,7 +209,7 @@ extension Database.Connection {
             let schema: (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type, merge: DefaultMerge<JSONRepresentation>) = try Database.schemas[type: T.self]
             table = schema.table
             incoming = Database.Row(
-                id: try JSONRepresentation(model.id),
+                id: try Database.Row.ID(id: model.id),
                 schema: schema.id,
                 modified: Date(),
                 ours: try JSONBEncoder().encode(model)
@@ -232,7 +245,7 @@ extension Database.Connection {
         do {
             let schema: (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type, merge: DefaultMerge<JSONRepresentation>) = try Database.schemas[type: type]
             table = schema.table
-            tombstone = Database.Row(id: try JSONRepresentation(id), schema: schema.id, modified: Date(), ours: Database.Row.tombstone)
+            tombstone = Database.Row(id: try Database.Row.ID(id: id), schema: schema.id, modified: Date(), ours: Database.Row.tombstone)
         } catch {
             preconditionFailure("""
                 \(T.self) cannot be stored: \(error)
