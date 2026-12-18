@@ -92,6 +92,68 @@ struct Benchmarks {
         #expect(try context.drafts.connection.withLock { try $0.fetch(in: "Person") }.isEmpty)
     }
 
+    // MARK: Reading and writing through a transaction
+
+    /// Times the public `Connection` operations on `Person`, each in its own `transaction(_:)` as an app calls them:
+    /// - fetching a row already validated, the fast path;
+    /// - fetching a row with a field the app lacks, which decodes, encodes again, and compares every time;
+    /// - inserting a changed value, which reads, merges, and writes;
+    /// - inserting an unchanged value, which reads and compares, and writes nothing;
+    /// - deleting a synced row and inserting it back, as one pair.
+    @Test func connectionPerson() throws {
+        let iterations: Int = 30_000
+        let database: Database = try Database()
+        let person: Person = SQLTests.person
+        try database.transaction { (connection: inout Database.Connection) in try connection.insert(person) }
+        let newer: DatabaseTests.NewerPerson = DatabaseTests.NewerPerson(
+            id: UUID(), firstName: person.firstName, lastName: person.lastName, age: person.age,
+            isActive: person.isActive, createdAt: person.createdAt, color: "red"
+        )
+        try database.insert(try Database.Row(newer), into: "Person")
+        var older: Person = person
+        older.age -= 1
+        var synced: Person = person
+        synced.id = UUID()
+        var syncedRow: Database.Row = try Database.Row(synced)
+        syncedRow.tag = Data([1])
+        try database.insert(syncedRow, into: "Person")
+        var sink: Int = 0
+        var next: Int = 0
+
+        let fetchValid: Double = try nanoseconds(iterations) {
+            sink &+= try database.transaction { (connection: inout Database.Connection) -> Int in
+                connection.fetch(Person.self, id: person.id)?.age ?? 0
+            }
+        }
+        let fetchForeign: Double = try nanoseconds(iterations) {
+            sink &+= try database.transaction { (connection: inout Database.Connection) -> Int in
+                connection.fetch(Person.self, id: newer.id)?.age ?? 0
+            }
+        }
+        let insertChanged: Double = try nanoseconds(iterations) {
+            let value: Person = next.isMultiple(of: 2) ? older : person
+            next += 1
+            try database.transaction { (connection: inout Database.Connection) in try connection.insert(value) }
+        }
+        let insertUnchanged: Double = try nanoseconds(iterations) {
+            try database.transaction { (connection: inout Database.Connection) in try connection.insert(person) }
+        }
+        let deleteAndRestore: Double = try nanoseconds(iterations) {
+            try database.transaction { (connection: inout Database.Connection) in try connection.delete(Person.self, id: synced.id) }
+            try database.transaction { (connection: inout Database.Connection) in try connection.insert(synced) }
+        }
+
+        print("""
+            Connection Person, one transaction each
+              Fetch, validated       \(Int(fetchValid.rounded())) ns
+              Fetch, extra field     \(Int(fetchForeign.rounded())) ns
+              Insert, changed        \(Int(insertChanged.rounded())) ns
+              Insert, unchanged      \(Int(insertUnchanged.rounded())) ns
+              Delete, then restore   \(Int(deleteAndRestore.rounded())) ns
+            """)
+        #expect(sink > 0)
+    }
+
     /// Times three things for values `make` builds, each with its own id:
     /// - encoding a row, the part of an insert that happens before any database is touched;
     /// - inserting a new id, which checks out from disk (finding nothing) and then writes the draft;
