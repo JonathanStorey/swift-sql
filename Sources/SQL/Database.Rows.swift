@@ -162,16 +162,21 @@ extension Database.Connection {
     /// | Another schema or none, and it encodes back to the same bytes | the model | the app's schema |
     /// | Another schema or none, and it encodes back differently | the model | nothing; saving carries its fields |
     ///
+    /// A row whose server version moved on under an edit made here, ``Database/Row/needsMerge``, is merged first by
+    /// ``Database/Row/merge(as:using:)``, now that its type is known, and the merge is written. A merge that fails is
+    /// stamped instead, and this device's version is returned, so the app still reads what it wrote; the merge is
+    /// tried again on every fetch until the app resolves it, by inserting or deleting.
+    ///
     /// A row stamped ``Database/Failure/schemaMismatch`` is decoded again on every fetch, so a newer version of the
-    /// app reads it, and the stamp is cleared once it decodes. Any other failure leaves the value readable. Only
-    /// `schema` and `failure` are ever written: the value, its time, and its sync state are the app's and the
-    /// server's to change, through saving. A stamp that cannot be written is skipped, since the read itself was
-    /// sound; the next fetch tries again.
+    /// app reads it, and the stamp is cleared once it decodes. Any other failure leaves the value readable. Besides a
+    /// waiting merge, only `schema` and `failure` are ever written: the value, its time, and its sync state are the
+    /// app's and the server's to change. A stamp that cannot be written is skipped, since the read itself was sound;
+    /// the next fetch tries again.
     ///
     /// Nothing here is the app's to recover from, so it does not throw. A type with no schema, an id that cannot
     /// encode, or a database error, such as an I/O error, a corrupt file, or a closed database, traps.
     public mutating func fetch<T: Codable & Identifiable & SendableMetatype>(_ type: T.Type, id: T.ID) -> T? where T.ID: Encodable {
-        let schema: (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type)
+        let schema: (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type, merge: DefaultMerge<JSONRepresentation>)
         let stored: Database.Row
         do {
             schema = try Database.schemas[type: type]
@@ -181,23 +186,35 @@ extension Database.Connection {
         } catch {
             preconditionFailure("Fetching \(id) as \(type) failed: \(error)")
         }
-        guard let value: Data = stored.value else { return nil }
-
-        // The stamps to write, if any differ from the stored row's.
+        // The merge and stamps to write, if any differ from the stored row.
         var stamped: Database.Row = stored
-        let model: T?
-        do {
-            let decoded: T = try JSONBDecoder().decode(type, from: value)
-            model = decoded
-            if stored.failure == .schemaMismatch { stamped.failure = nil }
-            // The fast path, for every row this app wrote or already validated, skips the encode.
-            if stored.schema != schema.id, (try? JSONBEncoder().encode(decoded)) == value { stamped.schema = schema.id }
-        } catch {
-            model = nil
-            stamped.failure = .schemaMismatch
+        // Whether no merge is left waiting; a failed one keeps its own failure stamped.
+        var merged: Bool = true
+        if stored.needsMerge {
+            do throws(Database.Failure) { try stamped.merge(as: type, using: schema.merge) }
+            catch { stamped.failure = error; merged = false }
         }
-        if stamped.schema != stored.schema || stamped.failure != stored.failure {
-            try? insert(stamped, into: schema.table)
+
+        let model: T?
+        if let value: Data = stamped.value {
+            do {
+                let decoded: T = try JSONBDecoder().decode(type, from: value)
+                model = decoded
+                if merged, stamped.failure == .schemaMismatch { stamped.failure = nil }
+                // The fast path, for every row this app wrote or already validated, skips the encode.
+                if stamped.schema != schema.id, (try? JSONBEncoder().encode(decoded)) == value { stamped.schema = schema.id }
+            } catch {
+                model = nil
+                stamped.failure = .schemaMismatch
+            }
+        } else {
+            model = nil
+        }
+
+        if stamped != stored {
+            // A merge of two deletions leaves nothing to keep.
+            if stamped.ours == nil && stamped.theirs == nil { _ = try? remove(id: stamped.id, from: schema.table) }
+            else { try? insert(stamped, into: schema.table) }
         }
         return model
     }
@@ -227,7 +244,7 @@ extension Database.Connection {
         var incoming: Database.Row
         let table: String
         do {
-            let schema: (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type) = try Database.schemas[type: T.self]
+            let schema: (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type, merge: DefaultMerge<JSONRepresentation>) = try Database.schemas[type: T.self]
             table = schema.table
             incoming = Database.Row(
                 id: try JSONRepresentation(value.id),
@@ -268,7 +285,7 @@ extension Database.Connection {
         var tombstone: Database.Row
         let table: String
         do {
-            let schema: (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type) = try Database.schemas[type: type]
+            let schema: (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type, merge: DefaultMerge<JSONRepresentation>) = try Database.schemas[type: type]
             table = schema.table
             tombstone = Database.Row(id: try JSONRepresentation(id), schema: schema.id, modified: Date(), ours: Database.Row.tombstone)
         } catch {
@@ -280,9 +297,215 @@ extension Database.Connection {
         guard let stored: Database.Row = try fetch(id: tombstone.id, in: table) else { return }
         tombstone.theirs = stored.value
         guard let written: Database.Row = try stored.merging(tombstone) else { return }
-        // A tombstone the server never saw has nothing to tell it, so the row itself goes, as saving does.
-        if written.tag == nil { _ = try remove(id: written.id, from: table) }
+        // A tombstone the server never saw, or one it already has, leaves nothing to tell it, so the row itself goes,
+        // as saving does.
+        if written.tag == nil || written.ours == nil && written.theirs == nil { _ = try remove(id: written.id, from: table) }
         else { try insert(written, into: table) }
+    }
+
+    // MARK: Syncing with a server
+
+    /// Writes the server's version of a record, as JSON text, to `table` as the row with `id`, for a type this app
+    /// may not even have, such as one a newer version added. On a connection whose lock the caller holds, as inside
+    /// ``Database/transaction(_:)``, so a whole batch of changes commits with the server's cursor for it.
+    ///
+    ///     try connection.insert(json: text, id: .string(recordName), tag: systemFields, into: "Person")
+    ///
+    /// `table` is a type's name as ``Database/tableName(for:)`` writes it, and `id` the model's id as JSON, the form
+    /// rows keep: `.number("42")` for an `Int`, `.string(…)` for a `UUID`. `tag` is the server's metadata for this
+    /// version, such as an ETag or `CKRecord` system fields, sent back with the next upload. The JSON is converted to
+    /// JSONB without a type, so no field is dropped, and with the same encoder as every other value, so equal values
+    /// have equal bytes.
+    ///
+    /// It never merges, as the row's type may not be known yet: it becomes `theirs`, and an edit made here waits in
+    /// `ours` with the version it was made from in `base`, for a typed ``fetch(_:id:)`` or ``fetch(_:type:limit:)``
+    /// to merge them.
+    ///
+    /// | Stored row | Outcome |
+    /// |---|---|
+    /// | None, or in sync | The server's version, in sync; its schema unknown if the value changed. |
+    /// | Edited here to this same value | In sync. |
+    /// | Edited here | `theirs` moves on, and the version the edit was made from becomes `base`, or ``Database/Row/tombstone`` for a row created here. |
+    /// | Already waiting to merge | Only `theirs` moves; `base` clears if the server went back to it. |
+    ///
+    /// A new server version clears any failure, as each was judged against the version before.
+    /// - Throws: `DecodingError` when `json` is not JSON, a ``DatabaseError`` for a table name that is empty, holds a
+    ///   double quote, or begins with `sqlite_`, or a database error, so a transaction rolls back.
+    public mutating func insert(json: String, id: Database.Row.ID, tag: Data, into table: String) throws {
+        try validate(table)
+        let theirs: Data = try JSONBEncoder().encode(try JSONRepresentation(parsing: json))
+        try receive(theirs, id: id, tag: tag, in: table)
+    }
+
+    /// Records that the server deleted the record with `id` from `table`, as ``insert(json:id:tag:into:)`` records a
+    /// new version: `theirs` becomes nil, with the server's `tag` for the deletion.
+    ///
+    ///     try connection.delete(id: .string(recordName), tag: systemFields, from: "Person")
+    ///
+    /// A row with no edit here, or one deleted here too, is removed. An edit made here is kept, waiting to merge,
+    /// and the merge stamps ``Database/Failure/deletedOnServer`` so the app can choose to restore it or let it go.
+    /// - Throws: A ``DatabaseError`` for a table name that is empty, holds a double quote, or begins with `sqlite_`,
+    ///   or a database error, so a transaction rolls back.
+    public mutating func delete(id: Database.Row.ID, tag: Data, from table: String) throws {
+        try validate(table)
+        try receive(nil, id: id, tag: tag, in: table)
+    }
+
+    /// The rows waiting to upload, oldest change first, with the table each belongs to. On a connection whose lock
+    /// the caller holds, as inside ``Database/transaction(_:)``.
+    ///
+    ///     let pending: [(table: String, row: Database.Row)] = try connection.fetch(.pending, limit: 400)
+    ///     for (table, row) in pending {
+    ///         // Upload `try row.json`, or a deletion when it is nil, with `row.tag` as the precondition.
+    ///     }
+    ///
+    /// `type` is a table name, as ``Database/tableName(for:)`` writes it, to fetch from one type; nil fetches from
+    /// every type. `limit` caps the rows read from each table, and the whole result; nil, or a negative limit, reads
+    /// them all.
+    ///
+    /// A row waiting to merge, ``Database/Row/needsMerge``, is merged first by ``Database/Row/merge(as:using:)``
+    /// when its type is registered, and the merge is written. One whose type is not registered yet is skipped, to
+    /// upload once it is; registering the types an app syncs at launch, with ``Database/register(_:)``, avoids that.
+    /// A merge that fails is stamped on the row, which is skipped, as is any row with a failure, until the app
+    /// resolves it. So a limit can return fewer rows than there are to upload.
+    /// - Throws: A ``DatabaseError`` for a table name that is empty, holds a double quote, or begins with `sqlite_`,
+    ///   or a database error.
+    public mutating func fetch(_ filter: Database.Row.Filter, type: String? = nil, limit: Int? = nil) throws -> [(table: String, row: Database.Row)] {
+        guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
+        // One table, or every table this database has created.
+        let tables: [String]
+        if let type {
+            try validate(type)
+            tables = [type]
+        } else {
+            let list: OpaquePointer = try statement(#"SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite\_%' ESCAPE '\'"#)
+            var names: [String] = []
+            var stepped: Int32 = sqlite3_step(list)
+            while stepped == SQLITE_ROW {
+                if let name: UnsafePointer<UInt8> = sqlite3_column_text(list, 0) { names.append(String(cString: name)) }
+                stepped = sqlite3_step(list)
+            }
+            sqlite3_reset(list)
+            guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
+            tables = names
+        }
+
+        // Read first, then merge, so no write happens while a statement is stepping. The partial index on `modified`
+        // holds exactly the rows with `ours`, already in order.
+        var found: [(table: String, row: Database.Row)] = []
+        for table: String in tables {
+            let sql: String = #"SELECT schema, modified, failure, ours, theirs, base, tag, id FROM "\#(table)" WHERE ours IS NOT NULL AND failure IS NULL ORDER BY modified LIMIT ?1"#
+            let statement: OpaquePointer
+            do { statement = try self.statement(sql) }
+            catch let error as DatabaseError where error.message.hasPrefix("no such table") { continue }
+            defer { sqlite3_reset(statement) }
+            // A negative limit is no limit.
+            let bound: Int32 = sqlite3_bind_int64(statement, 1, Int64(limit ?? -1))
+            guard bound == SQLITE_OK else { throw DatabaseError(code: bound, handle: handle) }
+            var stepped: Int32 = sqlite3_step(statement)
+            while stepped == SQLITE_ROW {
+                found.append((table: table, row: row(try rowID(statement, 7), from: statement)))
+                stepped = sqlite3_step(statement)
+            }
+            guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
+        }
+        if tables.count > 1 { found.sort { $0.row.modified < $1.row.modified } }
+        if let limit, limit >= 0, found.count > limit { found.removeLast(found.count - limit) }
+
+        var pending: [(table: String, row: Database.Row)] = []
+        pending.reserveCapacity(found.count)
+        for (table, stored) in found {
+            guard stored.needsMerge else {
+                pending.append((table: table, row: stored))
+                continue
+            }
+            guard let entry: (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type, merge: DefaultMerge<JSONRepresentation>) =
+                Database.schemas[table: table] else { continue }
+            var merged: Database.Row = stored
+            do throws(Database.Failure) {
+                try merged.merge(as: entry.type, using: entry.merge)
+            } catch {
+                merged.failure = error
+                try insert(merged, into: table)
+                continue
+            }
+            // A merge that settles on the server's version leaves nothing to upload.
+            if merged.ours == nil && merged.theirs == nil { _ = try remove(id: merged.id, from: table) }
+            else { try insert(merged, into: table) }
+            if merged.needsUpload { pending.append((table: table, row: merged)) }
+        }
+        return pending
+    }
+
+    /// Records that the server accepted `row`, as ``fetch(_:type:limit:)`` returned it, and gave its new version
+    /// `tag`. On a connection whose lock the caller holds, as inside ``Database/transaction(_:)``.
+    ///
+    ///     try connection.insert(uploaded: row, tag: systemFields, into: table)
+    ///
+    /// What was sent becomes `theirs`, with `tag`, and `base` and any failure clear. `ours` clears too, so the row is
+    /// in sync, unless the app changed it again while the upload ran: then the new change waits to upload over what
+    /// was sent. An uploaded deletion removes the row. A row removed since does nothing.
+    /// - Throws: A ``DatabaseError`` for a table name that is empty, holds a double quote, or begins with `sqlite_`,
+    ///   or a database error, so a transaction rolls back.
+    public mutating func insert(uploaded row: Database.Row, tag: Data, into table: String) throws {
+        try validate(table)
+        guard var stored: Database.Row = try fetch(id: row.id, in: table) else { return }
+        let sent: Data? = row.value
+        if stored.value == sent { stored.ours = nil }
+        stored.theirs = sent
+        stored.base = nil
+        stored.tag = tag
+        stored.failure = nil
+        if stored.ours == nil && stored.theirs == nil { _ = try remove(id: stored.id, from: table) }
+        else { try insert(stored, into: table) }
+    }
+
+    /// Stamps `failure` on the row with `id` in `table`, such as the server's reason for refusing an upload, so the
+    /// row stops uploading until the app resolves it. On a connection whose lock the caller holds, as inside
+    /// ``Database/transaction(_:)``.
+    ///
+    ///     try connection.failure(.recordTooLarge, id: row.id, table: table)
+    ///
+    /// Only `failure` is written. Inserting or deleting the model clears it, as does a new version from the server.
+    /// A missing row does nothing.
+    /// - Throws: A ``DatabaseError`` for a table name that is empty, holds a double quote, or begins with `sqlite_`,
+    ///   or a database error, so a transaction rolls back.
+    public mutating func failure(_ failure: Database.Failure, id: Database.Row.ID, table: String) throws {
+        try validate(table)
+        guard var stored: Database.Row = try fetch(id: id, in: table), stored.failure != failure else { return }
+        stored.failure = failure
+        try insert(stored, into: table)
+    }
+
+    /// Writes `theirs`, the server's version with `tag`, or nil for its deletion, under the row with `id` in `table`,
+    /// by the rules of ``insert(json:id:tag:into:)``. Never merges.
+    fileprivate mutating func receive(_ theirs: Data?, id: Database.Row.ID, tag: Data, in table: String) throws {
+        guard let stored: Database.Row = try fetch(id: id, in: table) else {
+            // Nothing here: the server's version as it is, or nothing at all for a deletion.
+            guard let theirs else { return }
+            try insert(Database.Row(id: id, schema: nil, modified: Date(), theirs: theirs, tag: tag), into: table)
+            return
+        }
+        var written: Database.Row = stored
+        written.theirs = theirs
+        written.tag = tag
+        if theirs != stored.theirs { written.failure = nil }
+
+        if stored.ours == nil || stored.value == theirs {
+            // In sync, or this device made the same change: the server's version is the value.
+            written.ours = nil
+            written.base = nil
+            if written.value != stored.value { written.schema = nil }
+        } else if let base: Data = stored.base {
+            // Already waiting to merge from `base`: only the server's side moves, unless it went back to `base`.
+            if theirs == (base == Database.Row.tombstone ? nil : base) { written.base = nil }
+        } else if theirs != stored.theirs {
+            // An edit made from the previous server version, or from nothing, which is now the merge's ancestor.
+            written.base = stored.theirs ?? Database.Row.tombstone
+        }
+
+        if written.ours == nil && written.theirs == nil { _ = try remove(id: id, from: table) }
+        else if written != stored { try insert(written, into: table) }
     }
 
     /// Writes every field of `row` to `table`, replacing the row with the same id: an upsert, as
@@ -402,8 +625,8 @@ extension Database.Connection {
             written = fresh
         }
         guard let written else { return }
-        // A tombstone the server never saw has nothing to tell it, so the row itself goes.
-        if written.isDeleted && written.tag == nil { _ = try remove(id: written.id, from: table) }
+        // A tombstone the server never saw, or one it already has, leaves nothing to tell it, so the row itself goes.
+        if written.isDeleted && (written.tag == nil || written.ours == nil) { _ = try remove(id: written.id, from: table) }
         else { try insert(written, into: table) }
     }
 
@@ -433,6 +656,14 @@ extension DatabaseError {
 
     /// The error for using a database after ``Database/close()``.
     static let closed: DatabaseError = DatabaseError(code: SQLITE_MISUSE, message: "The database is closed.")
+}
+
+/// Throws unless `table` is safe to write between double quotes in SQL and is not one SQLite reserves, for a name
+/// that comes from outside the app, such as from a server.
+private func validate(_ table: String) throws {
+    guard !table.isEmpty, !table.contains("\""), !table.contains("\0"), !table.lowercased().hasPrefix("sqlite_") else {
+        throw DatabaseError(code: SQLITE_MISUSE, message: "\"\(table)\" is not a valid table name.")
+    }
 }
 
 /// Tells SQLite to copy bound text and blobs, as Swift may free or move them before the statement runs.

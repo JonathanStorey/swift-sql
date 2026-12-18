@@ -81,7 +81,7 @@ extension Database.Context {
         var row: Database.Row
         let table: String
         do {
-            let schema: (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type) = try Database.schemas[type: T.self]
+            let schema: (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type, merge: DefaultMerge<JSONRepresentation>) = try Database.schemas[type: T.self]
             table = schema.table
             row = try Database.Row(model)
             row.schema = schema.id
@@ -124,7 +124,7 @@ extension Database.Context {
         var tombstone: Database.Row
         let table: String
         do {
-            let schema: (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type) = try Database.schemas[type: type]
+            let schema: (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type, merge: DefaultMerge<JSONRepresentation>) = try Database.schemas[type: type]
             table = schema.table
             tombstone = Database.Row(id: try JSONRepresentation(id), schema: schema.id, modified: Date(), ours: Database.Row.tombstone)
         } catch {

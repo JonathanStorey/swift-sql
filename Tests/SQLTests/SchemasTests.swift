@@ -19,7 +19,7 @@ import Versioning
         Database.register(Shelf.self, Bin.self)
         // Registering again does nothing.
         Database.register(Shelf.self)
-        let kept: [ObjectIdentifier: (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type)] =
+        let kept: [ObjectIdentifier: (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type, merge: DefaultMerge<JSONRepresentation>)] =
             Database.schemas.withLock { $0 }
         #expect(kept[ObjectIdentifier(Shelf.self)]?.table == Database.tableName(for: Shelf.self))
         #expect(kept[ObjectIdentifier(Bin.self)]?.table == Database.tableName(for: Bin.self))
@@ -27,7 +27,7 @@ import Versioning
 
     @Test func inferredOnceAndKept() throws {
         let schema: JSONSchema = try JSONSchema(for: Person.self)
-        let kept: (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type) = try Database.schemas[type: Person.self]
+        let kept: (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type, merge: DefaultMerge<JSONRepresentation>) = try Database.schemas[type: Person.self]
         #expect(kept.schema == schema)
         #expect(kept.id == schema.id)
         #expect(kept.table == "Person")
@@ -37,7 +37,7 @@ import Versioning
     }
 
     @Test func foundById() throws {
-        let kept: (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type) = try Database.schemas[type: Order.self]
+        let kept: (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type, merge: DefaultMerge<JSONRepresentation>) = try Database.schemas[type: Order.self]
         #expect(Database.schemas[id: kept.id]?.schema == kept.schema)
         #expect(Database.schemas[id: UUID()] == nil)
     }
@@ -45,8 +45,8 @@ import Versioning
     @Test func twoTypesOfOneShapeShareAnIdButNotATable() throws {
         struct Point: Codable { var x: Double; var y: Double }
         struct Size: Codable { var x: Double; var y: Double }
-        let point: (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type) = try Database.schemas[type: Point.self]
-        let size: (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type) = try Database.schemas[type: Size.self]
+        let point: (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type, merge: DefaultMerge<JSONRepresentation>) = try Database.schemas[type: Point.self]
+        let size: (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type, merge: DefaultMerge<JSONRepresentation>) = try Database.schemas[type: Size.self]
         #expect(point.id == size.id)
         #expect(point.table != size.table)
     }
