@@ -3,9 +3,9 @@ import SQLite3
 #else
 import CSQLite
 #endif
-import Foundation
+public import Foundation
 import Synchronization
-import Versioning
+public import Versioning
 
 extension Database {
     /// The table that holds values of `type`: its name as Swift writes it, without the module, so nested types
@@ -282,6 +282,89 @@ extension Database.Connection {
         // A tombstone the server never saw has nothing to tell it, so the row itself goes, as saving does.
         if written.tag == nil { _ = try remove(id: written.id, from: table) }
         else { try insert(written, into: table) }
+    }
+
+    /// Writes the JSON text `json` to `table` as the row with `id`, for a type this app may not even have, such as one
+    /// a newer version added. On a connection whose lock the caller holds, as inside ``Database/transaction(_:)``.
+    ///
+    ///     try connection.insert(json: text, id: .string(recordName), tag: changeTag, into: "Person")
+    ///
+    /// `table` is a type's name as ``Database/tableName(for:)`` writes it, and `id` the model's id as JSON, the form
+    /// rows keep: `.number("42")` for an `Int`, `.string(…)` for a `UUID`. The JSON is converted to JSONB without a
+    /// type, so no field is dropped, and with the same encoder as every other value, so equal values have equal bytes.
+    /// The row's schema is left unknown until a typed ``fetch(_:id:)`` validates it.
+    ///
+    /// With no `tag`, it is a write made here, as ``insert(_:)`` makes: saved over the stored row by
+    /// ``Database/Row/merging(_:)``, keeping its sync state, and waiting to upload.
+    ///
+    /// With a `tag`, it is the server's version, with the server's metadata for it, and is reconciled with what this
+    /// device has not uploaded yet, measured against the server's previous version:
+    ///
+    /// | Stored row | Outcome |
+    /// |---|---|
+    /// | None, or in sync | The server's version, in sync. |
+    /// | Edited, or never synced | Merged with the server's version, this device winning each conflict; the server's version becomes `base`, to upload against. |
+    /// | Deleted here, edited on the server | Stamped ``Database/Failure/localMergeConflict``, keeping the deletion and the server's version as `base`. |
+    ///
+    /// A conflict, or a merge the app's type cannot read, is stamped on the row rather than thrown, so one record does not
+    /// roll back the rest of a sync. The row keeps its value and takes the server's version as `base` and its `tag`.
+    /// - Throws: `DecodingError` when `json` is not JSON, a database error for a table name SQLite reserves or one
+    ///   with a double quote, or a database error, so a transaction rolls back.
+    public mutating func insert(json: String, id: Database.Row.ID, tag: Data? = nil, into table: String) throws {
+        // The name comes from outside the app, and is written into SQL between double quotes.
+        guard !table.isEmpty, !table.contains("\""), !table.contains("\0"), !table.lowercased().hasPrefix("sqlite_") else {
+            throw DatabaseError(code: SQLITE_MISUSE, message: "\"\(table)\" is not a valid table name.")
+        }
+        let value: Data = try JSONBEncoder().encode(try JSONRepresentation(parsing: json))
+        var incoming: Database.Row = Database.Row(id: id, schema: nil, modified: Date(), value: value, tag: tag)
+        guard let stored: Database.Row = try fetch(id: id, in: table) else {
+            try insert(incoming, into: table)
+            return
+        }
+
+        // A write made here: what ``insert(_:)`` does for a model, without a type.
+        guard tag != nil else {
+            incoming.base = stored.value
+            guard let written: Database.Row = try stored.merging(incoming) else { return }
+            try insert(written, into: table)
+            return
+        }
+
+        // The server's version. Nothing waiting to upload: take it as it is, keeping a validated schema if the value
+        // has not changed.
+        guard stored.needsUpload else {
+            if stored.value == value { incoming.schema = stored.schema }
+            try insert(incoming, into: table)
+            return
+        }
+        // Changes waiting to upload, measured against the server's previous version: merged with the new one as if this
+        // device's row were a draft checked out from that version.
+        let previous: Database.Row = Database.Row(
+            id: id,
+            schema: stored.schema,
+            modified: stored.modified,
+            value: stored.value,
+            base: stored.tag == nil ? nil : (stored.base ?? stored.value)
+        )
+        var written: Database.Row
+        do {
+            // Nil: this device's value is already the server's, so the row is in sync again.
+            guard let merged: Database.Row = try incoming.merging(previous) else {
+                if stored.value == value { incoming.schema = stored.schema }
+                try insert(incoming, into: table)
+                return
+            }
+            written = merged
+            // The merged value can hold the server's fields the app's type does not know, so its schema is unknown
+            // again unless it is this device's value unchanged.
+            written.schema = written.value == stored.value ? stored.schema : nil
+        } catch let failure as Database.Failure {
+            written = stored
+            written.failure = failure
+            written.base = value == stored.value ? nil : value
+            written.tag = tag
+        }
+        try insert(written, into: table)
     }
 
     /// Writes every field of `row` to `table`, replacing the row with the same id: an upsert, as
