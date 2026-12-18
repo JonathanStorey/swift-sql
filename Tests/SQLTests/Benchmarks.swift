@@ -167,6 +167,65 @@ struct Benchmarks {
         #expect(sink > 0)
     }
 
+    // MARK: Syncing with a server
+
+    /// Times a server batch of 1,000 Person records as JSON text, per row:
+    /// - converting the text to JSONB in one pass, `encode(parsing:)`, against the tree route it replaces,
+    ///   `JSONRepresentation(parsing:)` then encoding the tree;
+    /// - downloading new ids with `insert(json:id:tag:type:)`, all in one transaction;
+    /// - listing them with `fetchPending(type:)` after each was edited here, so every row waits to upload.
+    @Test func syncPerson() throws {
+        let count: Int = 1_000
+        let people: [Person] = (0..<count).map { (_: Int) -> Person in
+            var person: Person = SQLTests.person
+            person.id = UUID()
+            return person
+        }
+        let texts: [String] = try people.map { (person: Person) throws -> String in
+            String(decoding: try JSONEncoder().encode(person), as: UTF8.self)
+        }
+        let ids: [Database.Row.ID] = try people.map { (person: Person) throws -> Database.Row.ID in try Database.Row.ID(id: person.id) }
+        var sink: Int = 0
+
+        let transcode: Double = try nanoseconds(5) {
+            for text: String in texts { sink &+= try JSONBEncoder().encode(parsing: text).count }
+        } / Double(count)
+        let tree: Double = try nanoseconds(5) {
+            for text: String in texts { sink &+= try JSONBEncoder().encode(try JSONRepresentation(parsing: text)).count }
+        } / Double(count)
+
+        // A new database for each run, so every row downloads as new.
+        let download: Double = try nanoseconds(1) {
+            let database: Database = try Database()
+            try database.transaction { (connection: inout Database.Connection) -> Void in
+                for index: Int in 0..<count { try connection.insert(json: texts[index], id: ids[index], tag: Data([1]), type: "Person") }
+            }
+        } / Double(count)
+
+        let database: Database = try Database()
+        try database.transaction { (connection: inout Database.Connection) -> Void in
+            for index: Int in 0..<count { try connection.insert(json: texts[index], id: ids[index], tag: Data([1]), type: "Person") }
+            for var person: Person in people {
+                person.age += 1
+                try connection.insert(person)
+            }
+        }
+        let pending: Double = try nanoseconds(20) {
+            sink &+= try database.transaction { (connection: inout Database.Connection) throws -> Int in
+                try connection.fetchPending(type: "Person").count
+            }
+        } / Double(count)
+
+        print("""
+            Sync Person, per row of \(count)
+              JSON to JSONB, one pass  \(Int(transcode.rounded())) ns
+              JSON to JSONB, by tree   \(Int(tree.rounded())) ns
+              Download new ids         \(Int(download.rounded())) ns
+              Fetch pending            \(Int(pending.rounded())) ns
+            """)
+        #expect(sink > 0)
+    }
+
     // MARK: Overheads
 
     /// Times what every operation pays around its own work:
@@ -181,6 +240,11 @@ struct Benchmarks {
         let transaction: Double = try nanoseconds(iterations) {
             try database.transaction { (_: inout Database.Connection) -> Void in }
         }
+        let schemaID: JSONSchema.ID = try Database.schemas[type: Person.self].id
+        let byID: Double = try nanoseconds(iterations) {
+            sink &+= Database.schemas[id: schemaID]?.table.utf8.count ?? 0
+        }
+        let known: Int = Database.schemas.withLock { $0.count }
         let uuidKey: Double = try nanoseconds(iterations) {
             if case .string(let text) = try JSONRepresentation(uuid) { sink &+= text.utf8.count }
         }
@@ -203,6 +267,7 @@ struct Benchmarks {
         print("""
             Overheads
               Empty transaction      \(Int(transaction.rounded())) ns
+              Schema by id           \(Int(byID.rounded())) ns, scanning \(known) types
               Key from a UUID id     \(Int(uuidKey.rounded())) ns, fast \(Int(uuidFast.rounded())) ns
               Key from an Int id     \(Int(intKey.rounded())) ns, fast \(Int(intFast.rounded())) ns
               Key from a String id   \(Int(stringKey.rounded())) ns, fast \(Int(stringFast.rounded())) ns
@@ -319,6 +384,25 @@ struct Benchmarks {
         let insertUnchanged: Double = try nanoseconds(iterations) {
             try database.transaction { (connection: inout Database.Connection) in try connection.insert(person) }
         }
+        // The same two inserts by the path before reading in place: build the stored Row, merge, write every column.
+        let entry: (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type, merge: DefaultMerge<JSONRepresentation>) = try Database.schemas[type: Person.self]
+        let oldInsert: (Person) throws -> Void = { (value: Person) throws -> Void in
+            try database.transaction { (connection: inout Database.Connection) in
+                var incoming: Database.Row = Database.Row(
+                    id: try Database.Row.ID(id: value.id), schema: entry.id, modified: Date(), ours: try JSONBEncoder().encode(value)
+                )
+                let stored: Database.Row? = try connection.fetch(id: incoming.id, in: entry.table)
+                incoming.theirs = stored?.value
+                try connection.merge(incoming, over: stored, into: entry.table)
+            }
+        }
+        next = 0
+        let oldChanged: Double = try nanoseconds(iterations) {
+            let value: Person = next.isMultiple(of: 2) ? older : person
+            next += 1
+            try oldInsert(value)
+        }
+        let oldUnchanged: Double = try nanoseconds(iterations) { try oldInsert(person) }
         let deleteAndRestore: Double = try nanoseconds(iterations) {
             try database.transaction { (connection: inout Database.Connection) in try connection.delete(Person.self, id: synced.id) }
             try database.transaction { (connection: inout Database.Connection) in try connection.insert(synced) }
@@ -328,8 +412,8 @@ struct Benchmarks {
             Connection Person, one transaction each
               Fetch, validated       \(Int(fetchValid.rounded())) ns
               Fetch, extra field     \(Int(fetchForeign.rounded())) ns
-              Insert, changed        \(Int(insertChanged.rounded())) ns
-              Insert, unchanged      \(Int(insertUnchanged.rounded())) ns
+              Insert, changed        \(Int(insertChanged.rounded())) ns, before \(Int(oldChanged.rounded())) ns
+              Insert, unchanged      \(Int(insertUnchanged.rounded())) ns, before \(Int(oldUnchanged.rounded())) ns
               Delete, then restore   \(Int(deleteAndRestore.rounded())) ns
             """)
         #expect(sink > 0)

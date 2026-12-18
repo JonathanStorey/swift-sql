@@ -488,6 +488,51 @@ import Versioning
         } == SQLTests.person.age)
     }
 
+    /// The one-pass transcoder writes exactly the bytes of the tree route, and throws wherever it throws.
+    @Test func parsingWritesTheTreesBytes() throws {
+        let encoder: JSONEncoder = JSONEncoder()
+        var documents: [String] = try [
+            encoder.encode(SQLTests.person), encoder.encode(SQLTests.order), encoder.encode(SQLTests.everything),
+            encoder.encode(SQLTests.profile),
+        ].map { (data: Data) -> String in String(decoding: data, as: UTF8.self) }
+        documents += [
+            // Scalars on their own, and empty containers.
+            #"null"#, #"true"#, #"false"#, #"0"#, #"-0"#, #"42"#, #"-7"#, #""text""#, #""""#, #"[]"#, #"{}"#, #"[[],{}]"#,
+            // Whitespace everywhere it may be.
+            " \t\n\r{ \"a\" : [ 1 , 2 ] , \"b\" : { } } \n",
+            // Integers at and past the edges of Int64 and UInt64.
+            #"[9223372036854775807,-9223372036854775808,18446744073709551615,18446744073709551616]"#,
+            // Fractions as Double spells them, and spelled any other way.
+            #"[0.1,-2.5,1e-05,1.0,2.50,1e2,1E2,0.30000000000000004,3.1415926535897932384626433832795028841,1e400]"#,
+            // Escapes, including ones that leave characters JSON must escape, and non-ASCII text.
+            #"{"quote":"say \"hi\"","slash":"a\/b","lines":"one\ntwo\ttab","unicode":"caf\u00e9 \ud83d\ude00","raw":"café 😀","control":"\u0001"}"#,
+            // Keys: long, escaped, non-ASCII.
+            #"{"a_key_longer_than_fifteen_bytes":1,"esc\"aped":2,"clé":3}"#,
+            // Long text, past a one-byte header.
+            "[\"" + String(repeating: "x", count: 300) + "\"]",
+            // Nesting at the limit.
+            String(repeating: "[", count: 512) + String(repeating: "]", count: 512),
+        ]
+        // Equal bytes, or both throw, as a number past what `JSONDecoder` reads may.
+        for index: Int in documents.indices {
+            let document: String = documents[index]
+            let expected: Data? = try? JSONBEncoder().encode(try JSONRepresentation(parsing: document))
+            // The samples, encoded by `JSONEncoder`, always read.
+            if index < 4 { #expect(expected != nil) }
+            #expect(try? JSONBEncoder().encode(parsing: document) == expected, "\(document.prefix(80))")
+        }
+        // Not JSON, or JSON the tree refuses: both routes throw.
+        let invalid: [String] = [
+            "", " ", "[", "]", "{", #"{"a"}"#, #"{"a":}"#, #"{"a":1,}"#, "[1,]", "[1 2]", "01", "1.", ".5", "-", "+1", "1e",
+            "tru", "nul", "falsey", #""open"#, #""bad \x escape""#, #""\ud800""#, #""\u12""#, "\"tab\there\"",
+            #"{"a":1,"a":2}"#, #"{"é":1,"é":2}"#, "[1] 2", String(repeating: "[", count: 513) + String(repeating: "]", count: 513),
+        ]
+        for document: String in invalid {
+            #expect(throws: (any Error).self, "\(document.prefix(80))") { try JSONRepresentation(parsing: document) }
+            #expect(throws: (any Error).self, "\(document.prefix(80))") { try JSONBEncoder().encode(parsing: document) }
+        }
+    }
+
     @Test func fastKeysMatchTheEncodersKeys() throws {
         struct Composite: Codable { var a: Int; var b: String }
         for uuid: UUID in [SQLTests.person.id, UUID(), UUID(), UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)),
