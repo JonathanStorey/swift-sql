@@ -519,7 +519,7 @@ import Versioning
             let expected: Data? = try? JSONBEncoder().encode(try JSONRepresentation(parsing: document))
             // The samples, encoded by `JSONEncoder`, always read.
             if index < 4 { #expect(expected != nil) }
-            #expect(try? JSONBEncoder().encode(parsing: document) == expected, "\(document.prefix(80))")
+            #expect((try? JSONBEncoder().encode(parsing: document)) == expected, "\(document.prefix(80))")
         }
         // Not JSON, or JSON the tree refuses: both routes throw.
         let invalid: [String] = [
