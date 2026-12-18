@@ -114,8 +114,7 @@ struct Benchmarks {
         older.age -= 1
         var synced: Person = person
         synced.id = UUID()
-        var syncedRow: Database.Row = try Database.Row(synced)
-        syncedRow.tag = Data([1])
+        let syncedRow: Database.Row = try Database.Row(synced: synced, tag: Data([1]))
         try database.insert(syncedRow, into: "Person")
         var sink: Int = 0
         var next: Int = 0

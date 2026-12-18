@@ -4,36 +4,55 @@ public import Versioning
 extension Database {
     /// One stored document and its sync state, independent of any model type.
     ///
+    /// A row keeps up to three versions of its document, named as a three-way merge names them:
+    /// - `theirs`, the server's version, which `tag` describes;
+    /// - `ours`, this device's version, nil while it has no change of its own;
+    /// - `base`, the server's version `ours` was made from, nil while that is still `theirs`.
+    ///
     /// The state lives in which fields are nil, so no status can disagree with the data:
     ///
-    /// | `tag` | `base` | State |
-    /// |---|---|---|
-    /// | nil | nil | New: never uploaded. |
-    /// | set | nil | In sync: `value` is what the server has. |
-    /// | set | set | Edited locally: needs upload, and `base` is the merge ancestor. |
+    /// | `tag` | `ours` | `base` | State |
+    /// |---|---|---|---|
+    /// | nil | set | nil | New: never uploaded. |
+    /// | set | nil | nil | In sync: `theirs` is the value. |
+    /// | set | set | nil | Edited here: `ours` waits to upload over `theirs`. |
+    /// | set | set | set | The server moved under an edit: `ours` merges from `base` with `theirs` before it uploads. |
     ///
-    /// A nil `value` marks a deleted row (a tombstone), kept until the deletion has synced.
+    /// A deletion made here is ``tombstone`` in `ours`, and one on the server is a nil `theirs` with a `tag`; a row
+    /// whose ``value`` is nil is kept until its deletion has synced. A synced row holds one document, so most rows
+    /// cost no more than a single value.
+    ///
+    /// A context's drafts have the same shape: `ours` is the app's edit, and `theirs` the version the app checked out.
     public struct Row: Sendable, Hashable, Identifiable {
         /// The model's id in its canonical JSON form: the scalar `JSONEncoder` writes (a number or a string), so
         /// rows written from raw data and from a model produce the same key. Composite ids are objects or arrays.
         public typealias ID = JSONRepresentation
 
+        /// What `ours` holds for a deletion made here: JSONB `null`, one byte no model encodes to, so a deletion is
+        /// never mistaken for no change.
+        public static let tombstone: Data = Data([0x00])
+
         public var id: ID
-        /// A schema that fully describes `value`: the app would write it back unchanged. Nil when unknown, as for a
+        /// A schema that fully describes ``value``: the app would write it back unchanged. Nil when unknown, as for a
         /// row downloaded from a server, until a fetch validates it.
         public var schema: UUID?
-        /// When `value` last changed on this device.
+        /// When ``value`` last changed on this device.
         public var modified: Date
         /// Why the row is stuck, such as a merge conflict; nil when healthy.
         public var failure: Failure?
-        /// The document as JSONB; nil marks a deleted row.
-        public var value: Data?
-        /// The server's version as JSONB, kept while `value` differs from it; nil means the same as `value`.
+        /// This device's version as JSONB, or ``tombstone`` for a deletion made here; nil while it has no change of
+        /// its own.
+        public var ours: Data?
+        /// The server's version as JSONB, as of `tag`; nil when the server has none, because the row never synced or
+        /// the server deleted it.
+        public var theirs: Data?
+        /// The server's version `ours` was made from, while the server has moved on to `theirs`: the ancestor of a
+        /// merge still to make. Nil while `ours` was made from `theirs`.
         public var base: Data?
-        /// The server's metadata for `base`, such as an ETag or `CKRecord` system fields; nil means never synced.
+        /// The server's metadata for `theirs`, such as an ETag or `CKRecord` system fields; nil means never synced.
         public var tag: Data?
 
-        /// A new row holding `value`, as an app creates one: keyed by its `id` and modified now.
+        /// A new row holding `value`, as an app creates one: keyed by its `id`, modified now, and never synced.
         ///
         /// `schema` stays nil until the database writes the row and stamps it with the schema of the table's type.
         public init<T: Codable & Identifiable>(_ value: T) throws where T.ID: Codable {
@@ -41,26 +60,36 @@ extension Database {
                 id: try JSONRepresentation(value.id),
                 schema: nil,
                 modified: Date(),
-                value: try JSONBEncoder().encode(value)
+                ours: try JSONBEncoder().encode(value)
             )
         }
 
         /// A row with every field given, as the database reads one or a sync download writes one.
-        init(id: ID, schema: UUID?, modified: Date, failure: Failure? = nil, value: Data?, base: Data? = nil, tag: Data? = nil) {
+        init(
+            id: ID, schema: UUID?, modified: Date, failure: Failure? = nil,
+            ours: Data? = nil, theirs: Data? = nil, base: Data? = nil, tag: Data? = nil
+        ) {
             self.id = id
             self.schema = schema
             self.modified = modified
             self.failure = failure
-            self.value = value
+            self.ours = ours
+            self.theirs = theirs
             self.base = base
             self.tag = tag
+        }
+
+        /// The document as JSONB: `ours` when this device has a change, otherwise `theirs`; nil when deleted.
+        public var value: Data? {
+            guard let ours else { return theirs }
+            return ours == Self.tombstone ? nil : ours
         }
 
         /// Whether the row is a tombstone for a deleted document.
         public var isDeleted: Bool { value == nil }
 
-        /// Whether the row holds changes the server has not seen: it was never uploaded, or it was edited since.
-        public var needsUpload: Bool { tag == nil || base != nil }
+        /// Whether the row holds a change the server has not seen: it was never uploaded, or it was edited since.
+        public var needsUpload: Bool { ours != nil }
 
         /// Decodes the document as `type`.
         /// - Throws: `DecodingError.valueNotFound` for a deleted row, or the decoder's error.

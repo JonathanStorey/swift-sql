@@ -66,11 +66,11 @@ extension Database.Context {
     ///
     ///     context.insert(person)
     ///
-    /// Nothing reaches the disk until the context commits. The first time the context touches an id, the disk's
-    /// value is checked out as the draft's `base`, the ancestor commit merges against. Inserting again keeps that
-    /// base, unless the draft has a ``Database/Failure``: inserting is then how the app resolves it, so the failure
-    /// clears and the base becomes the disk's value now, the version the resolution was made against. The draft is
-    /// stamped with the id of its type's schema from ``Database/schemas``.
+    /// Nothing reaches the disk until the context commits. The draft's `ours` is the model. The first time the context
+    /// touches an id, the disk's value is checked out as the draft's `theirs`, the ancestor commit merges against.
+    /// Inserting again keeps that version, unless the draft has a ``Database/Failure``: inserting is then how the app
+    /// resolves it, so the failure clears and the disk's value now is checked out instead, the version the resolution
+    /// was made against. The draft is stamped with the id of its type's schema from ``Database/schemas``.
     ///
     /// It does not throw. A model that cannot be encoded, or a type whose schema cannot be inferred, is a programmer
     /// error and traps. Stored enums must be raw-value enums that conform to `CaseIterable`, so their schema lists
@@ -92,16 +92,16 @@ extension Database.Context {
                 """)
         }
         // One hold of the drafts' lock for the read and the write, so two calls for the same id cannot both see no
-        // draft and check out different bases. The base is kept unless the draft has a failure; otherwise it is the
-        // container's value now. The container is read inside the lock: locks are always taken drafts first,
+        // draft and check out different versions. The checked-out version is kept unless the draft has a failure;
+        // otherwise it is the container's value now. The container is read inside the lock: locks are always taken drafts first,
         // container second, never the reverse.
         do {
             try drafts.connection.withLock { connection in
                 let draft: Database.Row? = try connection.fetch(id: row.id, in: table)
                 if let draft, draft.failure == nil {
-                    row.base = draft.base
+                    row.theirs = draft.theirs
                 } else {
-                    row.base = try container.fetch(id: row.id, in: table)?.value
+                    row.theirs = try container.fetch(id: row.id, in: table)?.value
                 }
                 try connection.insert(row, into: table)
             }
@@ -111,11 +111,12 @@ extension Database.Context {
     }
 
     /// Deletes the model of `type` with `id`, as SwiftData's `ModelContext.delete(_:)` does: the context keeps a
-    /// tombstone, a draft whose value is nil, and the deletion reaches the disk when the context commits.
+    /// tombstone, a draft whose `ours` is ``Database/Row/tombstone``, and the deletion reaches the disk when the
+    /// context commits.
     ///
     ///     context.delete(Person.self, id: person.id)
     ///
-    /// Deleting checks out a base as inserting does, so a commit can tell whether the disk changed since, and stamps
+    /// Deleting checks out the disk's value as inserting does, so a commit can tell whether the disk changed since, and stamps
     /// the tombstone with its type's schema. Inserting the same id afterward brings the model back. Like
     /// `insert(_:)`, it does not throw: a type whose schema cannot be inferred traps, and an error of the database
     /// itself is kept for the next commit.
@@ -125,7 +126,7 @@ extension Database.Context {
         do {
             let schema: (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type) = try Database.schemas[type: type]
             table = schema.table
-            tombstone = Database.Row(id: try JSONRepresentation(id), schema: schema.id, modified: Date(), value: nil)
+            tombstone = Database.Row(id: try JSONRepresentation(id), schema: schema.id, modified: Date(), ours: Database.Row.tombstone)
         } catch {
             preconditionFailure("""
                 \(T.self) cannot be stored: \(error)
@@ -137,9 +138,9 @@ extension Database.Context {
             try drafts.connection.withLock { connection in
                 let draft: Database.Row? = try connection.fetch(id: tombstone.id, in: table)
                 if let draft, draft.failure == nil {
-                    tombstone.base = draft.base
+                    tombstone.theirs = draft.theirs
                 } else {
-                    tombstone.base = try container.fetch(id: tombstone.id, in: table)?.value
+                    tombstone.theirs = try container.fetch(id: tombstone.id, in: table)?.value
                 }
                 try connection.insert(tombstone, into: table)
             }

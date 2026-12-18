@@ -12,7 +12,8 @@ import Versioning
         #expect(row.schema == nil)
         #expect(row.modified >= before && row.modified <= Date())
         #expect(row.failure == nil)
-        #expect(row.base == nil)
+        #expect(try row.ours == JSONBEncoder().encode(model))
+        #expect(row.theirs == nil && row.base == nil)
         #expect(row.tag == nil)
         #expect(try row.decode(Person.self) == model)
     }
@@ -32,19 +33,24 @@ import Versioning
         var row: Database.Row = try Database.Row(SQLTests.person)
         // New: never uploaded.
         #expect(row.needsUpload)
-        // Uploaded: the server's tag, and value is what it has.
+        // Uploaded: the server's tag, and its version is the value.
+        row.theirs = row.ours
+        row.ours = nil
         row.tag = Data([1])
         #expect(!row.needsUpload)
-        // Edited locally: the server's version is kept as the merge ancestor.
-        row.base = row.value
-        row.value = try JSONBEncoder().encode(SQLTests.person)
+        #expect(row.value == row.theirs)
+        // Edited here: ours waits to upload over the server's version.
+        var edited: Person = SQLTests.person
+        edited.age += 1
+        row.ours = try JSONBEncoder().encode(edited)
         #expect(row.needsUpload)
+        #expect(row.value == row.ours)
         #expect(!row.isDeleted)
     }
 
     @Test func deletedRowDoesNotDecode() throws {
         var row: Database.Row = try Database.Row(SQLTests.person)
-        row.value = nil
+        row.ours = Database.Row.tombstone
         #expect(row.isDeleted)
         let error: DecodingError? = #expect(throws: DecodingError.self) { try row.decode(Person.self) }
         guard case .valueNotFound? = error else {

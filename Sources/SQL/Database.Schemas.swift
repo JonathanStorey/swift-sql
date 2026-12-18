@@ -13,6 +13,30 @@ extension Database {
 
     /// Every schema inferred in this process. Read it through its subscripts, `schemas[type:]` and `schemas[id:]`.
     static let schemas: Schemas = Mutex([:])
+
+    /// Makes `types` known to every database in this process, so rows of them merge by their own rules even before
+    /// the app first reads or writes one, such as when a sync runs at launch.
+    ///
+    ///     Database.register(Person.self, Note.self)
+    ///
+    /// A type is registered anyway the first time it is fetched, inserted, or deleted, so registering is never
+    /// required, and registering again does nothing. Call it as soon as a type is known: at launch for the types an
+    /// app syncs, or later for a type learned while running.
+    ///
+    /// A type whose schema cannot be inferred is a programmer error and traps, as it does when inserting. Stored enums
+    /// must be raw-value enums that conform to `CaseIterable`, and dictionaries must be keyed by `String`.
+    public static func register<each T: Codable & SendableMetatype>(_ types: repeat (each T).Type) {
+        for type in repeat each types {
+            do {
+                _ = try schemas[type: type]
+            } catch {
+                preconditionFailure("""
+                    \(type) cannot be stored: \(error)
+                    Stored enums must be raw-value enums that conform to CaseIterable, and dictionaries must be keyed by String.
+                    """)
+            }
+        }
+    }
 }
 
 extension Mutex where Value == [ObjectIdentifier: (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type)] {

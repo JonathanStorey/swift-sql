@@ -68,15 +68,14 @@ import Versioning
         let database: Database = try Database()
         let context: Database.Context = database.mainContext
         // In sync with the server.
-        var synced: Database.Row = try Database.Row(original)
-        synced.tag = Data([1])
+        let synced: Database.Row = try Database.Row(synced: original, tag: Data([1]))
         try database.insert(synced, into: table)
         context.delete(Note.self, id: 1)
         try context.save()
         let row: Database.Row = try #require(try database.fetch(id: JSONRepresentation(1), in: table))
         #expect(row.isDeleted)
         #expect(row.tag == Data([1]))
-        #expect(row.base == synced.value)
+        #expect(row.theirs == synced.value)
         #expect(try drafts(of: context).isEmpty)
     }
 
@@ -206,8 +205,7 @@ import Versioning
         let database: Database = try Database()
         let context: Database.Context = database.mainContext
         // Downloaded from a server written by a newer version of the app.
-        var downloaded: Database.Row = try Database.Row(NewerNote(id: 1, title: "Title", body: "Body", color: "red"))
-        downloaded.tag = Data([1])
+        let downloaded: Database.Row = try Database.Row(synced: NewerNote(id: 1, title: "Title", body: "Body", color: "red"), tag: Data([1]))
         try database.insert(downloaded, into: table)
         var edited: Note = original
         edited.title = "Edited"
@@ -218,7 +216,7 @@ import Versioning
         #expect(saved.title == "Edited")
         #expect(saved.color == "red")
         #expect(row.tag == Data([1]))
-        #expect(row.base == downloaded.value)
+        #expect(row.theirs == downloaded.value)
     }
 
     @Test func anEditOfAModelRemovedSinceIsSavedAsNew() throws {
@@ -239,7 +237,7 @@ import Versioning
         let row: Database.Row = try #require(try database.fetch(id: JSONRepresentation(1), in: table))
         #expect(try row.decode(Note.self) == edited)
         // New to the server: no stale base from the checkout.
-        #expect(row.base == nil && row.tag == nil)
+        #expect(row.theirs == nil && row.tag == nil)
     }
 
     @Test func aDeleteOfAModelRemovedSinceWritesNothing() throws {

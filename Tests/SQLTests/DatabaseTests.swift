@@ -91,9 +91,8 @@ import Versioning
         struct Numbered: Codable, Identifiable { var id: Int }
         struct Keyed: Codable, Identifiable { var id: [String: Int] }
         let database: Database = try Database()
-        var tombstone: Database.Row = try Database.Row(SQLTests.person)
-        tombstone.value = nil
-        tombstone.tag = Data([7])
+        var tombstone: Database.Row = try Database.Row(synced: SQLTests.person, tag: Data([7]))
+        tombstone.ours = Database.Row.tombstone
         let numbered: Database.Row = try Database.Row(Numbered(id: 42))
         let keyed: Database.Row = try Database.Row(Keyed(id: ["a": 1]))
         let rows: [Database.Row] = try database.transaction { (connection: inout Database.Connection) -> [Database.Row] in
@@ -201,7 +200,7 @@ import Versioning
         #expect(database.connection.withLock { connection in connection.fetch(Person.self, id: UUID()) } == nil)
         // A tombstone, which is not a failure and is left as it is.
         var tombstone: Database.Row = try Database.Row(person)
-        tombstone.value = nil
+        tombstone.ours = Database.Row.tombstone
         try database.insert(tombstone, into: "Person")
         #expect(database.connection.withLock { connection in connection.fetch(Person.self, id: person.id) } == nil)
         let stored: Database.Row? = try database.fetch(id: tombstone.id, in: "Person")
@@ -265,7 +264,7 @@ import Versioning
         let schema: UUID = try Database.schemas[type: Person.self].id
         #expect(stored.schema == schema)
         #expect(try stored.decode(Person.self) == person)
-        #expect(stored.tag == nil && stored.base == nil)
+        #expect(stored.tag == nil && stored.theirs == nil)
     }
 
     @Test func insertingKeepsFieldsTheAppLacksAndTheSyncState() throws {
@@ -276,8 +275,7 @@ import Versioning
             isActive: person.isActive, createdAt: person.createdAt, color: "red"
         )
         // As a sync download writes it: the server's value, its tag, and no schema.
-        var downloaded: Database.Row = try Database.Row(newer)
-        downloaded.tag = Data([1])
+        let downloaded: Database.Row = try Database.Row(synced: newer, tag: Data([1]))
         try database.insert(downloaded, into: "Person")
 
         var edited: Person = person
@@ -292,7 +290,7 @@ import Versioning
         #expect(stored.schema == nil)
         // Still tied to the server's version, and now an edit to upload.
         #expect(stored.tag == Data([1]))
-        #expect(stored.base == downloaded.value)
+        #expect(stored.theirs == downloaded.value)
         #expect(stored.needsUpload)
     }
 
@@ -310,7 +308,7 @@ import Versioning
         let database: Database = try Database()
         let person: Person = SQLTests.person
         var tombstone: Database.Row = try Database.Row(person)
-        tombstone.value = nil
+        tombstone.ours = Database.Row.tombstone
         tombstone.failure = .deletedOnServer
         try database.insert(tombstone, into: "Person")
         try database.connection.withLock { connection in try connection.insert(person) }
@@ -323,14 +321,13 @@ import Versioning
         let database: Database = try Database()
         let person: Person = SQLTests.person
         // In sync with the server.
-        var synced: Database.Row = try Database.Row(person)
-        synced.tag = Data([1])
+        let synced: Database.Row = try Database.Row(synced: person, tag: Data([1]))
         try database.insert(synced, into: "Person")
         try database.transaction { (connection: inout Database.Connection) in try connection.delete(Person.self, id: person.id) }
         let stored: Database.Row = try #require(try database.fetch(id: synced.id, in: "Person"))
         #expect(stored.isDeleted)
         #expect(stored.tag == Data([1]))
-        #expect(stored.base == synced.value)
+        #expect(stored.theirs == synced.value)
         #expect(stored.needsUpload)
         #expect(database.connection.withLock { connection in connection.fetch(Person.self, id: person.id) } == nil)
         // Deleting again writes nothing.
@@ -384,17 +381,15 @@ import Versioning
         #expect(stored?.schema == schema)
     }
 
-    @Test func insertingOverALocalEditKeepsTheServersVersionAsTheBase() throws {
+    @Test func insertingOverALocalEditKeepsTheServersVersion() throws {
         let database: Database = try Database()
         let person: Person = SQLTests.person
-        var server: Database.Row = try Database.Row(person)
-        server.tag = Data([1])
-        // Edited here since it synced: base is the server's version.
+        let server: Database.Row = try Database.Row(synced: person, tag: Data([1]))
+        // Edited here since it synced: ours over the server's version.
         var first: Person = person
         first.age = 37
-        var edited: Database.Row = try Database.Row(first)
-        edited.base = server.value
-        edited.tag = server.tag
+        var edited: Database.Row = server
+        edited.ours = try JSONBEncoder().encode(first)
         try database.insert(edited, into: "Person")
 
         var second: Person = first
@@ -402,29 +397,27 @@ import Versioning
         try database.transaction { (connection: inout Database.Connection) in try connection.insert(second) }
         let stored: Database.Row = try #require(try database.fetch(id: server.id, in: "Person"))
         #expect(try stored.decode(Person.self) == second)
-        #expect(stored.base == server.value)
+        #expect(stored.theirs == server.value)
         #expect(stored.tag == server.tag)
     }
 
     @Test func insertingBackTheServersVersionIsInSync() throws {
         let database: Database = try Database()
         let person: Person = SQLTests.person
-        var server: Database.Row = try Database.Row(person)
-        server.tag = Data([1])
+        let server: Database.Row = try Database.Row(synced: person, tag: Data([1]))
         var edited: Person = person
         edited.age = 37
-        var local: Database.Row = try Database.Row(edited)
-        local.base = server.value
-        local.tag = server.tag
+        var local: Database.Row = server
+        local.ours = try JSONBEncoder().encode(edited)
         try database.insert(local, into: "Person")
         // Undoing the edit leaves nothing to upload.
         try database.transaction { (connection: inout Database.Connection) in try connection.insert(person) }
         let stored: Database.Row = try #require(try database.fetch(id: server.id, in: "Person"))
-        #expect(stored.base == nil)
+        #expect(stored.ours == nil)
         #expect(!stored.needsUpload)
     }
 
-    @Test func insertingAgainBeforeSyncingKeepsNoBase() throws {
+    @Test func insertingAgainBeforeSyncingKeepsNoServerVersion() throws {
         let database: Database = try Database()
         let person: Person = SQLTests.person
         try database.transaction { (connection: inout Database.Connection) in try connection.insert(person) }
@@ -432,25 +425,23 @@ import Versioning
         edited.age = 37
         try database.transaction { (connection: inout Database.Connection) in try connection.insert(edited) }
         let stored: Database.Row = try #require(try database.fetch(id: try JSONRepresentation(person.id), in: "Person"))
-        #expect(stored.base == nil && stored.tag == nil)
+        #expect(stored.theirs == nil && stored.tag == nil)
         #expect(try stored.decode(Person.self) == edited)
     }
 
-    @Test func deletingALocalEditKeepsTheServersVersionAsTheBase() throws {
+    @Test func deletingALocalEditKeepsTheServersVersion() throws {
         let database: Database = try Database()
         let person: Person = SQLTests.person
-        var server: Database.Row = try Database.Row(person)
-        server.tag = Data([1])
+        let server: Database.Row = try Database.Row(synced: person, tag: Data([1]))
         var edited: Person = person
         edited.age = 37
-        var local: Database.Row = try Database.Row(edited)
-        local.base = server.value
-        local.tag = server.tag
+        var local: Database.Row = server
+        local.ours = try JSONBEncoder().encode(edited)
         try database.insert(local, into: "Person")
         try database.transaction { (connection: inout Database.Connection) in try connection.delete(Person.self, id: person.id) }
         let stored: Database.Row = try #require(try database.fetch(id: server.id, in: "Person"))
         #expect(stored.isDeleted)
-        #expect(stored.base == server.value)
+        #expect(stored.theirs == server.value)
         #expect(stored.tag == server.tag)
     }
 

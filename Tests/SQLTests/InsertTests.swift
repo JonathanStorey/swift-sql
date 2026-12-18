@@ -16,7 +16,7 @@ import Versioning
         #expect(try draft.decode(Person.self) == SQLTests.person)
         #expect(draft.schema == (try JSONSchema(for: Person.self)).id)
         #expect(draft.failure == nil)
-        #expect(draft.base == nil)
+        #expect(draft.theirs == nil)
         #expect(draft.tag == nil)
         // Nothing reaches the disk until commit.
         #expect(try database.fetch(id: id, in: "Person") == nil)
@@ -33,17 +33,17 @@ import Versioning
         context.delete(Person.self, id: SQLTests.person.id)
         let tombstone: Database.Row = try #require(try context.drafts.fetch(id: id, in: "Person"))
         #expect(tombstone.isDeleted)
-        #expect(tombstone.base == disk.value)
+        #expect(tombstone.theirs == disk.value)
         #expect(tombstone.schema == (try JSONSchema(for: Person.self)).id)
         // Nothing reaches the disk until commit.
         #expect(try database.fetch(id: id, in: "Person")?.value == disk.value)
         #expect(context.pending.withLock { $0 == nil })
 
-        // Inserting again brings it back, against the same base.
+        // Inserting again brings it back, against the same checkout.
         context.insert(SQLTests.person)
         let revived: Database.Row = try #require(try context.drafts.fetch(id: id, in: "Person"))
         #expect(try revived.decode(Person.self) == SQLTests.person)
-        #expect(revived.base == disk.value)
+        #expect(revived.theirs == disk.value)
     }
 
     @Test func deletingWhatWasNeverStored() throws {
@@ -52,7 +52,7 @@ import Versioning
         context.delete(Order.self, id: 7)
         let tombstone: Database.Row = try #require(try context.drafts.fetch(id: .number("7"), in: "Order"))
         #expect(tombstone.isDeleted)
-        #expect(tombstone.base == nil)
+        #expect(tombstone.theirs == nil)
     }
 
     @Test func insertingAgainReplacesTheDraft() throws {
@@ -78,7 +78,7 @@ import Versioning
         var edited: Person = SQLTests.person
         edited.nickname = "Countess"
         context.insert(edited)
-        #expect(try context.drafts.fetch(id: id, in: "Person")?.base == original.value)
+        #expect(try context.drafts.fetch(id: id, in: "Person")?.theirs == original.value)
 
         // The disk changes after checkout; the draft keeps the version it started from.
         var newer: Person = SQLTests.person
@@ -86,7 +86,7 @@ import Versioning
         try database.insert(try Database.Row(newer), into: "Person")
         edited.nickname = "Ada"
         context.insert(edited)
-        #expect(try context.drafts.fetch(id: id, in: "Person")?.base == original.value)
+        #expect(try context.drafts.fetch(id: id, in: "Person")?.theirs == original.value)
     }
 
     @Test func insertingResolvesAFailure() throws {
@@ -110,7 +110,7 @@ import Versioning
         context.insert(newer)
         let resolved: Database.Row = try #require(try context.drafts.fetch(id: id, in: "Person"))
         #expect(resolved.failure == nil)
-        #expect(resolved.base == disk.value)
+        #expect(resolved.theirs == disk.value)
     }
 
     @Test func databaseErrorsWaitForCommit() throws {
@@ -130,12 +130,17 @@ import Versioning
         row.failure = .recordTooLarge
         row.tag = Data([1, 2])
         row.schema = UUID()
+        // Every document column, each with its own bytes, so a swapped column shows.
+        row.theirs = Data([0x0C])
+        row.base = Data([0x1C, 0x00])
         try database.insert(row, into: "Person")
         let read: Database.Row = try #require(try database.fetch(id: row.id, in: "Person"))
         #expect(read.failure == .recordTooLarge)
         #expect(read.schema == row.schema)
         #expect(read.tag == row.tag)
-        #expect(read.value == row.value)
+        #expect(read.ours == row.ours)
+        #expect(read.theirs == row.theirs)
+        #expect(read.base == row.base)
         #expect(abs(read.modified.timeIntervalSince(row.modified)) < 0.001)
         #expect(Database.Failure(rawValue: "recordTooLarge") == .recordTooLarge)
     }
@@ -166,7 +171,7 @@ import Versioning
 
     // MARK: Deletes and inserts together
 
-    @Test func deletingAgainKeepsTheBase() throws {
+    @Test func deletingAgainKeepsTheCheckout() throws {
         let database: Database = try Database()
         let context: Database.Context = database.mainContext
         let id: Database.Row.ID = try JSONRepresentation(SQLTests.person.id)
@@ -181,10 +186,10 @@ import Versioning
         context.delete(Person.self, id: SQLTests.person.id)
         let tombstone: Database.Row = try #require(try context.drafts.fetch(id: id, in: "Person"))
         #expect(tombstone.isDeleted)
-        #expect(tombstone.base == original.value)
+        #expect(tombstone.theirs == original.value)
     }
 
-    @Test func deletingAnEditKeepsItsBase() throws {
+    @Test func deletingAnEditKeepsItsCheckout() throws {
         let database: Database = try Database()
         let context: Database.Context = database.mainContext
         let id: Database.Row.ID = try JSONRepresentation(SQLTests.person.id)
@@ -200,10 +205,10 @@ import Versioning
         context.delete(Person.self, id: SQLTests.person.id)
         let tombstone: Database.Row = try #require(try context.drafts.fetch(id: id, in: "Person"))
         #expect(tombstone.isDeleted)
-        #expect(tombstone.base == original.value)
+        #expect(tombstone.theirs == original.value)
     }
 
-    @Test func deletingAndInsertingByTurnsKeepsOneBase() throws {
+    @Test func deletingAndInsertingByTurnsKeepsOneCheckout() throws {
         let database: Database = try Database()
         let context: Database.Context = database.mainContext
         let id: Database.Row.ID = try JSONRepresentation(SQLTests.person.id)
@@ -216,12 +221,12 @@ import Versioning
             context.insert(person)
             let inserted: Database.Row = try #require(try context.drafts.fetch(id: id, in: "Person"))
             #expect(try inserted.decode(Person.self) == person)
-            #expect(inserted.base == original.value)
+            #expect(inserted.theirs == original.value)
 
             context.delete(Person.self, id: person.id)
             let deleted: Database.Row = try #require(try context.drafts.fetch(id: id, in: "Person"))
             #expect(deleted.isDeleted)
-            #expect(deleted.base == original.value)
+            #expect(deleted.theirs == original.value)
         }
         // The disk never changed.
         #expect(try database.fetch(id: id, in: "Person")?.value == original.value)
@@ -249,7 +254,7 @@ import Versioning
         let tombstone: Database.Row = try #require(try context.drafts.fetch(id: id, in: "Person"))
         #expect(tombstone.isDeleted)
         #expect(tombstone.failure == nil)
-        #expect(tombstone.base == disk.value)
+        #expect(tombstone.theirs == disk.value)
     }
 
     @Test func deletingWhatTheDiskAlreadyDeleted() throws {
@@ -257,13 +262,13 @@ import Versioning
         let context: Database.Context = database.mainContext
         let id: Database.Row.ID = try JSONRepresentation(SQLTests.person.id)
         var diskTombstone: Database.Row = try Database.Row(SQLTests.person)
-        diskTombstone.value = nil
+        diskTombstone.ours = Database.Row.tombstone
         try database.insert(diskTombstone, into: "Person")
 
         context.delete(Person.self, id: SQLTests.person.id)
         let tombstone: Database.Row = try #require(try context.drafts.fetch(id: id, in: "Person"))
         #expect(tombstone.isDeleted)
-        #expect(tombstone.base == nil)
+        #expect(tombstone.theirs == nil)
     }
 
     @Test func deletingTouchesOnlyItsId() throws {
@@ -296,7 +301,7 @@ import Versioning
         #expect(try database.fetch(id: id, in: "Person")?.isDeleted == false)
     }
 
-    @Test func concurrentInsertsAndDeletesShareOneBase() throws {
+    @Test func concurrentInsertsAndDeletesShareOneCheckout() throws {
         let database: Database = try Database()
         let contexts: [Database.Context] = [database.mainContext, try Database.Context(database)]
         let id: Database.Row.ID = try JSONRepresentation(SQLTests.person.id)
@@ -304,7 +309,7 @@ import Versioning
         try database.insert(original, into: "Person")
 
         // Both contexts read the container inside their own drafts' lock, from many threads at once. Locks are
-        // always taken drafts first, so this finishes; each context checks out the same base.
+        // always taken drafts first, so this finishes; each context checks out the same version.
         DispatchQueue.concurrentPerform(iterations: 200) { (index: Int) in
             let context: Database.Context = contexts[index % 2]
             if index % 3 == 0 {
@@ -317,7 +322,7 @@ import Versioning
         }
         for context: Database.Context in contexts {
             #expect(context.pending.withLock { $0 == nil })
-            #expect(try context.drafts.fetch(id: id, in: "Person")?.base == original.value)
+            #expect(try context.drafts.fetch(id: id, in: "Person")?.theirs == original.value)
         }
     }
 }

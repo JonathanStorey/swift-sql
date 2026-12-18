@@ -130,7 +130,7 @@ extension Database.Connection {
     /// inside ``Database/transaction(_:)``. A missing table means no rows rather than an error.
     mutating func fetch(id: Database.Row.ID, in table: String) throws -> Database.Row? {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
-        let sql: String = #"SELECT schema, modified, failure, value, base, tag FROM "\#(table)" WHERE id = ?1"#
+        let sql: String = #"SELECT schema, modified, failure, ours, theirs, base, tag FROM "\#(table)" WHERE id = ?1"#
         let statement: OpaquePointer
         do { statement = try self.statement(sql) }
         catch let error as DatabaseError where error.message.hasPrefix("no such table") { return nil }
@@ -207,11 +207,12 @@ extension Database.Connection {
     ///
     ///     try connection.insert(person)
     ///
-    /// The value is saved over the stored row by ``Database/Row/merging(_:)``, with the stored value as its base: the
-    /// lock is held, so that is exactly what it replaces, and the merge always fast-forwards. That keeps:
+    /// The value is saved over the stored row by ``Database/Row/merging(_:)``, as a draft that checked out the stored
+    /// value: the lock is held, so that is exactly what it replaces, and the merge always fast-forwards. That keeps:
     /// - fields the app's type does not know, such as a newer version's or the server's, when the stored row's schema
     ///   is not the app's, so the row keeps its own schema;
-    /// - the stored `tag`, with the server's version as `base`, so syncing sees an edit to upload.
+    /// - the server's version, `theirs` and its `tag`, with the value in `ours`, so syncing sees an edit to upload;
+    ///   a value equal to the server's leaves the row in sync.
     ///
     /// A value equal to the stored one writes nothing. A tombstone is brought back, and any failure clears.
     ///
@@ -232,7 +233,7 @@ extension Database.Connection {
                 id: try JSONRepresentation(value.id),
                 schema: schema.id,
                 modified: Date(),
-                value: try JSONBEncoder().encode(value)
+                ours: try JSONBEncoder().encode(value)
             )
         } catch {
             preconditionFailure("""
@@ -244,20 +245,20 @@ extension Database.Connection {
             try insert(incoming, into: table)
             return
         }
-        incoming.base = stored.value
+        incoming.theirs = stored.value
         // Not `stored.merging(incoming) ?? incoming`: nil means nothing to write.
         guard let written: Database.Row = try stored.merging(incoming) else { return }
         try insert(written, into: table)
     }
 
-    /// Deletes the model of `type` with `id` by leaving a tombstone, a row whose value is nil, so the deletion can
-    /// sync, as ``Database/Context/delete(_:id:)`` does. On a connection whose lock the caller holds, as inside
-    /// ``Database/transaction(_:)``.
+    /// Deletes the model of `type` with `id` by leaving a tombstone, a row whose `ours` is ``Database/Row/tombstone``,
+    /// so the deletion can sync, as ``Database/Context/delete(_:id:)`` does. On a connection whose lock the caller
+    /// holds, as inside ``Database/transaction(_:)``.
     ///
     ///     try connection.delete(Person.self, id: person.id)
     ///
     /// The tombstone is saved over the stored row by ``Database/Row/merging(_:)``, as ``insert(_:)`` saves a value: it
-    /// keeps the stored `tag`, with the server's version as `base`, so syncing sees a deletion to upload. A row that
+    /// keeps the server's version, `theirs` and its `tag`, so syncing sees a deletion to upload. A row that
     /// never synced is removed instead, as the server has nothing to delete. With no stored row, or one already
     /// deleted, it writes nothing.
     ///
@@ -269,7 +270,7 @@ extension Database.Connection {
         do {
             let schema: (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type) = try Database.schemas[type: type]
             table = schema.table
-            tombstone = Database.Row(id: try JSONRepresentation(id), schema: schema.id, modified: Date(), value: nil)
+            tombstone = Database.Row(id: try JSONRepresentation(id), schema: schema.id, modified: Date(), ours: Database.Row.tombstone)
         } catch {
             preconditionFailure("""
                 \(T.self) cannot be stored: \(error)
@@ -277,7 +278,7 @@ extension Database.Connection {
                 """)
         }
         guard let stored: Database.Row = try fetch(id: tombstone.id, in: table) else { return }
-        tombstone.base = stored.value
+        tombstone.theirs = stored.value
         guard let written: Database.Row = try stored.merging(tombstone) else { return }
         // A tombstone the server never saw has nothing to tell it, so the row itself goes, as saving does.
         if written.tag == nil { _ = try remove(id: written.id, from: table) }
@@ -289,9 +290,11 @@ extension Database.Connection {
     mutating func insert(_ row: Database.Row, into table: String) throws {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
         let sql: String = #"""
-            INSERT INTO "\#(table)" (id, schema, modified, failure, value, base, tag) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            INSERT INTO "\#(table)" (id, schema, modified, failure, ours, theirs, base, tag)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
             ON CONFLICT (id) DO UPDATE SET schema = excluded.schema, modified = excluded.modified,
-                failure = excluded.failure, value = excluded.value, base = excluded.base, tag = excluded.tag
+                failure = excluded.failure, ours = excluded.ours, theirs = excluded.theirs, base = excluded.base,
+                tag = excluded.tag
             """#
         let statement: OpaquePointer
         do { statement = try self.statement(sql) }
@@ -301,9 +304,9 @@ extension Database.Connection {
             let create: String = #"""
                 CREATE TABLE "\#(table)" (
                     id ANY PRIMARY KEY NOT NULL, schema BLOB, modified INTEGER NOT NULL,
-                    failure TEXT, value BLOB, base BLOB, tag BLOB
+                    failure TEXT, ours BLOB, theirs BLOB, base BLOB, tag BLOB
                 ) STRICT;
-                CREATE INDEX "\#(table).pending" ON "\#(table)" (modified) WHERE tag IS NULL OR base IS NOT NULL;
+                CREATE INDEX "\#(table).pending" ON "\#(table)" (modified) WHERE ours IS NOT NULL;
                 """#
             let created: Int32 = sqlite3_exec(handle, create, nil, nil, nil)
             guard created == SQLITE_OK else { throw DatabaseError(code: created, handle: handle) }
@@ -322,9 +325,10 @@ extension Database.Connection {
             row.failure.map { (failure: Database.Failure) -> Int32 in
                 sqlite3_bind_text(statement, 4, failure.rawValue, -1, transient)
             } ?? sqlite3_bind_null(statement, 4),
-            bind(row.value, to: statement, at: 5),
-            bind(row.base, to: statement, at: 6),
-            bind(row.tag, to: statement, at: 7),
+            bind(row.ours, to: statement, at: 5),
+            bind(row.theirs, to: statement, at: 6),
+            bind(row.base, to: statement, at: 7),
+            bind(row.tag, to: statement, at: 8),
         ]
         if let failed: Int32 = codes.first(where: { $0 != SQLITE_OK }) {
             throw DatabaseError(code: failed, handle: handle)
@@ -340,7 +344,7 @@ extension Database.Connection {
     /// deletion can sync; removing is for rows that are finished with, such as saved drafts.
     fileprivate mutating func remove(id: Database.Row.ID, from table: String) throws -> Database.Row? {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
-        let sql: String = #"DELETE FROM "\#(table)" WHERE id = ?1 RETURNING schema, modified, failure, value, base, tag"#
+        let sql: String = #"DELETE FROM "\#(table)" WHERE id = ?1 RETURNING schema, modified, failure, ours, theirs, base, tag"#
         let statement: OpaquePointer
         do { statement = try self.statement(sql) }
         catch let error as DatabaseError where error.message.hasPrefix("no such table") { return nil }
@@ -363,7 +367,7 @@ extension Database.Connection {
     /// Saving reads a context's drafts table by table with it.
     mutating func fetch(in table: String) throws -> [Database.Row] {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
-        let sql: String = #"SELECT schema, modified, failure, value, base, tag, id FROM "\#(table)""#
+        let sql: String = #"SELECT schema, modified, failure, ours, theirs, base, tag, id FROM "\#(table)""#
         let statement: OpaquePointer
         do { statement = try self.statement(sql) }
         catch let error as DatabaseError where error.message.hasPrefix("no such table") { return [] }
@@ -372,7 +376,7 @@ extension Database.Connection {
         var rows: [Database.Row] = []
         var stepped: Int32 = sqlite3_step(statement)
         while stepped == SQLITE_ROW {
-            rows.append(row(try rowID(statement, 6), from: statement))
+            rows.append(row(try rowID(statement, 7), from: statement))
             stepped = sqlite3_step(statement)
         }
         guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
@@ -389,9 +393,10 @@ extension Database.Connection {
         if let stored: Database.Row = try fetch(id: draft.id, in: table) {
             written = try stored.merging(draft)
         } else {
-            // A new row, or one removed since the app checked it out. Its base is the server's version, which a row
-            // with no stored version has none of, and a failure stamped on the draft is not the disk's.
+            // A new row, or one removed since the app checked it out. Its `theirs` is the server's version, which a
+            // row with no stored version has none of, and a failure stamped on the draft is not the disk's.
             var fresh: Database.Row = draft
+            fresh.theirs = nil
             fresh.base = nil
             fresh.failure = nil
             written = fresh
@@ -482,7 +487,7 @@ private func blob(_ statement: OpaquePointer?, _ column: Int32) -> Data? {
 }
 
 /// The row with `id` from the current result of `statement`, whose columns are, in order:
-/// schema, modified, failure, value, base, tag.
+/// schema, modified, failure, ours, theirs, base, tag.
 private func row(_ id: Database.Row.ID, from statement: OpaquePointer?) -> Database.Row {
     // A schema is 16 bytes of `uuid_t`; anything else was not written here and is treated as unknown.
     let schema: UUID? = blob(statement, 0).flatMap { (bytes: Data) -> UUID? in
@@ -498,8 +503,9 @@ private func row(_ id: Database.Row.ID, from statement: OpaquePointer?) -> Datab
         schema: schema,
         modified: Date(timeIntervalSince1970: Double(milliseconds) / 1000),
         failure: failure,
-        value: blob(statement, 3),
-        base: blob(statement, 4),
-        tag: blob(statement, 5)
+        ours: blob(statement, 3),
+        theirs: blob(statement, 4),
+        base: blob(statement, 5),
+        tag: blob(statement, 6)
     )
 }
