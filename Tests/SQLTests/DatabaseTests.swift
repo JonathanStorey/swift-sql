@@ -187,7 +187,7 @@ import Versioning
         try database.insert(row, into: "Person")
         let fetched: Person? = try database.connection.withLock { connection in try connection.fetch(Person.self, id: person.id) }
         #expect(fetched == person)
-        // It encodes back to the same bytes, so the app's schema describes it.
+        // The type reads every key, so the app's schema describes it.
         let stored: Database.Row? = try database.fetch(id: row.id, in: "Person")
         let schema: UUID = try Database.schema(for: Person.self).id
         #expect(stored?.schema == schema)

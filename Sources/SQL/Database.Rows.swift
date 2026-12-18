@@ -141,15 +141,15 @@ extension Database.Connection {
     ///
     /// A row's `schema`
     /// means a schema that fully describes its value: saving carries forward the fields of a row whose schema is not
-    /// the app's, so the app's schema is stamped only when the app would write the value back unchanged.
+    /// the app's, so the app's schema is stamped only when the type reads every key of the value.
     ///
     /// | Stored row | Returns | Writes |
     /// |---|---|---|
     /// | No table, no row, or a tombstone | nil | nothing |
     /// | The app's schema | the model | nothing |
     /// | Another schema or none, and it does not decode | nil | ``Database/Failure/schemaMismatch`` |
-    /// | Another schema or none, and it encodes back to the same bytes | the model | the app's schema |
-    /// | Another schema or none, and it encodes back differently | the model | nothing; saving carries its fields |
+    /// | Another schema or none, and the type reads every key | the model | the app's schema |
+    /// | Another schema or none, with a key the type does not read | the model | nothing; saving carries its fields |
     ///
     /// A row whose server version moved on under an edit made here, ``Database/Row/needsMerge``, is merged first, and
     /// the merge is written. A merge that fails is stamped instead, and this device's version is returned, so the app

@@ -175,8 +175,11 @@ extension Database.Row {
     /// 1. A merge the server left waiting, ``needsMerge``, is settled by the type's merge, this device winning each
     ///    conflict. A merge that fails is stamped on the row, which keeps this device's version.
     /// 2. The value is decoded. A row with the app's schema decodes straight away; any other is stamped with the
-    ///    app's schema only when it encodes back to the same bytes, as a row's `schema` means one that fully
-    ///    describes its value, so saving carries forward the fields of a row whose schema is not the app's.
+    ///    app's schema when the type reads every key of every object in it, as a row's `schema` means one that fully
+    ///    describes its value, so saving carries forward the fields of a row whose schema is not the app's. Key
+    ///    order and number spelling do not matter, so a server's JSON settles as the app's own does. The check
+    ///    counts keys, so a hand-written `init(from:)` that reads one key twice, after another key, could hide a
+    ///    field the type lacks in the same object; saving would then drop that field.
     /// 3. A value that does not decode is stamped ``Database/Failure/schemaMismatch``, and one that does clears that
     ///    stamp, unless a failed merge stamped its own.
     ///
@@ -196,11 +199,11 @@ extension Database.Row {
             if schema == entry.id {
                 model = try JSONBDecoder().decode(type, from: value)
             } else {
-                // Encoding again can give the same bytes only when the type read every key, so a row with fields
-                // the app lacks, such as a newer version's or the server's, skips the encode.
+                // A row with fields the app lacks, such as a newer version's or the server's, stays unstamped, so
+                // saving carries them forward.
                 let checked: (value: T, readsEveryKey: Bool) = try JSONBDecoder().decode(type, checking: value)
                 model = checked.value
-                if checked.readsEveryKey, (try? JSONBEncoder().encode(checked.value)) == value { schema = entry.id }
+                if checked.readsEveryKey { schema = entry.id }
             }
             if merged, failure == .schemaMismatch { failure = nil }
             return model

@@ -101,6 +101,21 @@ import Versioning
         #expect(try database.fetch(id: id, in: "Person")?.theirs == encoded(person))
     }
 
+    @Test func aServersSpellingOfTheAppsFieldsSettles() throws {
+        let database: Database = try Database()
+        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.register(Tally.self) }
+        // Keys out of the app's order, and a whole number spelled as a decimal: the same fields, other bytes.
+        let text: String = #"{"views":3.0,"title":"Title","id":1}"#
+        try database.transaction { (connection: inout Database.Connection) -> Void in
+            try connection.insert(json: text, id: key, tag: Data([1]), type: table)
+        }
+        let row: Database.Row = try #require(try stored(in: database))
+        #expect(try row.theirs != encoded(original))
+        #expect(row.schema == (try Database.schema(for: Tally.self).id))
+        #expect(row.failure == nil)
+        #expect(try fetch(in: database) == original)
+    }
+
     @Test func aTypeTheAppDoesNotHaveIsStoredWhole() throws {
         let database: Database = try Database()
         let text: String = #"{"id":1,"name":"Urgent","color":"red"}"#

@@ -37,8 +37,9 @@ public struct JSONBDecoder {
     ///     let (model, readsEveryKey) = try JSONBDecoder().decode(Person.self, checking: blob)
     ///
     /// When it did not, the JSONB holds something the type would not write back, such as a field a newer version
-    /// added, so encoding the model again cannot give the same bytes. When it did, the bytes may still differ, as
-    /// in number spelling or key order, or a key read twice counted twice: only encoding again can tell.
+    /// added. When it did, the type describes every field, whatever the key order or number spelling. Keys are
+    /// counted, once each unless read again after another key, so a type that rereads a key that way could hide an
+    /// unknown one in the same object.
     func decode<T: Decodable>(_ type: T.Type, checking data: Data) throws -> (value: T, readsEveryKey: Bool) {
         try data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) throws -> (value: T, readsEveryKey: Bool) in
             try decode(type, checking: bytes)
