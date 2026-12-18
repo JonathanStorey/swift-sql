@@ -175,7 +175,7 @@ extension Database.Connection {
         var found: T? = nil
         var read: Database.Row? = nil
         let app: UUID = schema.id
-        try withRow(id: key, in: schema.table) { (statement: OpaquePointer) -> Void in
+        _ = try withRow(id: key, in: schema.table) { (statement: OpaquePointer) -> Void in
             if isSettled(statement, as: app) {
                 // A deletion made here, or none on either side.
                 guard let bytes: UnsafeRawBufferPointer = value(statement) else { return }
