@@ -69,6 +69,8 @@ extension Database {
                 // statement is dropped and compiled again on next use.
                 for statement: OpaquePointer in connection.statements.values { sqlite3_finalize(statement) }
                 connection.statements = [:]
+                // A type registered inside the transaction had its rows settled, and they are not anymore.
+                connection.schemas = [:]
                 throw error
             }
         }
@@ -132,7 +134,12 @@ extension Database.Connection {
     ///
     ///     let person: Person? = try connection.fetch(Person.self, id: id)
     ///
-    /// This is where a stored row first meets the app's type, so it is where rows are validated. A row's `schema`
+    /// The first fetch, insert, or delete of a type on a connection registers it, as ``register(_:)`` does, settling
+    /// its table; after that every write here settles its row, so a fetch normally only reads, straight from SQLite's
+    /// buffer. A row that arrives unsettled anyway, such as one another process wrote, is reconciled by
+    /// ``Database/Row/reconcile(as:using:)`` as below, and written, so the next fetch takes the fast path.
+    ///
+    /// A row's `schema`
     /// means a schema that fully describes its value: saving carries forward the fields of a row whose schema is not
     /// the app's, so the app's schema is stamped only when the app would write the value back unchanged.
     ///
@@ -144,10 +151,10 @@ extension Database.Connection {
     /// | Another schema or none, and it encodes back to the same bytes | the model | the app's schema |
     /// | Another schema or none, and it encodes back differently | the model | nothing; saving carries its fields |
     ///
-    /// A row whose server version moved on under an edit made here, ``Database/Row/needsMerge``, is merged first by
-    /// ``Database/Row/merge(as:using:)``, now that its type is known, and the merge is written. A merge that fails is
-    /// stamped instead, and this device's version is returned, so the app still reads what it wrote; the merge is
-    /// tried again on every fetch until the app resolves it, by inserting or deleting.
+    /// A row whose server version moved on under an edit made here, ``Database/Row/needsMerge``, is merged first, and
+    /// the merge is written. A merge that fails is stamped instead, and this device's version is returned, so the app
+    /// still reads what it wrote; the merge is tried again on every fetch until the app resolves it, by inserting or
+    /// deleting.
     ///
     /// A row stamped ``Database/Failure/schemaMismatch`` is decoded again on every fetch, so a newer version of the
     /// app reads it, and the stamp is cleared once it decodes. Any other failure leaves the value readable. Besides a
@@ -158,16 +165,12 @@ extension Database.Connection {
     /// programmer error and traps.
     /// - Throws: A database error, such as an I/O error, a corrupt file, or a closed database.
     public mutating func fetch<T: Codable & Identifiable & SendableMetatype>(_ type: T.Type, id: T.ID) throws -> T? where T.ID: Encodable {
-        let schema: (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type, merge: DefaultMerge<JSONRepresentation>)
+        let schema: Database.Schema = try self.schema(for: type)
         let key: Database.Row.ID
         do {
-            schema = try Database.schemas[type: type]
             key = try Database.Row.ID(id: id)
         } catch {
-            preconditionFailure("""
-                \(type) cannot be stored: \(error)
-                Stored enums must be raw-value enums that conform to CaseIterable, and dictionaries must be keyed by String.
-                """)
+            preconditionFailure("The id of \(type) cannot be stored: \(error)")
         }
 
         // One read of the row. A settled row, the app's own schema with no failure and no merge waiting, decodes
@@ -197,41 +200,13 @@ extension Database.Connection {
             stored = row(key, from: statement)
         }
 
-        // The merge and stamps to write, if any differ from the stored row.
-        var stamped: Database.Row = stored
-        // Whether no merge is left waiting; a failed one keeps its own failure stamped.
-        var merged: Bool = true
-        if stored.needsMerge {
-            do throws(Database.Failure) { try stamped.merge(as: type, using: schema.merge) }
-            catch { stamped.failure = error; merged = false }
-        }
-
-        let model: T?
-        if let value: Data = stamped.value {
-            do {
-                if stamped.schema == schema.id {
-                    // The fast path, for every row this app wrote or already validated.
-                    model = try JSONBDecoder().decode(type, from: value)
-                } else {
-                    // Encoding again can give the same bytes only when the type read every key, so a row with
-                    // fields the app lacks, such as a newer version's or the server's, skips the encode.
-                    let checked: (value: T, readsEveryKey: Bool) = try JSONBDecoder().decode(type, checking: value)
-                    model = checked.value
-                    if checked.readsEveryKey, (try? JSONBEncoder().encode(checked.value)) == value { stamped.schema = schema.id }
-                }
-                if merged, stamped.failure == .schemaMismatch { stamped.failure = nil }
-            } catch {
-                model = nil
-                stamped.failure = .schemaMismatch
-            }
-        } else {
-            model = nil
-        }
-
-        if stamped != stored {
+        // Anything else is reconciled, and written when that changed it, so the next read takes the fast path.
+        var settled: Database.Row = stored
+        let model: T? = settled.reconcile(as: type, using: schema)
+        if settled != stored {
             // A merge of two deletions leaves nothing to keep.
-            if stamped.ours == nil && stamped.theirs == nil { _ = try remove(id: stamped.id, from: schema.table) }
-            else { try insert(stamped, into: schema.table) }
+            if settled.ours == nil && settled.theirs == nil { _ = try remove(id: settled.id, from: schema.table) }
+            else { try insert(settled, into: schema.table) }
         }
         return model
     }
@@ -241,7 +216,7 @@ extension Database.Connection {
     ///
     ///     try connection.insert(person)
     ///
-    /// The value is saved over the stored row by ``Database/Row/merging(_:)``, as a draft that checked out the stored
+    /// The value is saved over the stored row by ``Database/Row/merging(_:using:)``, as a draft that checked out the stored
     /// value: the lock is held, so that is exactly what it replaces, and the merge always fast-forwards. That keeps:
     /// - fields the app's type does not know, such as a newer version's or the server's, when the stored row's schema
     ///   is not the app's, so the row keeps its own schema;
@@ -257,11 +232,10 @@ extension Database.Connection {
     /// - Throws: ``Database/Failure/schemaMismatch`` when the carried value does not decode as `T`, or a database
     ///   error, so a transaction rolls back.
     public mutating func insert<T: Codable & Identifiable & SendableMetatype>(_ model: T) throws where T.ID: Encodable {
+        let schema: Database.Schema = try self.schema(for: T.self)
+        let table: String = schema.table
         var incoming: Database.Row
-        let table: String
         do {
-            let schema: (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type, merge: DefaultMerge<JSONRepresentation>) = try Database.schemas[type: T.self]
-            table = schema.table
             incoming = Database.Row(
                 id: try Database.Row.ID(id: model.id),
                 schema: schema.id,
@@ -269,10 +243,7 @@ extension Database.Connection {
                 ours: try JSONBEncoder().encode(model)
             )
         } catch {
-            preconditionFailure("""
-                \(T.self) cannot be stored: \(error)
-                Stored enums must be raw-value enums that conform to CaseIterable, and dictionaries must be keyed by String.
-                """)
+            preconditionFailure("A \(T.self) or its id cannot be stored: \(error)")
         }
         // A settled row, the app's own schema with no failure and no merge waiting, always fast-forwards: the value
         // is compared in place, and only `ours` and `modified` are written, `ours` clearing when the value is the
@@ -296,7 +267,7 @@ extension Database.Connection {
         }
         // A draft that checked out exactly what is stored, as the lock is held.
         incoming.theirs = stored?.value
-        try merge(incoming, over: stored, into: table)
+        try merge(incoming, over: stored, into: table, using: schema)
     }
 
     /// Deletes the model of `type` with `id` by leaving a tombstone, a row whose `ours` is ``Database/Row/tombstone``,
@@ -305,7 +276,7 @@ extension Database.Connection {
     ///
     ///     try connection.delete(Person.self, id: person.id)
     ///
-    /// The tombstone is saved over the stored row by ``Database/Row/merging(_:)``, as ``insert(_:)`` saves a value: it
+    /// The tombstone is saved over the stored row by ``Database/Row/merging(_:using:)``, as ``insert(_:)`` saves a value: it
     /// keeps the server's version, `theirs` and its `tag`, so syncing sees a deletion to upload. A row that
     /// never synced is removed instead, as the server has nothing to delete. With no stored row, or one already
     /// deleted, it writes nothing.
@@ -313,17 +284,13 @@ extension Database.Connection {
     /// A type with no schema, or an id that cannot encode, is a programmer error and traps.
     /// - Throws: A database error, so a transaction rolls back.
     public mutating func delete<T: Codable & Identifiable & SendableMetatype>(_ type: T.Type, id: T.ID) throws where T.ID: Encodable {
+        let schema: Database.Schema = try self.schema(for: type)
+        let table: String = schema.table
         var tombstone: Database.Row
-        let table: String
         do {
-            let schema: (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type, merge: DefaultMerge<JSONRepresentation>) = try Database.schemas[type: type]
-            table = schema.table
             tombstone = Database.Row(id: try Database.Row.ID(id: id), schema: schema.id, modified: Date(), ours: Database.Row.tombstone)
         } catch {
-            preconditionFailure("""
-                \(T.self) cannot be stored: \(error)
-                Stored enums must be raw-value enums that conform to CaseIterable, and dictionaries must be keyed by String.
-                """)
+            preconditionFailure("The id of \(type) cannot be stored: \(error)")
         }
         // A settled row, as in `insert(_:)`: a tombstone where the server has a version to delete, and nothing at
         // all for a row the server never had. Any other row is built from the same result and merged.
@@ -343,7 +310,7 @@ extension Database.Connection {
             return
         }
         tombstone.theirs = stored?.value
-        try merge(tombstone, over: stored, into: table)
+        try merge(tombstone, over: stored, into: table, using: schema)
     }
 
     // MARK: Syncing with a server
@@ -406,11 +373,10 @@ extension Database.Connection {
     /// every type. `limit` caps the rows read from each table, and the whole result; nil, or a negative limit, reads
     /// them all.
     ///
-    /// A row waiting to merge, ``Database/Row/needsMerge``, is merged first by ``Database/Row/merge(as:using:)``
-    /// when its type is registered, and the merge is written. One whose type is not registered yet is skipped, to
-    /// upload once it is; registering the types an app syncs at launch, with ``Database/register(_:)``, avoids that.
-    /// A merge that fails is stamped on the row, which is skipped, as is any row with a failure, until the app
-    /// resolves it. So a limit can return fewer rows than there are to upload.
+    /// It only reads. A row waiting to merge, ``Database/Row/needsMerge``, is skipped: its type is not registered on
+    /// this connection yet, as a registered type's rows merge as they download, and it uploads once the type is
+    /// registered, with ``register(_:)`` or by its first use. A row with a failure is skipped too, until the app
+    /// resolves it.
     /// - Throws: A ``DatabaseError`` for a table name that is empty, holds a double quote, or begins with `sqlite_` or `_`,
     ///   or a database error.
     public mutating func fetchPending(type: String? = nil, limit: Int? = nil) throws -> [(type: String, row: Database.Row)] {
@@ -424,11 +390,10 @@ extension Database.Connection {
             tables = try self.tables()
         }
 
-        // Read first, then merge, so no write happens while a statement is stepping. The partial index on `modified`
-        // holds exactly the rows with `ours`, already in order.
+        // The partial index on `modified` holds exactly the rows with `ours`, already in order.
         var found: [(type: String, row: Database.Row)] = []
         for table: String in tables {
-            let sql: String = #"SELECT schema, modified, failure, ours, theirs, base, tag, id FROM "\#(table)" WHERE ours IS NOT NULL AND failure IS NULL ORDER BY modified LIMIT ?1"#
+            let sql: String = #"SELECT schema, modified, failure, ours, theirs, base, tag, id FROM "\#(table)" WHERE ours IS NOT NULL AND failure IS NULL AND base IS NULL ORDER BY modified LIMIT ?1"#
             let statement: OpaquePointer
             do { statement = try self.statement(sql) }
             catch let error as DatabaseError where error.message.hasPrefix("no such table") { continue }
@@ -445,30 +410,7 @@ extension Database.Connection {
         }
         if tables.count > 1 { found.sort { $0.row.modified < $1.row.modified } }
         if let limit, limit >= 0, found.count > limit { found.removeLast(found.count - limit) }
-
-        var pending: [(type: String, row: Database.Row)] = []
-        pending.reserveCapacity(found.count)
-        for (table, stored) in found {
-            guard stored.needsMerge else {
-                pending.append((type: table, row: stored))
-                continue
-            }
-            guard let entry: (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type, merge: DefaultMerge<JSONRepresentation>) =
-                Database.schemas[table: table] else { continue }
-            var merged: Database.Row = stored
-            do throws(Database.Failure) {
-                try merged.merge(as: entry.type, using: entry.merge)
-            } catch {
-                merged.failure = error
-                try insert(merged, into: table)
-                continue
-            }
-            // A merge that settles on the server's version leaves nothing to upload.
-            if merged.ours == nil && merged.theirs == nil { _ = try remove(id: merged.id, from: table) }
-            else { try insert(merged, into: table) }
-            if merged.needsUpload { pending.append((type: table, row: merged)) }
-        }
-        return pending
+        return found
     }
 
     /// Records that the server accepted `row`, as ``fetchPending(type:limit:)`` returned it, and gave its new version
@@ -583,10 +525,15 @@ extension Database.Connection {
     /// Writes `theirs`, the server's version with `tag`, or nil for its deletion, under the row with `id` in `table`,
     /// by the rules of ``insert(json:id:tag:type:)``. Never merges.
     fileprivate mutating func receive(_ theirs: Data?, id: Database.Row.ID, tag: Data, in table: String) throws {
+        // A type registered on this connection settles as it downloads: merged, validated, and stamped in this one
+        // write. Any other waits as it is until its type is registered.
+        let schema: Database.Schema? = schemas.values.first { (schema: Database.Schema) -> Bool in schema.table == table }
         guard let stored: Database.Row = try fetch(id: id, in: table) else {
             // Nothing here: the server's version as it is, or nothing at all for a deletion.
             guard let theirs else { return }
-            try insert(Database.Row(id: id, schema: nil, modified: Date(), theirs: theirs, tag: tag), into: table)
+            var new: Database.Row = Database.Row(id: id, schema: nil, modified: Date(), theirs: theirs, tag: tag)
+            if let schema { new.reconcile(as: schema.type, using: schema) }
+            try insert(new, into: table)
             return
         }
         var written: Database.Row = stored
@@ -607,6 +554,7 @@ extension Database.Connection {
             written.base = stored.theirs ?? Database.Row.tombstone
         }
 
+        if let schema { written.reconcile(as: schema.type, using: schema) }
         if written.ours == nil && written.theirs == nil { _ = try remove(id: id, from: table) }
         else if written != stored { try insert(written, into: table) }
     }
@@ -712,22 +660,57 @@ extension Database.Connection {
         return rows
     }
 
+    /// Settles every row of `schema`'s table that may not be: stamped with another schema or none, waiting to merge,
+    /// or with a failure. Each is reconciled by ``Database/Row/reconcile(as:using:)`` and written when that changed
+    /// it. A partial index cannot name the schema, so this reads the whole table, but decodes only the rows it finds:
+    /// none, unless the type or its rows changed since the last launch.
+    mutating func reconcile(_ schema: Database.Schema) throws {
+        guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
+        let sql: String = #"SELECT schema, modified, failure, ours, theirs, base, tag, id FROM "\#(schema.table)" WHERE schema IS NOT ?1 OR base IS NOT NULL OR failure IS NOT NULL"#
+        // Read first, then write, so no write happens while the statement is stepping.
+        var unsettled: [Database.Row] = []
+        do {
+            let statement: OpaquePointer
+            do { statement = try self.statement(sql) }
+            catch let error as DatabaseError where error.message.hasPrefix("no such table") { return }
+            defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
+            let bound: Int32 = withUnsafeBytes(of: schema.id.uuid) { (bytes: UnsafeRawBufferPointer) -> Int32 in
+                sqlite3_bind_blob(statement, 1, bytes.baseAddress, 16, transient)
+            }
+            guard bound == SQLITE_OK else { throw DatabaseError(code: bound, handle: handle) }
+            var stepped: Int32 = sqlite3_step(statement)
+            while stepped == SQLITE_ROW {
+                unsettled.append(row(try rowID(statement, 7), from: statement))
+                stepped = sqlite3_step(statement)
+            }
+            guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
+        }
+        for stored: Database.Row in unsettled {
+            var settled: Database.Row = stored
+            settled.reconcile(as: schema.type, using: schema)
+            guard settled != stored else { continue }
+            // A merge of two deletions leaves nothing to keep.
+            if settled.ours == nil && settled.theirs == nil { _ = try remove(id: settled.id, from: schema.table) }
+            else { try insert(settled, into: schema.table) }
+        }
+    }
+
     /// Writes `draft`, a change made here, over `stored`, the row with its id in `table` as just fetched: the one
     /// write behind the typed ``insert(_:)`` and ``delete(_:id:)``, and the one a context's save will use.
     ///
-    ///     try connection.merge(draft, over: try connection.fetch(id: draft.id, in: table), into: table)
+    ///     try connection.merge(draft, over: try connection.fetch(id: draft.id, in: table), into: table, using: schema)
     ///
-    /// The draft is merged with `stored` by ``Database/Row/merging(_:)``, measured against `draft.theirs`, the
+    /// The draft is merged with `stored` by ``Database/Row/merging(_:using:)``, measured against `draft.theirs`, the
     /// version it checked out; written as it is when nothing is stored; or left alone when there is nothing to write.
     /// A tombstone the server never saw, or one it already has, removes the row instead, as there is nothing to tell
     /// it.
     /// - Throws: A ``Database/Failure`` before anything is written, such as a delete of a row edited since, or a
     ///   database error.
-    mutating func merge(_ draft: Database.Row, over stored: Database.Row?, into table: String) throws {
+    mutating func merge(_ draft: Database.Row, over stored: Database.Row?, into table: String, using schema: Database.Schema) throws {
         // Not `stored?.merging(draft) ?? draft`: a stored row that merges to nil means nothing to write, not the draft.
         let written: Database.Row?
         if let stored {
-            written = try stored.merging(draft)
+            written = try stored.merging(draft, using: schema)
         } else {
             // A new row, or one removed since the app checked it out. Its `theirs` is the server's version, which a
             // row with no stored version has none of, and a failure stamped on the draft is not the disk's.

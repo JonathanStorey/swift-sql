@@ -4,49 +4,41 @@ import Synchronization
 import Testing
 import Versioning
 
+/// A record with a counter that merges by adding both sides' changes, so a merge guided by the type is visible.
+struct Counter: Codable, Equatable, Identifiable {
+    struct Views: RawRepresentable, Codable, Equatable, Mergeable {
+        var rawValue: Int
+
+        func merging(with theirs: Views, from base: Views) throws(MergeConflict) -> Views {
+            try merging(with: theirs, from: base, using: .rawValue(.sum()))
+        }
+    }
+
+    var id: Int
+    var views: Views
+}
+
+/// Inferring a type's schema, and registering it on a connection, which settles its table.
 @Suite struct SchemasTests {
     @Test func tableNames() {
         #expect(Database.tableName(for: Person.self) == "Person")
         #expect(Database.tableName(for: Order.Line.self) == "Order.Line")
     }
 
-    // MARK: Kept for the process
-
-    @Test func registeringKeepsEachType() {
-        /// Types no other test touches, so this one alone registers them.
-        struct Shelf: Codable { var name: String }
-        struct Bin: Codable { var count: Int }
-        Database.register(Shelf.self, Bin.self)
-        // Registering again does nothing.
-        Database.register(Shelf.self)
-        let kept: [ObjectIdentifier: (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type, merge: DefaultMerge<JSONRepresentation>)] =
-            Database.schemas.withLock { $0 }
-        #expect(kept[ObjectIdentifier(Shelf.self)]?.table == Database.tableName(for: Shelf.self))
-        #expect(kept[ObjectIdentifier(Bin.self)]?.table == Database.tableName(for: Bin.self))
-    }
-
-    @Test func inferredOnceAndKept() throws {
+    @Test func inferred() throws {
         let schema: JSONSchema = try JSONSchema(for: Person.self)
-        let kept: (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type, merge: DefaultMerge<JSONRepresentation>) = try Database.schemas[type: Person.self]
-        #expect(kept.schema == schema)
-        #expect(kept.id == schema.id)
-        #expect(kept.table == "Person")
-        // Asked again, it is the kept one.
-        #expect(try Database.schemas[type: Person.self].id == kept.id)
-        #expect(Database.schemas.withLock { $0[ObjectIdentifier(Person.self)]?.id } == schema.id)
-    }
-
-    @Test func foundById() throws {
-        let kept: (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type, merge: DefaultMerge<JSONRepresentation>) = try Database.schemas[type: Order.self]
-        #expect(Database.schemas[id: kept.id]?.schema == kept.schema)
-        #expect(Database.schemas[id: UUID()] == nil)
+        let entry: Database.Schema = try Database.schema(for: Person.self)
+        #expect(entry.schema == schema)
+        #expect(entry.id == schema.id)
+        #expect(entry.table == "Person")
+        #expect(ObjectIdentifier(entry.type) == ObjectIdentifier(Person.self))
     }
 
     @Test func twoTypesOfOneShapeShareAnIdButNotATable() throws {
         struct Point: Codable { var x: Double; var y: Double }
         struct Size: Codable { var x: Double; var y: Double }
-        let point: (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type, merge: DefaultMerge<JSONRepresentation>) = try Database.schemas[type: Point.self]
-        let size: (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type, merge: DefaultMerge<JSONRepresentation>) = try Database.schemas[type: Size.self]
+        let point: Database.Schema = try Database.schema(for: Point.self)
+        let size: Database.Schema = try Database.schema(for: Size.self)
         #expect(point.id == size.id)
         #expect(point.table != size.table)
     }
@@ -54,6 +46,82 @@ import Versioning
     @Test func aChangedShapeHasANewId() throws {
         struct Version1: Codable { var name: String }
         struct Version2: Codable { var name: String; var age: Int? }
-        #expect(try Database.schemas[type: Version1.self].id != (try Database.schemas[type: Version2.self].id))
+        #expect(try Database.schema(for: Version1.self).id != (try Database.schema(for: Version2.self).id))
+    }
+
+    // MARK: Registering
+
+    /// The types registered on `database`'s connection.
+    func registered(in database: Database) -> [ObjectIdentifier: Database.Schema] {
+        database.connection.withLock { (connection: inout Database.Connection) -> [ObjectIdentifier: Database.Schema] in connection.schemas }
+    }
+
+    @Test func registeringKeepsEachTypeOnItsConnection() throws {
+        struct Shelf: Codable { var name: String }
+        struct Bin: Codable { var count: Int }
+        let database: Database = try Database()
+        try database.transaction { (connection: inout Database.Connection) -> Void in
+            try connection.register(Shelf.self, Bin.self)
+            // Registering again does nothing.
+            try connection.register(Shelf.self)
+        }
+        let kept: [ObjectIdentifier: Database.Schema] = registered(in: database)
+        #expect(kept.count == 2)
+        #expect(kept[ObjectIdentifier(Shelf.self)]?.table == Database.tableName(for: Shelf.self))
+        #expect(kept[ObjectIdentifier(Bin.self)]?.table == Database.tableName(for: Bin.self))
+        // Another database knows nothing of them.
+        #expect(registered(in: try Database()).isEmpty)
+    }
+
+    @Test func firstUseRegisters() throws {
+        let database: Database = try Database()
+        #expect(registered(in: database).isEmpty)
+        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.insert(SQLTests.person) }
+        #expect(registered(in: database)[ObjectIdentifier(Person.self)]?.id == (try Database.schema(for: Person.self).id))
+    }
+
+    @Test func aRolledBackRegistrationIsForgotten() throws {
+        struct Abandon: Error {}
+        let database: Database = try Database()
+        #expect(throws: Abandon.self) {
+            try database.transaction { (connection: inout Database.Connection) -> Void in
+                try connection.register(Person.self)
+                throw Abandon()
+            }
+        }
+        #expect(registered(in: database).isEmpty)
+    }
+
+    @Test func registeringSettlesTheTable() throws {
+        let database: Database = try Database()
+        let table: String = Database.tableName(for: Counter.self)
+        let schema: UUID = try Database.schema(for: Counter.self).id
+        func encoded(_ views: Int) throws -> Data { try JSONBEncoder().encode(Counter(id: 1, views: Counter.Views(rawValue: views))) }
+
+        // Written before the type was registered, as a download or another version of the app leaves them.
+        let unstamped: Database.Row = Database.Row(id: .number("1"), schema: nil, modified: Date(), theirs: try encoded(3), tag: Data([1]))
+        let waiting: Database.Row = Database.Row(
+            id: .number("2"), schema: nil, modified: Date(),
+            ours: try encoded(5), theirs: try encoded(4), base: try encoded(3), tag: Data([2])
+        )
+        let unreadable: Database.Row = Database.Row(
+            id: .number("3"), schema: nil, modified: Date(),
+            theirs: try JSONBEncoder().encode(try JSONRepresentation(parsing: #"{"id":3,"views":"many"}"#)), tag: Data([1])
+        )
+        let settled: Database.Row = Database.Row(id: .number("4"), schema: schema, modified: Date(timeIntervalSince1970: 1), theirs: try encoded(7), tag: Data([1]))
+        for row: Database.Row in [unstamped, waiting, unreadable, settled] { try database.insert(row, into: table) }
+
+        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.register(Counter.self) }
+
+        // Validated and stamped.
+        #expect(try database.fetch(id: .number("1"), in: table)?.schema == schema)
+        // Merged by the type's own rules, 3 → 5 here and 3 → 4 there, and ready to upload.
+        let merged: Database.Row = try #require(try database.fetch(id: .number("2"), in: table))
+        #expect(!merged.needsMerge && merged.needsUpload && merged.failure == nil)
+        #expect(try merged.decode(Counter.self).views.rawValue == 6)
+        // Stamped, so the app sees why it cannot read it.
+        #expect(try database.fetch(id: .number("3"), in: table)?.failure == .schemaMismatch)
+        // Untouched.
+        #expect(try database.fetch(id: .number("4"), in: table) == settled)
     }
 }

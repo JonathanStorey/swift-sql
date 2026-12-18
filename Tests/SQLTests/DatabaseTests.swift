@@ -189,7 +189,7 @@ import Versioning
         #expect(fetched == person)
         // It encodes back to the same bytes, so the app's schema describes it.
         let stored: Database.Row? = try database.fetch(id: row.id, in: "Person")
-        let schema: UUID = try Database.schemas[type: Person.self].id
+        let schema: UUID = try Database.schema(for: Person.self).id
         #expect(stored?.schema == schema)
         #expect(stored?.value == row.value)
         #expect(stored?.failure == nil)
@@ -255,7 +255,7 @@ import Versioning
         #expect(try database.connection.withLock { connection in try connection.fetch(Titled.self, id: person.id) }?.title == "Title")
         let cleared: Database.Row? = try database.fetch(id: row.id, in: table)
         #expect(cleared?.failure == nil)
-        let schema: UUID = try Database.schemas[type: Titled.self].id
+        let schema: UUID = try Database.schema(for: Titled.self).id
         #expect(cleared?.schema == schema)
     }
 
@@ -266,7 +266,7 @@ import Versioning
         let person: Person = SQLTests.person
         try database.connection.withLock { connection in try connection.insert(person) }
         let stored: Database.Row = try #require(try database.fetch(id: try JSONRepresentation(person.id), in: "Person"))
-        let schema: UUID = try Database.schemas[type: Person.self].id
+        let schema: UUID = try Database.schema(for: Person.self).id
         #expect(stored.schema == schema)
         #expect(try stored.decode(Person.self) == person)
         #expect(stored.tag == nil && stored.theirs == nil)
@@ -375,7 +375,7 @@ import Versioning
     @Test func aRowStampedWithTheAppsSchemaThatDoesNotDecodeIsStamped() throws {
         let database: Database = try Database()
         let person: Person = SQLTests.person
-        let schema: UUID = try Database.schemas[type: Titled.self].id
+        let schema: UUID = try Database.schema(for: Titled.self).id
         let table: String = Database.tableName(for: Titled.self)
         var row: Database.Row = try Database.Row(person)
         row.schema = schema

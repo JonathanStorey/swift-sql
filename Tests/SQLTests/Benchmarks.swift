@@ -107,7 +107,7 @@ struct Benchmarks {
     /// - the typed `fetch(_:id:)`, which decodes straight from SQLite's buffer for the column;
     /// - the full path it replaces: `fetch(id:in:)` builds a `Row`, copying every column, then its value decodes;
     /// - decoding the same JSONB from `Data`, with no database at all;
-    /// - looking up the type's schema entry in `Database.schemas`;
+    /// - finding the type's registered schema on the connection, `schema(for:)`;
     /// - building the statement's SQL and finding it among the kept statements.
     @Test func fetchPerson() throws {
         let database: Database = try Database()
@@ -146,8 +146,8 @@ struct Benchmarks {
         let decode: Double = try nanoseconds(20) {
             for value: Data in values { sink &+= try JSONBDecoder().decode(Person.self, from: value).age }
         } / Double(count)
-        let schema: Double = try nanoseconds(100_000) {
-            sink &+= try Database.schemas[type: Person.self].table.utf8.count
+        let schema: Double = try database.connection.withLock { (connection: inout Database.Connection) throws -> Double in
+            try nanoseconds(100_000) { sink &+= try connection.schema(for: Person.self).table.utf8.count }
         }
         let statement: Double = try database.connection.withLock { (connection: inout Database.Connection) throws -> Double in
             try nanoseconds(100_000) {
@@ -331,6 +331,83 @@ struct Benchmarks {
         #expect(sink > 0)
     }
 
+    // MARK: Registering a type
+
+    /// Times registering Person on a table of 10,000 rows, the once-per-launch pass that settles a table:
+    /// - when every row is already settled, as after any launch whose type did not change: a scan, no decoding;
+    /// - when no row is, as after the type changed or a batch downloaded before the type was known: every row is
+    ///   decoded, encoded again, and stamped;
+    /// - downloading a record as JSON text, in its own transaction, when the type is registered, which settles it as
+    ///   it is written, against the same download before registering, which stores it as it is.
+    @Test func registerPerson() throws {
+        let count: Int = 10_000
+        let people: [Person] = (0..<count).map { (_: Int) -> Person in
+            var person: Person = SQLTests.person
+            person.id = UUID()
+            return person
+        }
+        let table: String = Database.tableName(for: Person.self)
+        /// Forgets every registered type, as a new launch does.
+        func forget(_ database: Database) {
+            database.connection.withLock { (connection: inout Database.Connection) -> Void in connection.schemas = [:] }
+        }
+
+        let settled: Database = try Database()
+        try settled.transaction { (connection: inout Database.Connection) -> Void in
+            for person: Person in people { try connection.insert(person) }
+        }
+        let launch: Double = try nanoseconds(20) {
+            forget(settled)
+            try settled.transaction { (connection: inout Database.Connection) -> Void in try connection.register(Person.self) }
+        }
+
+        // Rows as a download leaves them for a type not registered yet: no schema.
+        let rows: [Database.Row] = try people.map { (person: Person) throws -> Database.Row in try Database.Row(synced: person, tag: Data([1])) }
+        let unsettled: Database = try Database()
+        let full: Double = try nanoseconds(3) {
+            forget(unsettled)
+            try unsettled.transaction { (connection: inout Database.Connection) -> Void in
+                for row: Database.Row in rows { try connection.insert(row, into: table) }
+            }
+            try unsettled.transaction { (connection: inout Database.Connection) -> Void in try connection.register(Person.self) }
+        }
+        // The same writes alone, to take out of the full pass.
+        let writes: Double = try nanoseconds(3) {
+            try unsettled.transaction { (connection: inout Database.Connection) -> Void in
+                for row: Database.Row in rows { try connection.insert(row, into: table) }
+            }
+        }
+
+        let texts: [String] = try people.prefix(1_000).map { (person: Person) throws -> String in
+            String(decoding: try JSONEncoder().encode(person), as: UTF8.self)
+        }
+        let keys: [Database.Row.ID] = try people.prefix(1_000).map { (person: Person) throws -> Database.Row.ID in try Database.Row.ID(id: person.id) }
+        let downloads: Database = try Database()
+        var next: Int = 0
+        /// Downloads the next of the thousand records again, with a new tag.
+        func download() throws {
+            let index: Int = next % texts.count
+            next += 1
+            try downloads.transaction { (connection: inout Database.Connection) -> Void in
+                try connection.insert(json: texts[index], id: keys[index], tag: Data([UInt8(truncatingIfNeeded: next)]), type: table)
+            }
+        }
+        // Every id stored once first, so both runs update rows that are there.
+        for _ in 0..<texts.count { try download() }
+        let raw: Double = try nanoseconds(10_000) { try download() }
+        try downloads.transaction { (connection: inout Database.Connection) -> Void in try connection.register(Person.self) }
+        let registered: Double = try nanoseconds(10_000) { try download() }
+
+        print("""
+            Register Person, \(count) rows
+              Launch, all settled    \(Int((launch / 1_000).rounded())) µs, \(Int((launch / Double(count)).rounded())) ns per row
+              Full reconcile         \(Int(((full - writes) / Double(count)).rounded())) ns per row
+            Download Person again, one transaction each
+              Not registered         \(Int(raw.rounded())) ns
+              Registered, settled    \(Int(registered.rounded())) ns
+            """)
+    }
+
     // MARK: Overheads
 
     /// Times what every operation pays around its own work:
@@ -345,11 +422,6 @@ struct Benchmarks {
         let transaction: Double = try nanoseconds(iterations) {
             try database.transaction { (_: inout Database.Connection) -> Void in }
         }
-        let schemaID: JSONSchema.ID = try Database.schemas[type: Person.self].id
-        let byID: Double = try nanoseconds(iterations) {
-            sink &+= Database.schemas[id: schemaID]?.table.utf8.count ?? 0
-        }
-        let known: Int = Database.schemas.withLock { $0.count }
         let uuidKey: Double = try nanoseconds(iterations) {
             if case .string(let text) = try JSONRepresentation(uuid) { sink &+= text.utf8.count }
         }
@@ -372,7 +444,6 @@ struct Benchmarks {
         print("""
             Overheads
               Empty transaction      \(Int(transaction.rounded())) ns
-              Schema by id           \(Int(byID.rounded())) ns, scanning \(known) types
               Key from a UUID id     \(Int(uuidKey.rounded())) ns, fast \(Int(uuidFast.rounded())) ns
               Key from an Int id     \(Int(intKey.rounded())) ns, fast \(Int(intFast.rounded())) ns
               Key from a String id   \(Int(stringKey.rounded())) ns, fast \(Int(stringFast.rounded())) ns
@@ -490,7 +561,7 @@ struct Benchmarks {
             try database.transaction { (connection: inout Database.Connection) in try connection.insert(person) }
         }
         // The same two inserts by the path before reading in place: build the stored Row, merge, write every column.
-        let entry: (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type, merge: DefaultMerge<JSONRepresentation>) = try Database.schemas[type: Person.self]
+        let entry: Database.Schema = try Database.schema(for: Person.self)
         let oldInsert: (Person) throws -> Void = { (value: Person) throws -> Void in
             try database.transaction { (connection: inout Database.Connection) in
                 var incoming: Database.Row = Database.Row(
@@ -498,7 +569,7 @@ struct Benchmarks {
                 )
                 let stored: Database.Row? = try connection.fetch(id: incoming.id, in: entry.table)
                 incoming.theirs = stored?.value
-                try connection.merge(incoming, over: stored, into: entry.table)
+                try connection.merge(incoming, over: stored, into: entry.table, using: entry)
             }
         }
         next = 0
