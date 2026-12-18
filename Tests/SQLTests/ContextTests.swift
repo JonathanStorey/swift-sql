@@ -6,7 +6,7 @@ import Versioning
 @Suite struct ContextTests {
     @Test func startsEmptyAndOpen() throws {
         let database: Database = try Database()
-        let context: Database.Context = try Database.Context(database)
+        let context: Database.Context = Database.Context(database)
         #expect(context.container === database)
         #expect(context.drafts !== database)
         #expect(context.drafts.isOpen)
@@ -17,7 +17,7 @@ import Versioning
         let context: Database.Context = database.mainContext
         #expect(database.mainContext === context)
         #expect(context.container === database)
-        #expect(try Database.Context(database) !== context)
+        #expect(Database.Context(database) !== context)
     }
 
     @Test func mainContextMakesNoCycle() throws {
@@ -37,16 +37,30 @@ import Versioning
         let context: Database.Context = try {
             let database: Database = try Database()
             weakDatabase = database
-            return try Database.Context(database)
+            return Database.Context(database)
         }()
         #expect(weakDatabase != nil)
         #expect(context.container.isOpen)
     }
 
+    @Test func separateContextReleasesItsDatabaseWithIt() throws {
+        weak var weakDatabase: Database? = nil
+        weak var weakContext: Database.Context? = nil
+        do {
+            let database: Database = try Database()
+            weakDatabase = database
+            let context: Database.Context = Database.Context(database)
+            weakContext = context
+            #expect(context.container === database)
+        }
+        #expect(weakDatabase == nil)
+        #expect(weakContext == nil)
+    }
+
     @Test func eachContextHasItsOwnDrafts() throws {
         let database: Database = try Database()
-        let first: Database.Context = try Database.Context(database)
-        let second: Database.Context = try Database.Context(database)
+        let first: Database.Context = Database.Context(database)
+        let second: Database.Context = Database.Context(database)
         #expect(first.drafts !== second.drafts)
         #expect(first.drafts !== database.mainContext.drafts)
     }
