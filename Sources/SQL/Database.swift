@@ -18,7 +18,8 @@ import Versioning
 ///     let database: Database = try Database(at: URL.documentsDirectory.appending(path: "Store.sqlite"))
 ///     let scratch: Database = try Database()   // in memory
 public final class Database: Sendable {
-    /// An open SQLite connection, nil once closed, and the statements compiled on it, keyed by their SQL.
+    /// An open SQLite connection, nil once closed, the statements compiled on it, keyed by their SQL, and the types
+    /// registered on it.
     ///
     /// Reached only through the database's lock, which hands it out `inout`: to the database's own functions and to
     /// ``transaction(_:)``, where an app reads and writes models with ``fetch(_:id:)`` and ``insert(_:)``. Its methods
@@ -26,6 +27,8 @@ public final class Database: Sendable {
     public struct Connection {
         var handle: OpaquePointer?
         var statements: [String: OpaquePointer] = [:]
+        /// The schema of each type registered on this connection, keyed by the type: see ``register(_:)``.
+        var schemas: [ObjectIdentifier: Database.Schema] = [:]
     }
 
     /// The connection and its statements. Every statement runs while holding it.
