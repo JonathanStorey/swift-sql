@@ -151,9 +151,47 @@ struct Benchmarks {
         }
         let statement: Double = try database.connection.withLock { (connection: inout Database.Connection) throws -> Double in
             try nanoseconds(100_000) {
-                let sql: String = #"SELECT schema, failure IS NULL AND base IS NULL, ours, theirs FROM "\#(table)" WHERE id = ?1"#
+                let sql: String = #"SELECT schema, modified, failure, ours, theirs, base, tag FROM "\#(table)" WHERE id = ?1"#
                 if connection.statements[sql] != nil { sink &+= 1 }
             }
+        }
+
+        // The same rows in a table keyed by id alone, WITHOUT ROWID: one B-tree to search instead of the id's index
+        // and then the table. Inserting is timed too, since a clustered table moves whole rows when pages split.
+        let clustered: Database = try Database()
+        let created: Int32 = clustered.connection.withLock { (connection: inout Database.Connection) -> Int32 in
+            sqlite3_exec(connection.handle, #"""
+                CREATE TABLE "\#(table)" (
+                    id ANY PRIMARY KEY NOT NULL, schema BLOB, modified INTEGER NOT NULL,
+                    failure TEXT, ours BLOB, theirs BLOB, base BLOB, tag BLOB
+                ) STRICT, WITHOUT ROWID;
+                CREATE INDEX "\#(table).pending" ON "\#(table)" (modified) WHERE ours IS NOT NULL;
+                """#, nil, nil, nil)
+        }
+        #expect(created == SQLITE_OK)
+        try clustered.transaction { (connection: inout Database.Connection) -> Void in
+            for person: Person in people { try connection.insert(person) }
+        }
+        let clusteredFetch: Double = try nanoseconds(20) {
+            sink &+= try clustered.transaction { (connection: inout Database.Connection) throws -> Int in
+                var ages: Int = 0
+                for id: UUID in ids { ages &+= try connection.fetch(Person.self, id: id)?.age ?? 0 }
+                return ages
+            }
+        } / Double(count)
+        // New ids each run, 1,000 in one transaction, into tables that grow by 5,000 rows.
+        var inserts: [Double] = []
+        for target: Database in [database, clustered] {
+            inserts.append(try nanoseconds(1) {
+                let batch: [Person] = (0..<count).map { (_: Int) -> Person in
+                    var person: Person = SQLTests.person
+                    person.id = UUID()
+                    return person
+                }
+                try target.transaction { (connection: inout Database.Connection) -> Void in
+                    for person: Person in batch { try connection.insert(person) }
+                }
+            } / Double(count))
         }
 
         print("""
@@ -163,6 +201,9 @@ struct Benchmarks {
               Decode from Data       \(Int(decode.rounded())) ns
               Schema lookup          \(Int(schema.rounded())) ns
               Statement lookup       \(Int(statement.rounded())) ns
+              WITHOUT ROWID fetch    \(Int(clusteredFetch.rounded())) ns
+              Insert new, rowid      \(Int(inserts[0].rounded())) ns (includes making each model)
+              Insert new, no rowid   \(Int(inserts[1].rounded())) ns (includes making each model)
             """)
         #expect(sink > 0)
     }

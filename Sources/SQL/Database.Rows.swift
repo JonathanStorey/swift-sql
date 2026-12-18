@@ -142,15 +142,17 @@ extension Database.Connection {
                 """)
         }
 
-        // The fast path, for a row this app wrote or already validated, with no merge waiting and no failure: decoded
-        // straight from SQLite's buffer for the column, with no Row built and no bytes copied. Anything else, or a
-        // value that does not decode, takes the full path below, which reads the row again.
-        fast: do {
+        // One read of the row, by the same statement as `fetch(id:in:)`. The fast path, for a row this app wrote or
+        // already validated, with no failure and no merge waiting, decodes straight from SQLite's buffer for the
+        // column: no Row is built and no bytes are copied. Anything else builds the Row from the same result.
+        let stored: Database.Row
+        do {
             guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
-            let sql: String = #"SELECT schema, failure IS NULL AND base IS NULL, ours, theirs FROM "\#(schema.table)" WHERE id = ?1"#
+            let sql: String = #"SELECT schema, modified, failure, ours, theirs, base, tag FROM "\#(schema.table)" WHERE id = ?1"#
             let statement: OpaquePointer
             do { statement = try self.statement(sql) }
             catch let error as DatabaseError where error.message.hasPrefix("no such table") { return nil }
+            // Reset before any write below, so the read is finished; clearing frees the copied id.
             defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
             let bound: Int32 = try bind(key, to: statement, at: 1)
             guard bound == SQLITE_OK else { throw DatabaseError(code: bound, handle: handle) }
@@ -158,22 +160,24 @@ extension Database.Connection {
             if stepped == SQLITE_DONE { return nil }
             guard stepped == SQLITE_ROW else { throw DatabaseError(code: stepped, handle: handle) }
 
-            guard sqlite3_column_int(statement, 1) == 1,
-                  let stamped: UnsafeRawPointer = sqlite3_column_blob(statement, 0),
-                  sqlite3_column_bytes(statement, 0) == 16,
-                  withUnsafeBytes(of: schema.id.uuid, { (app: UnsafeRawBufferPointer) -> Bool in
-                      app.elementsEqual(UnsafeRawBufferPointer(start: stamped, count: 16))
-                  }) else { break fast }
-            // The value is `ours` when this device has a change, otherwise `theirs`.
-            let column: Int32 = sqlite3_column_type(statement, 2) == SQLITE_NULL ? 3 : 2
-            guard let start: UnsafeRawPointer = sqlite3_column_blob(statement, column) else { return nil }
-            let bytes: UnsafeRawBufferPointer = UnsafeRawBufferPointer(start: start, count: Int(sqlite3_column_bytes(statement, column)))
-            // A deletion made here.
-            if column == 2, bytes.count == 1, bytes[0] == Database.Row.tombstone[0] { return nil }
-            if let model: T = try? JSONBDecoder().decode(type, from: bytes) { return model }
+            fast: if sqlite3_column_type(statement, 2) == SQLITE_NULL, sqlite3_column_type(statement, 5) == SQLITE_NULL,
+                     sqlite3_column_bytes(statement, 0) == 16,
+                     let stamped: UnsafeRawPointer = sqlite3_column_blob(statement, 0),
+                     withUnsafeBytes(of: schema.id.uuid, { (app: UnsafeRawBufferPointer) -> Bool in
+                         memcmp(app.baseAddress, stamped, 16) == 0
+                     }) {
+                // The value is `ours` when this device has a change, otherwise `theirs`.
+                let column: Int32 = sqlite3_column_type(statement, 3) == SQLITE_NULL ? 4 : 3
+                let count: Int = Int(sqlite3_column_bytes(statement, column))
+                guard let start: UnsafeRawPointer = sqlite3_column_blob(statement, column) else { return nil }
+                // A deletion made here.
+                if column == 3, count == 1, start.load(as: UInt8.self) == Database.Row.tombstone[0] { return nil }
+                // A value that does not decode is stamped by the full path.
+                guard let model: T = try? JSONBDecoder().decode(type, from: UnsafeRawBufferPointer(start: start, count: count)) else { break fast }
+                return model
+            }
+            stored = row(key, from: statement)
         }
-
-        guard let stored: Database.Row = try fetch(id: key, in: schema.table) else { return nil }
 
         // The merge and stamps to write, if any differ from the stored row.
         var stamped: Database.Row = stored

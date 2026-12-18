@@ -490,7 +490,11 @@ import Versioning
 
     @Test func fastKeysMatchTheEncodersKeys() throws {
         struct Composite: Codable { var a: Int; var b: String }
-        #expect(try Database.Row.ID(id: SQLTests.person.id) == JSONRepresentation(SQLTests.person.id))
+        for uuid: UUID in [SQLTests.person.id, UUID(), UUID(), UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)),
+                           UUID(uuid: (255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255))] {
+            #expect(try Database.Row.ID(id: uuid) == .string(uuid.uuidString))
+            #expect(try Database.Row.ID(id: uuid) == JSONRepresentation(uuid))
+        }
         for integer: Int in [0, 42, -7, .max, .min] {
             #expect(try Database.Row.ID(id: integer) == JSONRepresentation(integer))
         }
