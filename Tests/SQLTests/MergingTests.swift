@@ -18,11 +18,15 @@ import Versioning
     /// The JSONB of `note`.
     func encoded(_ note: Note) throws -> Data { try JSONBEncoder().encode(note) }
 
-    /// A row of note 1 holding `value`, stamped with `Note`'s schema.
-    func row(_ value: Data?, base: Data? = nil, tag: Data? = nil) throws -> Database.Row {
+    /// What `ours` holds for a deletion made here.
+    let deleted: Data = Database.Row.tombstone
+
+    /// A row of note 1, stamped with `Note`'s schema. A draft has `ours`, the app's edit, and `theirs`, the version it
+    /// checked out; a stored row has `theirs` and `tag` for the server's version, and `ours` for a change made here.
+    func row(ours: Data? = nil, theirs: Data? = nil, tag: Data? = nil) throws -> Database.Row {
         Database.Row(
             id: .number("1"), schema: try Database.schemas[type: Note.self].id, modified: Date(),
-            value: value, base: base, tag: tag
+            ours: ours, theirs: theirs, tag: tag
         )
     }
 
@@ -34,19 +38,35 @@ import Versioning
         edited.title = "Edited"
         let b: Data = try encoded(edited)
         // Created here and never uploaded, or a new draft.
-        #expect(try row(a).status == .inserted)
-        // In sync: a nil base means the server has the value.
-        #expect(try row(a, tag: tag).status == .unmodified)
-        #expect(try row(nil, tag: tag).status == .unmodified)
+        #expect(try row(ours: a).status == .inserted)
+        // In sync: no change of its own, whatever the server has.
+        #expect(try row(theirs: a, tag: tag).status == .unmodified)
+        #expect(try row(tag: tag).status == .unmodified)
         // Edited or deleted since the server's version.
-        #expect(try row(b, base: a, tag: tag).status == .updated)
-        #expect(try row(nil, base: a, tag: tag).status == .deleted)
+        #expect(try row(ours: b, theirs: a, tag: tag).status == .updated)
+        #expect(try row(ours: deleted, theirs: a, tag: tag).status == .deleted)
         // A draft, measured against its checkout.
-        #expect(try row(b, base: a).status == .updated)
-        #expect(try row(nil, base: a).status == .deleted)
-        #expect(try row(a, base: a).status == .unmodified)
-        // A tombstone with no history at all.
-        #expect(try row(nil).status == .unmodified)
+        #expect(try row(ours: b, theirs: a).status == .updated)
+        #expect(try row(ours: deleted, theirs: a).status == .deleted)
+        #expect(try row(ours: a, theirs: a).status == .unmodified)
+        // A deletion with no history at all.
+        #expect(try row(ours: deleted).status == .unmodified)
+        // An edit made before the server moved is measured against the version it was made from.
+        var stored: Database.Row = try row(ours: b, theirs: try encoded(Note(id: 1, title: "Server", body: "Body", tags: ["a"])), tag: tag)
+        stored.base = a
+        #expect(stored.status == .updated)
+    }
+
+    @Test func valueIsOursOrTheirs() throws {
+        let a: Data = try encoded(original)
+        let b: Data = try encoded(Note(id: 1, title: "Edited", body: "Body", tags: ["a"]))
+        #expect(try row(theirs: a, tag: tag).value == a)
+        #expect(try row(ours: b, theirs: a, tag: tag).value == b)
+        #expect(try row(ours: deleted, theirs: a, tag: tag).value == nil)
+        #expect(try row(ours: deleted, theirs: a, tag: tag).isDeleted)
+        #expect(try row(tag: tag).isDeleted)
+        #expect(try !row(theirs: a, tag: tag).needsUpload)
+        #expect(try row(ours: b, theirs: a, tag: tag).needsUpload)
     }
 
     // MARK: Nothing to write
@@ -55,15 +75,15 @@ import Versioning
         let a: Data = try encoded(original)
         var edited: Note = original
         edited.body = "Theirs"
-        let draft: Database.Row = try row(a, base: a)
-        #expect(try row(a).merging(draft) == nil)
-        #expect(try row(try encoded(edited)).merging(draft) == nil)
-        #expect(try row(nil).merging(draft) == nil)
+        let draft: Database.Row = try row(ours: a, theirs: a)
+        #expect(try row(ours: a).merging(draft) == nil)
+        #expect(try row(ours: try encoded(edited)).merging(draft) == nil)
+        #expect(try row(ours: deleted).merging(draft) == nil)
     }
 
     @Test func bothDeletedWritesNothing() throws {
         let a: Data = try encoded(original)
-        #expect(try row(nil).merging(try row(nil, base: a)) == nil)
+        #expect(try row(ours: deleted).merging(try row(ours: deleted, theirs: a)) == nil)
     }
 
     @Test func equalEditsWriteNothing() throws {
@@ -71,9 +91,9 @@ import Versioning
         var edited: Note = original
         edited.title = "Same"
         let b: Data = try encoded(edited)
-        #expect(try row(b).merging(try row(b, base: a)) == nil)
+        #expect(try row(ours: b).merging(try row(ours: b, theirs: a)) == nil)
         // Both created the same id with the same value.
-        #expect(try row(a).merging(try row(a)) == nil)
+        #expect(try row(ours: a).merging(try row(ours: a)) == nil)
     }
 
     // MARK: Fast-forward
@@ -82,8 +102,8 @@ import Versioning
         let a: Data = try encoded(original)
         var edited: Note = original
         edited.title = "Ours"
-        let draft: Database.Row = try row(try encoded(edited), base: a)
-        let merged: Database.Row = try #require(try row(a).merging(draft))
+        let draft: Database.Row = try row(ours: try encoded(edited), theirs: a)
+        let merged: Database.Row = try #require(try row(ours: a).merging(draft))
         #expect(try merged.decode(Note.self) == edited)
         #expect(merged.schema == draft.schema)
         #expect(merged.modified == draft.modified)
@@ -92,17 +112,18 @@ import Versioning
 
     @Test func fastForwardDeleteWritesATombstone() throws {
         let a: Data = try encoded(original)
-        let merged: Database.Row = try #require(try row(a, tag: tag).merging(try row(nil, base: a)))
+        let merged: Database.Row = try #require(try row(theirs: a, tag: tag).merging(try row(ours: deleted, theirs: a)))
         #expect(merged.isDeleted)
+        #expect(merged.ours == deleted)
         // The server still has the value, so the deletion needs upload.
-        #expect(merged.base == a)
+        #expect(merged.theirs == a)
         #expect(merged.tag == tag)
         #expect(merged.needsUpload)
     }
 
-    @Test func aStoredTombstoneWithNoBaseFastForwards() throws {
-        // The app checked out a deleted row, so its base is nil, and writes a value over it.
-        let merged: Database.Row = try #require(try row(nil).merging(try row(try encoded(original))))
+    @Test func aStoredTombstoneFastForwards() throws {
+        // The app checked out a deleted row, so it checked out nothing, and writes a value over it.
+        let merged: Database.Row = try #require(try row(ours: deleted).merging(try row(ours: try encoded(original))))
         #expect(try merged.decode(Note.self) == original)
     }
 
@@ -112,7 +133,7 @@ import Versioning
         let a: Data = try encoded(original)
         var edited: Note = original
         edited.title = "Ours"
-        let merged: Database.Row = try #require(try row(nil).merging(try row(try encoded(edited), base: a)))
+        let merged: Database.Row = try #require(try row(ours: deleted).merging(try row(ours: try encoded(edited), theirs: a)))
         #expect(try merged.decode(Note.self) == edited)
     }
 
@@ -120,8 +141,8 @@ import Versioning
         let a: Data = try encoded(original)
         var edited: Note = original
         edited.title = "Theirs"
-        let stored: Database.Row = try row(try encoded(edited))
-        let draft: Database.Row = try row(nil, base: a)
+        let stored: Database.Row = try row(ours: try encoded(edited))
+        let draft: Database.Row = try row(ours: deleted, theirs: a)
         #expect(throws: Database.Failure.localMergeConflict) { try stored.merging(draft) }
     }
 
@@ -135,7 +156,7 @@ import Versioning
         var theirs: Note = original
         theirs.body = "Theirs"
         theirs.tags.insert("c")
-        let merged: Database.Row = try #require(try row(try encoded(theirs)).merging(try row(try encoded(ours), base: a)))
+        let merged: Database.Row = try #require(try row(ours: try encoded(theirs)).merging(try row(ours: try encoded(ours), theirs: a)))
         #expect(try merged.decode(Note.self) == Note(id: 1, title: "Ours", body: "Theirs", tags: ["a", "b", "c"]))
     }
 
@@ -146,7 +167,7 @@ import Versioning
         var theirs: Note = original
         theirs.title = "Theirs"
         theirs.body = "Theirs"
-        let merged: Database.Row = try #require(try row(try encoded(theirs)).merging(try row(try encoded(ours), base: a)))
+        let merged: Database.Row = try #require(try row(ours: try encoded(theirs)).merging(try row(ours: try encoded(ours), theirs: a)))
         #expect(try merged.decode(Note.self) == Note(id: 1, title: "Ours", body: "Theirs", tags: ["a"]))
     }
 
@@ -155,27 +176,31 @@ import Versioning
         ours.title = "Ours"
         var theirs: Note = original
         theirs.title = "Theirs"
-        let merged: Database.Row = try #require(try row(try encoded(theirs)).merging(try row(try encoded(ours))))
+        let merged: Database.Row = try #require(try row(ours: try encoded(theirs)).merging(try row(ours: try encoded(ours))))
         #expect(try merged.decode(Note.self).title == "Ours")
     }
 
     // MARK: Sync state
 
-    @Test func theServersVersionIsKeptAsTheBase() throws {
+    @Test func theServersVersionIsKept() throws {
         let a: Data = try encoded(original)
         var edited: Note = original
         edited.title = "Ours"
         let b: Data = try encoded(edited)
-        let draft: Database.Row = try row(b, base: a)
+        let draft: Database.Row = try row(ours: b, theirs: a)
         // Never synced: no server version.
-        #expect(try row(a).merging(draft)?.base == nil)
-        // In sync: the stored value is the server's.
-        #expect(try row(a, tag: tag).merging(draft)?.base == a)
-        // Edited since syncing: the stored base stays the server's.
+        let new: Database.Row? = try row(ours: a).merging(draft)
+        #expect(new?.ours == b && new?.theirs == nil && new?.tag == nil)
+        // In sync: the server's version stays, and the edit waits to upload over it.
+        let synced: Database.Row? = try row(theirs: a, tag: tag).merging(draft)
+        #expect(synced?.ours == b && synced?.theirs == a && synced?.tag == tag)
+        // Edited since syncing: still the server's version underneath.
         let server: Data = try encoded(Note(id: 1, title: "Server", body: "Body", tags: ["a"]))
-        #expect(try row(a, base: server, tag: tag).merging(draft)?.base == server)
-        // Writing the server's own value leaves the row in sync.
-        #expect(try row(a, base: b, tag: tag).merging(draft)?.base == nil)
+        let edit: Database.Row? = try row(ours: a, theirs: server, tag: tag).merging(draft)
+        #expect(edit?.ours == b && edit?.theirs == server)
+        // Writing the server's own value leaves the row in sync: no change of its own.
+        let undone: Database.Row? = try row(ours: a, theirs: b, tag: tag).merging(draft)
+        #expect(undone?.ours == nil && undone?.theirs == b && undone?.needsUpload == false)
     }
 
     // MARK: Another version of the app
@@ -197,9 +222,9 @@ import Versioning
         var tags: Set<String>
     }
 
-    /// A row of note 1 holding `value`, stamped with the schema of `type`.
-    func row<T: Codable & SendableMetatype>(_ value: Data?, of type: T.Type, base: Data? = nil) throws -> Database.Row {
-        Database.Row(id: .number("1"), schema: try Database.schemas[type: type].id, modified: Date(), value: value, base: base)
+    /// A row of note 1 holding `value` as `ours`, stamped with the schema of `type`, as another version wrote it.
+    func row<T: Codable & SendableMetatype>(_ value: Data, of type: T.Type) throws -> Database.Row {
+        Database.Row(id: .number("1"), schema: try Database.schemas[type: type].id, modified: Date(), ours: value)
     }
 
     @Test func aPropertyTheAppDoesNotKnowIsCarriedForward() throws {
@@ -209,7 +234,7 @@ import Versioning
         var edited: Note = original
         edited.title = "Edited"
         let stored: Database.Row = try row(a, of: NewerNote.self)
-        let merged: Database.Row = try #require(try stored.merging(try row(try encoded(edited), base: a)))
+        let merged: Database.Row = try #require(try stored.merging(try row(ours: try encoded(edited), theirs: a)))
         let saved: NewerNote = try JSONBDecoder().decode(NewerNote.self, from: try #require(merged.value))
         #expect(saved.title == "Edited")
         #expect(saved.color == "red")
@@ -225,7 +250,7 @@ import Versioning
         var edited: Note = original
         edited.title = "Edited"
         let stored: Database.Row = try row(try JSONBEncoder().encode(theirs), of: NewerNote.self)
-        let merged: Database.Row = try #require(try stored.merging(try row(try encoded(edited), base: a)))
+        let merged: Database.Row = try #require(try stored.merging(try row(ours: try encoded(edited), theirs: a)))
         let saved: NewerNote = try JSONBDecoder().decode(NewerNote.self, from: try #require(merged.value))
         #expect(saved.title == "Edited")
         #expect(saved.color == "blue")
@@ -238,7 +263,7 @@ import Versioning
         let stored: Database.Row = try row(try JSONBEncoder().encode(theirs), of: NumberedNote.self)
         var edited: Note = original
         edited.title = "Edited"
-        let draft: Database.Row = try row(try encoded(edited), base: a)
+        let draft: Database.Row = try row(ours: try encoded(edited), theirs: a)
         #expect(throws: Database.Failure.schemaMismatch) { try stored.merging(draft) }
     }
 
@@ -247,8 +272,8 @@ import Versioning
         let a: Data = try encoded(original)
         var edited: Note = original
         edited.title = "Edited"
-        let draft: Database.Row = try row(try encoded(edited), base: a)
-        let merged: Database.Row = try #require(try row(a).merging(draft))
+        let draft: Database.Row = try row(ours: try encoded(edited), theirs: a)
+        let merged: Database.Row = try #require(try row(ours: a).merging(draft))
         #expect(merged.value == draft.value)
         #expect(merged.schema == draft.schema)
     }

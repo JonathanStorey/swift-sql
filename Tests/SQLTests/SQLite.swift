@@ -93,3 +93,13 @@ extension Database {
         try connection.withLock { (connection: inout Connection) throws -> Void in try connection.insert(row, into: table) }
     }
 }
+
+extension Database.Row {
+    /// A row in sync with the server: `value` as the server's version, as of `tag`, with no change of its own.
+    init<T: Codable & Identifiable>(synced value: T, tag: Data) throws where T.ID: Codable {
+        self = try Database.Row(value)
+        theirs = ours
+        ours = nil
+        self.tag = tag
+    }
+}

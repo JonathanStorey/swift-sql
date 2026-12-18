@@ -16,12 +16,12 @@ extension Database.Row {
 
     /// How the row differs from its own ancestor, worked out from its fields alone.
     ///
-    /// The ancestor is `base` when there is one. Otherwise it is the value itself for a row that has synced, as a
-    /// nil `base` then means the server has `value`, and nothing for a row that never has. For a draft, which has no
-    /// `tag`, that is the version the app checked out, so `status` is what the app did; for a stored row it is the
-    /// server's version, so `status` is what this device has not yet uploaded.
+    /// The ancestor is the version `ours` was made from: `base` when there is one, otherwise `theirs`. For a draft
+    /// that is the version the app checked out, so `status` is what the app did; for a stored row it is the server's
+    /// version, so `status` is what this device has not yet uploaded. A row with no `ours` is unmodified.
     var status: Status {
-        let ancestor: Data? = tag == nil ? base : (base ?? value)
+        guard ours != nil else { return .unmodified }
+        let ancestor: Data? = base ?? theirs
         return switch (ancestor, value) {
         case (let ancestor, let value) where ancestor == value: .unmodified
         case (nil, _): .inserted
@@ -34,9 +34,9 @@ extension Database.Row {
     ///
     ///     let written: Database.Row? = try stored.merging(draft)   // nil: nothing to write
     ///
-    /// Ours is the draft's ``status``. Theirs is measured here against the draft's `base`, the version the app
-    /// checked out, because this row's own ``status`` is measured against the server's version instead. Each pair
-    /// has one outcome:
+    /// Ours is the draft's ``status``. Theirs is measured here against the version the app checked out, the draft's
+    /// `theirs`, because this row's own ``status`` is measured against the server's version instead. Each pair has
+    /// one outcome:
     ///
     /// | Ours | Theirs | Outcome |
     /// |---|---|---|
@@ -48,18 +48,21 @@ extension Database.Row {
     /// | updated | updated | Three-way merge from the base, the draft winning each conflict; nothing if equal. |
     /// | inserted | inserted | Two-way merge, as both created the id; the draft wins; nothing if equal. |
     ///
-    /// Every other pair cannot happen: an inserted side had no base, and an updated or deleted side had one.
+    /// Every other pair cannot happen: an inserted side had no ancestor, and an updated or deleted side had one.
     ///
     /// When another version of the app wrote this row, top-level properties the app's type does not know are carried
-    /// forward from the draft's base, so saving never drops them, and the result keeps this row's schema. Any value
+    /// forward from the version the draft checked out, so saving never drops them, and the result keeps this row's
+    /// schema. Any value
     /// that is not the draft exactly as the app encoded it, merged or carried, must decode as the app's type.
     ///
-    /// The result keeps this row's `tag`, and its `base` is the server's version: this row's `base`, or its value
-    /// when it was in sync, or nil when it never synced. Its `failure` is clear.
+    /// The result keeps this row's server state, `theirs`, `base` and `tag`, and holds the written value in `ours`:
+    /// nil when it is the server's version again, so the row is back in sync, and ``tombstone`` for a deletion. Its
+    /// `failure` is clear.
     /// - Throws: ``Database/Failure/localMergeConflict``; ``Database/Failure/schemaMismatch`` when the result does
     ///   not decode as the app's type; or an error decoding or encoding the JSONB being merged.
     func merging(_ draft: Database.Row) throws -> Database.Row? {
-        let ancestor: Data? = draft.base
+        // The version the app checked out.
+        let ancestor: Data? = draft.base ?? draft.theirs
         // The draft's type, as this process inferred it: its schema guides the merge, and it decodes the result.
         let entry: (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type)? =
             draft.schema.flatMap { (id: UUID) in Database.schemas[id: id] }
@@ -67,7 +70,7 @@ extension Database.Row {
 
         // Carry forward. When another version of the app wrote this row, the version the draft came from may hold
         // top-level properties the app's type does not know; the app dropped them when it decoded and encoded the
-        // model again. They are put back into the draft from its base, so a merge keeps them, and any change the
+        // model again. They are put back into the draft from that version, so a merge keeps them, and any change the
         // other version made to them since wins. Nested objects are not completed.
         var draft: Database.Row = draft
         var carried: Bool = false
@@ -83,14 +86,14 @@ extension Database.Row {
                 }
                 if !unknown.isEmpty {
                     completed += unknown
-                    draft.value = try JSONBEncoder().encode(JSONRepresentation.object(completed))
+                    draft.ours = try JSONBEncoder().encode(JSONRepresentation.object(completed))
                     carried = true
                 }
             }
         }
 
-        // What this row did since the app checked it out: the same four answers as `status`, against the draft's base.
-        let theirs: Status = switch (ancestor, self.value) {
+        // What this row did since the app checked it out: the same four answers as `status`, against that version.
+        let theirChange: Status = switch (ancestor, self.value) {
         case (let ancestor, let value) where ancestor == value: .unmodified
         case (nil, _): .inserted
         case (_, nil): .deleted
@@ -99,7 +102,7 @@ extension Database.Row {
         // The value to write, and whether it is anything but the draft exactly as the app encoded it.
         let value: Data?
         var changed: Bool = carried
-        switch (draft.status, theirs) {
+        switch (draft.status, theirChange) {
         case (.unmodified, _), (.deleted, .deleted):
             return nil
         case (_, .unmodified), (.updated, .deleted):
@@ -140,17 +143,14 @@ extension Database.Row {
             }
         }
 
-        // The server's version: kept while the written value differs from it. A row that never synced has none.
-        let server: Data? = tag == nil ? nil : (base ?? self.value)
-        return Database.Row(
-            id: draft.id,
-            // Carried properties belong to the stored row's shape, which the app's own schema does not describe.
-            schema: carried ? schema : draft.schema,
-            modified: draft.modified,
-            failure: nil,
-            value: value,
-            base: server == value ? nil : server,
-            tag: tag
-        )
+        var written: Database.Row = self
+        // Carried properties belong to the stored row's shape, which the app's own schema does not describe.
+        written.schema = carried ? schema : draft.schema
+        written.modified = draft.modified
+        written.failure = nil
+        // Ours only while it differs from the server's version; nothing of its own is in sync, and needs no base.
+        written.ours = value == theirs ? nil : (value ?? Self.tombstone)
+        if written.ours == nil { written.base = nil }
+        return written
     }
 }
