@@ -108,7 +108,7 @@ struct Benchmarks {
     /// - the full path it replaces: `fetch(id:in:)` builds a `Row`, copying every column, then its value decodes;
     /// - decoding the same JSONB from `Data`, with no database at all;
     /// - finding the type's registered schema on the connection, `schema(for:)`;
-    /// - building the statement's SQL and finding it among the kept statements.
+    /// - building the statement's SQL and finding it among the kept statements, and finding it with the SQL kept.
     @Test func fetchPerson() throws {
         let database: Database = try Database()
         let count: Int = 1_000
@@ -155,6 +155,12 @@ struct Benchmarks {
                 if connection.statements[sql] != nil { sink &+= 1 }
             }
         }
+        let select: String = try Database.schema(for: Person.self).select
+        let keptSQL: Double = database.connection.withLock { (connection: inout Database.Connection) -> Double in
+            nanoseconds(100_000) {
+                if connection.statements[select] != nil { sink &+= 1 }
+            }
+        }
 
         print("""
             Fetch Person, per row of \(count) in one transaction
@@ -162,7 +168,7 @@ struct Benchmarks {
               Row, then decode       \(Int(full.rounded())) ns
               Decode from Data       \(Int(decode.rounded())) ns
               Schema lookup          \(Int(schema.rounded())) ns
-              Statement lookup       \(Int(statement.rounded())) ns
+              Statement lookup       \(Int(statement.rounded())) ns, SQL kept \(Int(keptSQL.rounded())) ns
             """)
         #expect(sink > 0)
     }

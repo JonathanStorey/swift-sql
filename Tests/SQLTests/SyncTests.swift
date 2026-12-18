@@ -284,6 +284,36 @@ import Versioning
         #expect(try pending(in: database).map { $0.row.id } == [key])
     }
 
+    @Test func deletingAgainOverALocalMergeConflictDeletes() throws {
+        let database: Database = try synced()
+        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.delete(Tally.self, id: 1) }
+        var server: Tally = original
+        server.title = "Server"
+        try download(server, tag: 2, in: database)
+        #expect(try stored(in: database)?.failure == .localMergeConflict)
+        // The app deletes again: the deletion wins, and waits to upload over the server's version.
+        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.delete(Tally.self, id: 1) }
+        let row: Database.Row = try #require(try stored(in: database))
+        #expect(row.ours == Database.Row.tombstone && row.base == nil && row.failure == nil)
+        #expect(try row.theirs == encoded(server) && row.tag == Data([2]))
+        #expect(try pending(in: database).map { $0.row.id } == [key])
+    }
+
+    @Test func insertingTheSameValueOverAServerDeletionRestoresIt() throws {
+        let database: Database = try synced()
+        var local: Tally = original
+        local.title = "Ours"
+        try edit(local, in: database)
+        try download(nil, tag: 2, in: database)
+        #expect(try stored(in: database)?.failure == .deletedOnServer)
+        // The app writes its unchanged edit again: restored, and waiting to upload.
+        try edit(local, in: database)
+        let row: Database.Row = try #require(try stored(in: database))
+        #expect(row.base == nil && row.failure == nil && row.theirs == nil)
+        #expect(try row.ours == encoded(local))
+        #expect(try pending(in: database).map { $0.row.id } == [key])
+    }
+
     @Test func aNewServerVersionClearsAFailure() throws {
         let database: Database = try synced()
         try database.transaction { (connection: inout Database.Connection) -> Void in

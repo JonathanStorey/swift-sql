@@ -7,8 +7,9 @@ extension Database {
     ///
     /// The id is kept beside the schema because `JSONSchema.id` writes and hashes the whole schema on every access.
     /// The merge records the type's `Mergeable` values and `Identifiable` elements once, so each merge of its rows
-    /// follows them at no extra cost.
-    typealias Schema = (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type, merge: DefaultMerge<JSONRepresentation>)
+    /// follows them at no extra cost. `select` is the SQL that reads one row by id, built once so a typed fetch only
+    /// hashes it to find its kept statement.
+    typealias Schema = (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type, merge: DefaultMerge<JSONRepresentation>, select: String)
 
     /// The schema of `type`, inferred from the type alone: no database is involved, and nothing is kept.
     ///
@@ -17,7 +18,11 @@ extension Database {
     /// - Throws: `DecodingError` when the type has no schema, such as an enum with associated values.
     static func schema<T: Codable & SendableMetatype>(for type: T.Type) throws -> Schema {
         let schema: JSONSchema = try JSONSchema(for: type)
-        return (id: schema.id, table: tableName(for: type), schema: schema, type: type, merge: DefaultMerge(favoring: .ours, for: type))
+        let table: String = tableName(for: type)
+        return (
+            id: schema.id, table: table, schema: schema, type: type, merge: DefaultMerge(favoring: .ours, for: type),
+            select: #"SELECT schema, modified, failure, ours, theirs, base, tag FROM "\#(table)" WHERE id = ?1"#
+        )
     }
 }
 

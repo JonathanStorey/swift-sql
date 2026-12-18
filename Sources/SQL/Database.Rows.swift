@@ -180,9 +180,8 @@ extension Database.Connection {
         let stored: Database.Row
         do {
             guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
-            let sql: String = #"SELECT schema, modified, failure, ours, theirs, base, tag FROM "\#(schema.table)" WHERE id = ?1"#
             let statement: OpaquePointer
-            do { statement = try self.statement(sql) }
+            do { statement = try self.statement(schema.select) }
             catch let error as DatabaseError where error.message.hasPrefix("no such table") { return nil }
             // Reset before any write below, so the read is finished; clearing frees the copied id.
             defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
@@ -368,6 +367,10 @@ extension Database.Connection {
     ///     for (type, row) in pending {
     ///         // Upload `try row.json`, or a deletion when it is nil, with `row.tag` as the precondition.
     ///     }
+    ///
+    /// A row whose `theirs` is nil has no version on the server: it was created here, or restored here after the
+    /// server deleted it. Upload it as a new record. Its `tag`, if any, describes the server's deletion, not a
+    /// version to update.
     ///
     /// `type` is a table name, as ``Database/tableName(for:)`` writes it, to fetch from one type; nil fetches from
     /// every type. `limit` caps the rows read from each table, and the whole result; nil, or a negative limit, reads

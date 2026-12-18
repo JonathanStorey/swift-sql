@@ -41,9 +41,9 @@ extension Database.Row {
     ///
     /// | Ours | Theirs | Outcome |
     /// |---|---|---|
-    /// | unmodified | any | Nothing to write. |
+    /// | unmodified | any | Nothing to write, unless a merge with the server failed: then the draft as it is. |
     /// | any | unmodified | Fast-forward: the draft as it is, a value or a tombstone. |
-    /// | deleted | deleted | Nothing to write. |
+    /// | deleted | deleted | Nothing to write, unless a merge with the server failed: then the tombstone. |
     /// | updated | deleted | Restore: the draft as it is, so an edit is not lost to a delete. |
     /// | deleted | updated | ``Database/Failure/localMergeConflict``, so a delete does not lose an edit. |
     /// | updated | updated | Three-way merge from the base, the draft winning each conflict; nothing if equal. |
@@ -106,7 +106,10 @@ extension Database.Row {
         var changed: Bool = carried
         switch (draft.status, theirChange) {
         case (.unmodified, _), (.deleted, .deleted):
-            return nil
+            // Nothing new, unless a merge with the server failed under this row: the app writing its version again,
+            // such as deleting again over a local merge conflict, settles that merge as the app chose.
+            guard failure != nil, base != nil else { return nil }
+            value = draft.value
         case (_, .unmodified), (.updated, .deleted):
             value = draft.value
         case (.deleted, .updated):
