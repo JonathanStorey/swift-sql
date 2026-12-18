@@ -19,7 +19,8 @@ extension Database {
         public typealias ID = JSONRepresentation
 
         public var id: ID
-        /// The version of the model type that wrote `value`; nil until the database stamps it when writing.
+        /// A schema that fully describes `value`: the app would write it back unchanged. Nil when unknown, as for a
+        /// row downloaded from a server, until a fetch validates it.
         public var schema: UUID?
         /// When `value` last changed on this device.
         public var modified: Date
