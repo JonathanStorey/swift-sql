@@ -330,7 +330,7 @@ extension Database.Connection {
     ///
     /// A new server version clears any failure, as each was judged against the version before.
     /// - Throws: `DecodingError` when `json` is not JSON, a ``DatabaseError`` for a table name that is empty, holds a
-    ///   double quote, or begins with `sqlite_`, or a database error, so a transaction rolls back.
+    ///   double quote, or begins with `sqlite_` or `_`, or a database error, so a transaction rolls back.
     public mutating func insert(json: String, id: Database.Row.ID, tag: Data, into table: String) throws {
         try validate(table)
         let theirs: Data = try JSONBEncoder().encode(try JSONRepresentation(parsing: json))
@@ -344,7 +344,7 @@ extension Database.Connection {
     ///
     /// A row with no edit here, or one deleted here too, is removed. An edit made here is kept, waiting to merge,
     /// and the merge stamps ``Database/Failure/deletedOnServer`` so the app can choose to restore it or let it go.
-    /// - Throws: A ``DatabaseError`` for a table name that is empty, holds a double quote, or begins with `sqlite_`,
+    /// - Throws: A ``DatabaseError`` for a table name that is empty, holds a double quote, or begins with `sqlite_` or `_`,
     ///   or a database error, so a transaction rolls back.
     public mutating func delete(id: Database.Row.ID, tag: Data, from table: String) throws {
         try validate(table)
@@ -368,7 +368,7 @@ extension Database.Connection {
     /// upload once it is; registering the types an app syncs at launch, with ``Database/register(_:)``, avoids that.
     /// A merge that fails is stamped on the row, which is skipped, as is any row with a failure, until the app
     /// resolves it. So a limit can return fewer rows than there are to upload.
-    /// - Throws: A ``DatabaseError`` for a table name that is empty, holds a double quote, or begins with `sqlite_`,
+    /// - Throws: A ``DatabaseError`` for a table name that is empty, holds a double quote, or begins with `sqlite_` or `_`,
     ///   or a database error.
     public mutating func fetch(_ filter: Database.Row.Filter, type: String? = nil, limit: Int? = nil) throws -> [(table: String, row: Database.Row)] {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
@@ -378,7 +378,8 @@ extension Database.Connection {
             try validate(type)
             tables = [type]
         } else {
-            let list: OpaquePointer = try statement(#"SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite\_%' ESCAPE '\'"#)
+            // Tables beginning with `_` are the database's own, such as the tokens table, and hold no rows.
+            let list: OpaquePointer = try statement(#"SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite\_%' ESCAPE '\' AND name NOT LIKE '\_%' ESCAPE '\'"#)
             var names: [String] = []
             var stepped: Int32 = sqlite3_step(list)
             while stepped == SQLITE_ROW {
@@ -445,7 +446,7 @@ extension Database.Connection {
     /// What was sent becomes `theirs`, with `tag`, and `base` and any failure clear. `ours` clears too, so the row is
     /// in sync, unless the app changed it again while the upload ran: then the new change waits to upload over what
     /// was sent. An uploaded deletion removes the row. A row removed since does nothing.
-    /// - Throws: A ``DatabaseError`` for a table name that is empty, holds a double quote, or begins with `sqlite_`,
+    /// - Throws: A ``DatabaseError`` for a table name that is empty, holds a double quote, or begins with `sqlite_` or `_`,
     ///   or a database error, so a transaction rolls back.
     public mutating func insert(uploaded row: Database.Row, tag: Data, into table: String) throws {
         try validate(table)
@@ -468,13 +469,82 @@ extension Database.Connection {
     ///
     /// Only `failure` is written. Inserting or deleting the model clears it, as does a new version from the server.
     /// A missing row does nothing.
-    /// - Throws: A ``DatabaseError`` for a table name that is empty, holds a double quote, or begins with `sqlite_`,
+    /// - Throws: A ``DatabaseError`` for a table name that is empty, holds a double quote, or begins with `sqlite_` or `_`,
     ///   or a database error, so a transaction rolls back.
     public mutating func failure(_ failure: Database.Failure, id: Database.Row.ID, table: String) throws {
         try validate(table)
         guard var stored: Database.Row = try fetch(id: id, in: table), stored.failure != failure else { return }
         stored.failure = failure
         try insert(stored, into: table)
+    }
+
+    /// Keeps `token`, the server's bookmark in its feed of changes for `zone`, or forgets it when `token` is nil. On
+    /// a connection whose lock the caller holds, as inside ``Database/transaction(_:)``, so the token commits with
+    /// the batch of changes it ends.
+    ///
+    ///     try database.transaction { (connection: inout Database.Connection) in
+    ///         for record in changed { try connection.insert(json: record.json, id: record.id, tag: record.tag, into: record.type) }
+    ///         try connection.insert(token: newToken, zone: "Notes")
+    ///     }
+    ///
+    /// A server hands back one token per batch rather than one per record: a `CKServerChangeToken` per CloudKit zone,
+    /// or a REST server's "changes since" cursor. `zone` names whose feed it is; nil is a feed of the whole database,
+    /// such as CloudKit's database token or a single REST feed, and is the same as `""`. Forgetting a token, as when
+    /// CloudKit answers `changeTokenExpired`, makes the next fetch start from the beginning.
+    ///
+    /// Tokens live in this database's own `_tokens` table, which no type's table can be named, beside the rows.
+    /// - Throws: A database error, so a transaction rolls back.
+    public mutating func insert(token: Data?, zone: String? = nil) throws {
+        guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
+        guard let token else {
+            let statement: OpaquePointer
+            do { statement = try self.statement(#"DELETE FROM "_tokens" WHERE zone = ?1"#) }
+            catch let error as DatabaseError where error.message.hasPrefix("no such table") { return }
+            defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
+            let bound: Int32 = sqlite3_bind_text(statement, 1, zone ?? "", -1, transient)
+            guard bound == SQLITE_OK else { throw DatabaseError(code: bound, handle: handle) }
+            let stepped: Int32 = sqlite3_step(statement)
+            guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
+            return
+        }
+        let sql: String = #"INSERT INTO "_tokens" (zone, token) VALUES (?1, ?2) ON CONFLICT (zone) DO UPDATE SET token = excluded.token"#
+        let statement: OpaquePointer
+        do { statement = try self.statement(sql) }
+        catch let error as DatabaseError where error.message.hasPrefix("no such table") {
+            // A nil zone is stored as "", as SQLite would let many NULLs share a primary key.
+            let create: String = #"CREATE TABLE "_tokens" (zone TEXT PRIMARY KEY NOT NULL, token BLOB NOT NULL) STRICT"#
+            let created: Int32 = sqlite3_exec(handle, create, nil, nil, nil)
+            guard created == SQLITE_OK else { throw DatabaseError(code: created, handle: handle) }
+            statement = try self.statement(sql)
+        }
+        defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
+        let codes: [Int32] = [
+            sqlite3_bind_text(statement, 1, zone ?? "", -1, transient),
+            bind(token, to: statement, at: 2),
+        ]
+        if let failed: Int32 = codes.first(where: { $0 != SQLITE_OK }) { throw DatabaseError(code: failed, handle: handle) }
+        let stepped: Int32 = sqlite3_step(statement)
+        guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
+    }
+
+    /// The token kept for `zone` by ``insert(token:zone:)``, or nil when there is none, so a fetch of changes starts
+    /// from the beginning. On a connection whose lock the caller holds, as inside ``Database/transaction(_:)``.
+    ///
+    ///     let token: Data? = try connection.fetch(.token, in: "Notes")
+    ///
+    /// - Throws: A database error.
+    public mutating func fetch(_ token: Database.Token, in zone: String? = nil) throws -> Data? {
+        guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
+        let statement: OpaquePointer
+        do { statement = try self.statement(#"SELECT token FROM "_tokens" WHERE zone = ?1"#) }
+        catch let error as DatabaseError where error.message.hasPrefix("no such table") { return nil }
+        defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
+        let bound: Int32 = sqlite3_bind_text(statement, 1, zone ?? "", -1, transient)
+        guard bound == SQLITE_OK else { throw DatabaseError(code: bound, handle: handle) }
+        let stepped: Int32 = sqlite3_step(statement)
+        if stepped == SQLITE_DONE { return nil }
+        guard stepped == SQLITE_ROW else { throw DatabaseError(code: stepped, handle: handle) }
+        return blob(statement, 0)
     }
 
     /// Writes `theirs`, the server's version with `tag`, or nil for its deletion, under the row with `id` in `table`,
@@ -648,6 +718,15 @@ extension Database.Connection {
     }
 }
 
+extension Database {
+    /// What ``Connection/fetch(_:in:)`` reads: the server's token for a zone, kept by
+    /// ``Connection/insert(token:zone:)``. Its one case lets the fetch read as `fetch(.token, in: zone)`, beside
+    /// `fetch(.pending)`, while returning a token rather than rows.
+    public enum Token: Hashable, Sendable {
+        case token
+    }
+}
+
 extension DatabaseError {
     /// The error SQLite reported on `handle`, with its message.
     init(code: Int32, handle: OpaquePointer) {
@@ -658,10 +737,11 @@ extension DatabaseError {
     static let closed: DatabaseError = DatabaseError(code: SQLITE_MISUSE, message: "The database is closed.")
 }
 
-/// Throws unless `table` is safe to write between double quotes in SQL and is not one SQLite reserves, for a name
-/// that comes from outside the app, such as from a server.
+/// Throws unless `table` is safe to write between double quotes in SQL and is not one SQLite or this database
+/// reserves (`sqlite_…` and `_…`), for a name that comes from outside the app, such as from a server.
 private func validate(_ table: String) throws {
-    guard !table.isEmpty, !table.contains("\""), !table.contains("\0"), !table.lowercased().hasPrefix("sqlite_") else {
+    guard !table.isEmpty, !table.contains("\""), !table.contains("\0"), !table.hasPrefix("_"),
+          !table.lowercased().hasPrefix("sqlite_") else {
         throw DatabaseError(code: SQLITE_MISUSE, message: "\"\(table)\" is not a valid table name.")
     }
 }

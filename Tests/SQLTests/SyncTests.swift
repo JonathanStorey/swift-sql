@@ -471,6 +471,69 @@ import Versioning
         #expect(try pending(in: database).count == 1)
     }
 
+    // MARK: Tokens
+
+    /// The token kept for `zone`.
+    func token(in zone: String?, in database: Database) throws -> Data? {
+        try database.connection.withLock { (connection: inout Database.Connection) throws -> Data? in
+            try connection.fetch(.token, in: zone)
+        }
+    }
+
+    @Test func tokensAreKeptPerZone() throws {
+        let database: Database = try Database()
+        // None yet: the table does not even exist.
+        #expect(try token(in: nil, in: database) == nil)
+        try database.transaction { (connection: inout Database.Connection) -> Void in
+            try connection.insert(token: Data([1]), zone: "Notes")
+            try connection.insert(token: Data([2]))
+        }
+        #expect(try token(in: "Notes", in: database) == Data([1]))
+        #expect(try token(in: nil, in: database) == Data([2]))
+        #expect(try token(in: "", in: database) == Data([2]))
+        #expect(try token(in: "Other", in: database) == nil)
+        // A newer token replaces the older, and nil forgets it.
+        try database.transaction { (connection: inout Database.Connection) -> Void in
+            try connection.insert(token: Data([3]), zone: "Notes")
+            try connection.insert(token: nil)
+        }
+        #expect(try token(in: "Notes", in: database) == Data([3]))
+        #expect(try token(in: nil, in: database) == nil)
+    }
+
+    @Test func aTokenCommitsAndRollsBackWithItsBatch() throws {
+        struct Abandon: Error {}
+        let database: Database = try Database()
+        #expect(throws: Abandon.self) {
+            try database.transaction { (connection: inout Database.Connection) -> Void in
+                try connection.insert(json: try json(original), id: key, tag: Data([1]), into: table)
+                try connection.insert(token: Data([1]), zone: "Notes")
+                throw Abandon()
+            }
+        }
+        #expect(try stored(in: database) == nil)
+        #expect(try token(in: "Notes", in: database) == nil)
+        try database.transaction { (connection: inout Database.Connection) -> Void in
+            try connection.insert(json: try json(original), id: key, tag: Data([1]), into: table)
+            try connection.insert(token: Data([1]), zone: "Notes")
+        }
+        #expect(try stored(in: database) != nil)
+        #expect(try token(in: "Notes", in: database) == Data([1]))
+    }
+
+    @Test func theTokensTableIsNotATypesTable() throws {
+        let database: Database = try Database()
+        try edit(original, in: database)
+        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.insert(token: Data([1])) }
+        // Listing every table to upload skips it, and no server record can name it.
+        #expect(try pending(in: database).count == 1)
+        #expect(throws: DatabaseError.self) {
+            try database.transaction { (connection: inout Database.Connection) -> Void in
+                try connection.insert(json: "{}", id: key, tag: Data([1]), into: "_tokens")
+            }
+        }
+    }
+
     @Test func jsonIsCompactText() throws {
         let row: Database.Row = try Database.Row(original)
         #expect(try row.json == #"{"id":1,"title":"Title","views":3}"#)
