@@ -18,7 +18,7 @@ extension Database {
         return String(name[name.index(after: dot)...])
     }
 
-    /// Runs `body` inside one SQLite transaction, in one hold of the lock: BEGIN IMMEDIATE before it and COMMIT
+    /// Runs `body` inside one SQLite transaction, in one hold of the lock: BEGIN before it and COMMIT
     /// after it. If `body` throws, or the commit fails, the transaction rolls back and the error is rethrown.
     ///
     ///     try database.transaction { (connection: inout Database.Connection) in
@@ -39,13 +39,16 @@ extension Database {
     /// A stamp written in a transaction that then rolls back is rolled back with it; the fetch that wrote it writes
     /// it again.
     ///
-    /// IMMEDIATE takes SQLite's write lock up front, so a transaction cannot fail halfway with SQLITE_BUSY when
-    /// it first writes. `R` is `Sendable` because `Mutex.withLock(_:)` sends its result out of the lock.
+    /// The transaction is deferred, SQLite's default: it takes no lock until it first reads, and SQLite's write lock
+    /// only when it first writes, so a transaction that only reads never blocks another connection's writer. One
+    /// connection per database means nothing in this process can take the write lock first. Another process on the
+    /// same file, such as an app extension, can: then the first write throws SQLITE_BUSY and the transaction rolls
+    /// back, like any other error. `R` is `Sendable` because `Mutex.withLock(_:)` sends its result out of the lock.
     public func transaction<R: Sendable>(_ body: (inout Connection) throws -> R) throws -> R {
         try connection.withLock { connection in
             guard let handle: OpaquePointer = connection.handle else { throw DatabaseError.closed }
             // Prepared once and kept, as every other statement is, so neither is parsed again per transaction.
-            let begin: OpaquePointer = try connection.statement("BEGIN IMMEDIATE")
+            let begin: OpaquePointer = try connection.statement("BEGIN")
             let began: Int32 = sqlite3_step(begin)
             let beginError: DatabaseError? = began == SQLITE_DONE ? nil : DatabaseError(code: began, handle: handle)
             sqlite3_reset(begin)
