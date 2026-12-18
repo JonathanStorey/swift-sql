@@ -317,4 +317,30 @@ import Testing
         #expect(try stored.decode(Person.self) == person)
         #expect(stored.failure == nil)
     }
+
+    @Test func deletingLeavesATombstoneThatKeepsTheSyncState() throws {
+        let database: Database = try Database()
+        let person: Person = SQLTests.person
+        // In sync with the server.
+        var synced: Database.Row = try Database.Row(person)
+        synced.tag = Data([1])
+        try database.insert(synced, into: "Person")
+        try database.transaction { (connection: inout Database.Connection) in try connection.delete(Person.self, id: person.id) }
+        let stored: Database.Row = try #require(try database.fetch(id: synced.id, in: "Person"))
+        #expect(stored.isDeleted)
+        #expect(stored.tag == Data([1]))
+        #expect(stored.base == synced.value)
+        #expect(stored.needsUpload)
+        #expect(database.connection.withLock { connection in connection.fetch(Person.self, id: person.id) } == nil)
+        // Deleting again writes nothing.
+        try database.transaction { (connection: inout Database.Connection) in try connection.delete(Person.self, id: person.id) }
+        #expect(try database.fetch(id: synced.id, in: "Person") == stored)
+    }
+
+    @Test func deletingNothingWritesNothing() throws {
+        let database: Database = try Database()
+        try database.transaction { (connection: inout Database.Connection) in try connection.delete(Person.self, id: UUID()) }
+        let rows: [Database.Row] = try database.connection.withLock { connection in try connection.fetch(in: "Person") }
+        #expect(rows.isEmpty)
+    }
 }

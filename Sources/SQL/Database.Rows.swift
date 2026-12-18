@@ -250,6 +250,37 @@ extension Database.Connection {
         try insert(written, into: table)
     }
 
+    /// Deletes the model of `type` with `id` by leaving a tombstone, a row whose value is nil, so the deletion can
+    /// sync, as ``Database/Context/delete(_:id:)`` does. On a connection whose lock the caller holds, as inside
+    /// ``Database/transaction(_:)``.
+    ///
+    ///     try connection.delete(Person.self, id: person.id)
+    ///
+    /// The tombstone is saved over the stored row by ``Database/Row/merging(_:)``, as ``insert(_:)`` saves a value: it
+    /// keeps the stored `tag`, with the server's version as `base`, so syncing sees a deletion to upload. With no
+    /// stored row, or one already deleted, it writes nothing.
+    ///
+    /// A type with no schema, or an id that cannot encode, is a programmer error and traps.
+    /// - Throws: A database error, so a transaction rolls back.
+    public mutating func delete<T: Codable & Identifiable & SendableMetatype>(_ type: T.Type, id: T.ID) throws where T.ID: Encodable {
+        var tombstone: Database.Row
+        let table: String
+        do {
+            let schema: (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type) = try Database.schemas[type: type]
+            table = schema.table
+            tombstone = Database.Row(id: try JSONRepresentation(id), schema: schema.id, modified: Date(), value: nil)
+        } catch {
+            preconditionFailure("""
+                \(T.self) cannot be stored: \(error)
+                Stored enums must be raw-value enums that conform to CaseIterable, and dictionaries must be keyed by String.
+                """)
+        }
+        guard let stored: Database.Row = try fetch(id: tombstone.id, in: table) else { return }
+        tombstone.base = stored.value
+        guard let written: Database.Row = try stored.merging(tombstone) else { return }
+        try insert(written, into: table)
+    }
+
     /// Writes every field of `row` to `table`, replacing the row with the same id: an upsert, as
     /// ``Database/Context/insert(_:)`` is. Creates the table the first time a type is written.
     mutating func insert(_ row: Database.Row, into table: String) throws {
