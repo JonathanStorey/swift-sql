@@ -169,22 +169,30 @@ extension Database.Connection {
 
         // One read of the row. A settled row, the app's own schema with no failure and no merge waiting, decodes
         // straight from SQLite's buffer for the column: no Row is built and no bytes are copied. Any other row, or a
-        // settled one that does not decode, is built from the same result for the full path.
-        // The body returns nothing, so `withRow` runs specialized: a generic result would be passed through
-        // unspecialized code on every fetch.
-        var found: T? = nil
-        var read: Database.Row? = nil
-        let app: UUID = schema.id
-        _ = try withRow(id: key, in: schema.table) { (statement: OpaquePointer) -> Void in
-            if isSettled(statement, as: app) {
+        // settled one that does not decode, is built from the same result for the full path. Written out rather than
+        // through `withRow(id:in:_:)`, whose closure measured slower on this, the hottest path.
+        let stored: Database.Row
+        do {
+            guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
+            let sql: String = #"SELECT schema, modified, failure, ours, theirs, base, tag FROM "\#(schema.table)" WHERE id = ?1"#
+            let statement: OpaquePointer
+            do { statement = try self.statement(sql) }
+            catch let error as DatabaseError where error.message.hasPrefix("no such table") { return nil }
+            // Reset before any write below, so the read is finished; clearing frees the copied id.
+            defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
+            let bound: Int32 = try bind(key, to: statement, at: 1)
+            guard bound == SQLITE_OK else { throw DatabaseError(code: bound, handle: handle) }
+            let stepped: Int32 = sqlite3_step(statement)
+            if stepped == SQLITE_DONE { return nil }
+            guard stepped == SQLITE_ROW else { throw DatabaseError(code: stepped, handle: handle) }
+
+            if isSettled(statement, as: schema.id) {
                 // A deletion made here, or none on either side.
-                guard let bytes: UnsafeRawBufferPointer = value(statement) else { return }
-                found = try? JSONBDecoder().decode(type, from: bytes)
-                if found != nil { return }
+                guard let bytes: UnsafeRawBufferPointer = value(statement) else { return nil }
+                if let model: T = try? JSONBDecoder().decode(type, from: bytes) { return model }
             }
-            read = row(key, from: statement)
+            stored = row(key, from: statement)
         }
-        guard let stored: Database.Row = read else { return found }
 
         // The merge and stamps to write, if any differ from the stored row.
         var stamped: Database.Row = stored
@@ -858,7 +866,7 @@ private func value(_ statement: OpaquePointer) -> UnsafeRawBufferPointer? {
 private func isSettled(_ statement: OpaquePointer, as schema: UUID) -> Bool {
     guard sqlite3_column_type(statement, 2) == SQLITE_NULL, sqlite3_column_type(statement, 5) == SQLITE_NULL,
           let stamped: UnsafeRawBufferPointer = blob(in: statement, 0), stamped.count == 16 else { return false }
-    return withUnsafeBytes(of: schema.uuid) { (app: UnsafeRawBufferPointer) -> Bool in app.elementsEqual(stamped) }
+    return withUnsafeBytes(of: schema.uuid) { (app: UnsafeRawBufferPointer) -> Bool in memcmp(app.baseAddress!, stamped.baseAddress!, 16) == 0 }
 }
 
 /// The row with `id` from the current result of `statement`, whose columns are, in order:
