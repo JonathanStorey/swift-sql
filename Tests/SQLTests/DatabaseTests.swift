@@ -351,4 +351,118 @@ import Testing
         try database.transaction { (connection: inout Database.Connection) in try connection.delete(Person.self, id: person.id) }
         #expect(try database.fetch(id: try JSONRepresentation(person.id), in: "Person") == nil)
     }
+
+    // MARK: Gaps
+
+    @Test func fetchingARowAlreadyValidatedWritesNothing() throws {
+        let database: Database = try Database()
+        // An integer id, read back from the ANY column as the same number.
+        let order: Order = SQLTests.order
+        try database.transaction { (connection: inout Database.Connection) in try connection.insert(order) }
+        let key: Database.Row.ID = try JSONRepresentation(order.id)
+        var before: Database.Row = try #require(try database.fetch(id: key, in: "Order"))
+        // Another failure is kept, and the value still reads.
+        before.failure = .serverValidationFailed
+        try database.insert(before, into: "Order")
+        let fetched: Order? = database.connection.withLock { connection in connection.fetch(Order.self, id: order.id) }
+        #expect(fetched == order)
+        #expect(try database.fetch(id: key, in: "Order") == before)
+    }
+
+    @Test func aRowStampedWithTheAppsSchemaThatDoesNotDecodeIsStamped() throws {
+        let database: Database = try Database()
+        let person: Person = SQLTests.person
+        let schema: UUID = try Database.schemas[type: Titled.self].id
+        let table: String = Database.tableName(for: Titled.self)
+        var row: Database.Row = try Database.Row(person)
+        row.schema = schema
+        try database.insert(row, into: table)
+        #expect(database.connection.withLock { connection in connection.fetch(Titled.self, id: person.id) } == nil)
+        let stored: Database.Row? = try database.fetch(id: row.id, in: table)
+        #expect(stored?.failure == .schemaMismatch)
+        #expect(stored?.schema == schema)
+    }
+
+    @Test func insertingOverALocalEditKeepsTheServersVersionAsTheBase() throws {
+        let database: Database = try Database()
+        let person: Person = SQLTests.person
+        var server: Database.Row = try Database.Row(person)
+        server.tag = Data([1])
+        // Edited here since it synced: base is the server's version.
+        var first: Person = person
+        first.age = 37
+        var edited: Database.Row = try Database.Row(first)
+        edited.base = server.value
+        edited.tag = server.tag
+        try database.insert(edited, into: "Person")
+
+        var second: Person = first
+        second.age = 38
+        try database.transaction { (connection: inout Database.Connection) in try connection.insert(second) }
+        let stored: Database.Row = try #require(try database.fetch(id: server.id, in: "Person"))
+        #expect(try stored.decode(Person.self) == second)
+        #expect(stored.base == server.value)
+        #expect(stored.tag == server.tag)
+    }
+
+    @Test func insertingBackTheServersVersionIsInSync() throws {
+        let database: Database = try Database()
+        let person: Person = SQLTests.person
+        var server: Database.Row = try Database.Row(person)
+        server.tag = Data([1])
+        var edited: Person = person
+        edited.age = 37
+        var local: Database.Row = try Database.Row(edited)
+        local.base = server.value
+        local.tag = server.tag
+        try database.insert(local, into: "Person")
+        // Undoing the edit leaves nothing to upload.
+        try database.transaction { (connection: inout Database.Connection) in try connection.insert(person) }
+        let stored: Database.Row = try #require(try database.fetch(id: server.id, in: "Person"))
+        #expect(stored.base == nil)
+        #expect(!stored.needsUpload)
+    }
+
+    @Test func insertingAgainBeforeSyncingKeepsNoBase() throws {
+        let database: Database = try Database()
+        let person: Person = SQLTests.person
+        try database.transaction { (connection: inout Database.Connection) in try connection.insert(person) }
+        var edited: Person = person
+        edited.age = 37
+        try database.transaction { (connection: inout Database.Connection) in try connection.insert(edited) }
+        let stored: Database.Row = try #require(try database.fetch(id: try JSONRepresentation(person.id), in: "Person"))
+        #expect(stored.base == nil && stored.tag == nil)
+        #expect(try stored.decode(Person.self) == edited)
+    }
+
+    @Test func deletingALocalEditKeepsTheServersVersionAsTheBase() throws {
+        let database: Database = try Database()
+        let person: Person = SQLTests.person
+        var server: Database.Row = try Database.Row(person)
+        server.tag = Data([1])
+        var edited: Person = person
+        edited.age = 37
+        var local: Database.Row = try Database.Row(edited)
+        local.base = server.value
+        local.tag = server.tag
+        try database.insert(local, into: "Person")
+        try database.transaction { (connection: inout Database.Connection) in try connection.delete(Person.self, id: person.id) }
+        let stored: Database.Row = try #require(try database.fetch(id: server.id, in: "Person"))
+        #expect(stored.isDeleted)
+        #expect(stored.base == server.value)
+        #expect(stored.tag == server.tag)
+    }
+
+    @Test func aTransactionThatThrowsUndoesTypedWrites() throws {
+        struct Abandon: Error {}
+        let database: Database = try Database()
+        let person: Person = SQLTests.person
+        #expect(throws: Abandon.self) {
+            try database.transaction { (connection: inout Database.Connection) in
+                try connection.insert(person)
+                throw Abandon()
+            }
+        }
+        #expect(database.connection.withLock { connection in connection.fetch(Person.self, id: person.id) } == nil)
+    }
 }

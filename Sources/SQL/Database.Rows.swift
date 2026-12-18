@@ -389,7 +389,12 @@ extension Database.Connection {
         if let stored: Database.Row = try fetch(id: draft.id, in: table) {
             written = try stored.merging(draft)
         } else {
-            written = draft
+            // A new row, or one removed since the app checked it out. Its base is the server's version, which a row
+            // with no stored version has none of, and a failure stamped on the draft is not the disk's.
+            var fresh: Database.Row = draft
+            fresh.base = nil
+            fresh.failure = nil
+            written = fresh
         }
         guard let written else { return }
         // A tombstone the server never saw has nothing to tell it, so the row itself goes.
