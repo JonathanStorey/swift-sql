@@ -12,6 +12,19 @@ import Versioning
 
     // MARK: Kept for the process
 
+    @Test func registeringKeepsEachType() {
+        /// Types no other test touches, so this one alone registers them.
+        struct Shelf: Codable { var name: String }
+        struct Bin: Codable { var count: Int }
+        Database.register(Shelf.self, Bin.self)
+        // Registering again does nothing.
+        Database.register(Shelf.self)
+        let kept: [ObjectIdentifier: (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type)] =
+            Database.schemas.withLock { $0 }
+        #expect(kept[ObjectIdentifier(Shelf.self)]?.table == Database.tableName(for: Shelf.self))
+        #expect(kept[ObjectIdentifier(Bin.self)]?.table == Database.tableName(for: Bin.self))
+    }
+
     @Test func inferredOnceAndKept() throws {
         let schema: JSONSchema = try JSONSchema(for: Person.self)
         let kept: (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type) = try Database.schemas[type: Person.self]
