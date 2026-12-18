@@ -18,7 +18,13 @@ public struct JSONBDecoder {
     public init() {}
 
     public func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
-        let decoding: JSONBDecoding = JSONBDecoding(bytes: [UInt8](data))
+        try data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) throws -> T in try decode(type, from: bytes) }
+    }
+
+    /// Decodes `type` from JSONB read in place, such as SQLite's own buffer for a column, without copying it.
+    /// The bytes must stay valid until it returns.
+    func decode<T: Decodable>(_ type: T.Type, from bytes: UnsafeRawBufferPointer) throws -> T {
+        let decoding: JSONBDecoding = JSONBDecoding(bytes: bytes.assumingMemoryBound(to: UInt8.self))
         let root: JSONBElement = try decoding.element(at: 0, end: decoding.bytes.count, codingPath: [])
         guard root.payload.upperBound == decoding.bytes.count else {
             throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "The JSONB has \(decoding.bytes.count - root.payload.upperBound) bytes after its top-level value."))
@@ -34,7 +40,14 @@ public struct JSONBDecoder {
     /// added, so encoding the model again cannot give the same bytes. When it did, the bytes may still differ, as
     /// in number spelling or key order, or a key read twice counted twice: only encoding again can tell.
     func decode<T: Decodable>(_ type: T.Type, checking data: Data) throws -> (value: T, readsEveryKey: Bool) {
-        let decoding: JSONBDecoding = JSONBDecoding(bytes: [UInt8](data))
+        try data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) throws -> (value: T, readsEveryKey: Bool) in
+            try decode(type, checking: bytes)
+        }
+    }
+
+    /// Decodes as ``decode(_:checking:)`` does, from JSONB read in place.
+    func decode<T: Decodable>(_ type: T.Type, checking bytes: UnsafeRawBufferPointer) throws -> (value: T, readsEveryKey: Bool) {
+        let decoding: JSONBDecoding = JSONBDecoding(bytes: bytes.assumingMemoryBound(to: UInt8.self))
         decoding.counts = true
         let root: JSONBElement = try decoding.element(at: 0, end: decoding.bytes.count, codingPath: [])
         guard root.payload.upperBound == decoding.bytes.count else {
@@ -52,7 +65,8 @@ private typealias JSONBElement = (type: UInt8, payload: Range<Int>)
 ///
 /// It is also the single-value container: a value's `init(from:)` that asks for one reads the current element.
 private final class JSONBDecoding: Decoder, SingleValueDecodingContainer {
-    let bytes: [UInt8]
+    /// The JSONB, borrowed for the length of one `decode`: read in place, never copied.
+    let bytes: UnsafeBufferPointer<UInt8>
     /// The element the current `init(from:)` decodes.
     var element: JSONBElement
     var codingPath: [any CodingKey]
@@ -68,7 +82,7 @@ private final class JSONBDecoding: Decoder, SingleValueDecodingContainer {
     /// Stands in for a missing value, as `superDecoder()` reads when there is no `"super"` key.
     static let null: JSONBElement = (ElementType.null, 0..<0)
 
-    init(bytes: [UInt8], element: JSONBElement = JSONBDecoding.null, codingPath: [any CodingKey] = []) {
+    init(bytes: UnsafeBufferPointer<UInt8>, element: JSONBElement = JSONBDecoding.null, codingPath: [any CodingKey] = []) {
         self.bytes = bytes
         self.element = element
         self.codingPath = codingPath
@@ -156,7 +170,7 @@ private final class JSONBDecoding: Decoder, SingleValueDecodingContainer {
                     ? shifted.partialValue.subtractingReportingOverflow(I(digit))
                     : shifted.partialValue.addingReportingOverflow(I(digit))
                 guard !shifted.overflow, !next.overflow else {
-                    throw corrupted("Number \(String(decoding: bytes[element.payload], as: UTF8.self)) does not fit in \(I.self).", at: codingPath())
+                    throw corrupted("Number \(String(decoding: UnsafeBufferPointer(rebasing: bytes[element.payload]), as: UTF8.self)) does not fit in \(I.self).", at: codingPath())
                 }
                 value = next.partialValue
                 index += 1
@@ -180,7 +194,7 @@ private final class JSONBDecoding: Decoder, SingleValueDecodingContainer {
             throw mismatch(F.self, element, at: codingPath())
         }
         // Up to 15 bytes, the usual case, makes a String without allocating.
-        let text: String = String(decoding: bytes[element.payload], as: UTF8.self)
+        let text: String = String(decoding: UnsafeBufferPointer(rebasing: bytes[element.payload]), as: UTF8.self)
         guard let value: F = F(text) else {
             throw corrupted("The JSONB has an invalid number, \(text).", at: codingPath())
         }
@@ -191,7 +205,7 @@ private final class JSONBDecoding: Decoder, SingleValueDecodingContainer {
     func string(_ element: JSONBElement, at codingPath: @autoclosure () -> [any CodingKey]) throws -> String {
         switch element.type {
         case ElementType.text, ElementType.textRaw:
-            return String(decoding: bytes[element.payload], as: UTF8.self)
+            return String(decoding: UnsafeBufferPointer(rebasing: bytes[element.payload]), as: UTF8.self)
         case ElementType.textJ, ElementType.text5:
             return try String(decoding: unescape(element.payload, at: codingPath()), as: UTF8.self)
         default:
@@ -332,7 +346,7 @@ private final class JSONBDecoding: Decoder, SingleValueDecodingContainer {
                 throw mismatch(Decimal.self, element, at: codingPath())
             }
             // Every digit, read from the number's text rather than through Double.
-            guard let decimal: Decimal = Decimal(string: String(decoding: bytes[element.payload], as: UTF8.self)) else {
+            guard let decimal: Decimal = Decimal(string: String(decoding: UnsafeBufferPointer(rebasing: bytes[element.payload]), as: UTF8.self)) else {
                 throw corrupted("The JSONB has a number Decimal cannot represent.", at: codingPath())
             }
             return decimal as! T

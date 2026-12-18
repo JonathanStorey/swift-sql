@@ -101,6 +101,72 @@ struct Benchmarks {
             """)
     }
 
+    // MARK: Reading a batch in one transaction
+
+    /// Times reading 1,000 validated Person rows by id in one `transaction(_:)`, per row, and the parts of a read:
+    /// - the typed `fetch(_:id:)`, which decodes straight from SQLite's buffer for the column;
+    /// - the full path it replaces: `fetch(id:in:)` builds a `Row`, copying every column, then its value decodes;
+    /// - decoding the same JSONB from `Data`, with no database at all;
+    /// - looking up the type's schema entry in `Database.schemas`;
+    /// - building the statement's SQL and finding it among the kept statements.
+    @Test func fetchPerson() throws {
+        let database: Database = try Database()
+        let count: Int = 1_000
+        let people: [Person] = (0..<count).map { (_: Int) -> Person in
+            var person: Person = SQLTests.person
+            person.id = UUID()
+            return person
+        }
+        try database.transaction { (connection: inout Database.Connection) -> Void in
+            for person: Person in people { try connection.insert(person) }
+        }
+        let values: [Data] = try people.map { (person: Person) throws -> Data in try JSONBEncoder().encode(person) }
+        let ids: [UUID] = people.map(\.id)
+        let table: String = Database.tableName(for: Person.self)
+        var sink: Int = 0
+
+        let typed: Double = try nanoseconds(20) {
+            sink &+= try database.transaction { (connection: inout Database.Connection) throws -> Int in
+                var ages: Int = 0
+                for id: UUID in ids { ages &+= try connection.fetch(Person.self, id: id)?.age ?? 0 }
+                return ages
+            }
+        } / Double(count)
+        let full: Double = try nanoseconds(20) {
+            sink &+= try database.transaction { (connection: inout Database.Connection) throws -> Int in
+                var ages: Int = 0
+                for id: UUID in ids {
+                    let key: Database.Row.ID = try Database.Row.ID(id: id)
+                    guard let value: Data = try connection.fetch(id: key, in: table)?.value else { continue }
+                    ages &+= try JSONBDecoder().decode(Person.self, from: value).age
+                }
+                return ages
+            }
+        } / Double(count)
+        let decode: Double = try nanoseconds(20) {
+            for value: Data in values { sink &+= try JSONBDecoder().decode(Person.self, from: value).age }
+        } / Double(count)
+        let schema: Double = try nanoseconds(100_000) {
+            sink &+= try Database.schemas[type: Person.self].table.utf8.count
+        }
+        let statement: Double = try database.connection.withLock { (connection: inout Database.Connection) throws -> Double in
+            try nanoseconds(100_000) {
+                let sql: String = #"SELECT schema, failure IS NULL AND base IS NULL, ours, theirs FROM "\#(table)" WHERE id = ?1"#
+                if connection.statements[sql] != nil { sink &+= 1 }
+            }
+        }
+
+        print("""
+            Fetch Person, per row of \(count) in one transaction
+              Typed fetch            \(Int(typed.rounded())) ns
+              Row, then decode       \(Int(full.rounded())) ns
+              Decode from Data       \(Int(decode.rounded())) ns
+              Schema lookup          \(Int(schema.rounded())) ns
+              Statement lookup       \(Int(statement.rounded())) ns
+            """)
+        #expect(sink > 0)
+    }
+
     // MARK: Overheads
 
     /// Times what every operation pays around its own work:

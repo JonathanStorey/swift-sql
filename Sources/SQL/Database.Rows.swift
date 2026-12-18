@@ -141,6 +141,38 @@ extension Database.Connection {
                 Stored enums must be raw-value enums that conform to CaseIterable, and dictionaries must be keyed by String.
                 """)
         }
+
+        // The fast path, for a row this app wrote or already validated, with no merge waiting and no failure: decoded
+        // straight from SQLite's buffer for the column, with no Row built and no bytes copied. Anything else, or a
+        // value that does not decode, takes the full path below, which reads the row again.
+        fast: do {
+            guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
+            let sql: String = #"SELECT schema, failure IS NULL AND base IS NULL, ours, theirs FROM "\#(schema.table)" WHERE id = ?1"#
+            let statement: OpaquePointer
+            do { statement = try self.statement(sql) }
+            catch let error as DatabaseError where error.message.hasPrefix("no such table") { return nil }
+            defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
+            let bound: Int32 = try bind(key, to: statement, at: 1)
+            guard bound == SQLITE_OK else { throw DatabaseError(code: bound, handle: handle) }
+            let stepped: Int32 = sqlite3_step(statement)
+            if stepped == SQLITE_DONE { return nil }
+            guard stepped == SQLITE_ROW else { throw DatabaseError(code: stepped, handle: handle) }
+
+            guard sqlite3_column_int(statement, 1) == 1,
+                  let stamped: UnsafeRawPointer = sqlite3_column_blob(statement, 0),
+                  sqlite3_column_bytes(statement, 0) == 16,
+                  withUnsafeBytes(of: schema.id.uuid, { (app: UnsafeRawBufferPointer) -> Bool in
+                      app.elementsEqual(UnsafeRawBufferPointer(start: stamped, count: 16))
+                  }) else { break fast }
+            // The value is `ours` when this device has a change, otherwise `theirs`.
+            let column: Int32 = sqlite3_column_type(statement, 2) == SQLITE_NULL ? 3 : 2
+            guard let start: UnsafeRawPointer = sqlite3_column_blob(statement, column) else { return nil }
+            let bytes: UnsafeRawBufferPointer = UnsafeRawBufferPointer(start: start, count: Int(sqlite3_column_bytes(statement, column)))
+            // A deletion made here.
+            if column == 2, bytes.count == 1, bytes[0] == Database.Row.tombstone[0] { return nil }
+            if let model: T = try? JSONBDecoder().decode(type, from: bytes) { return model }
+        }
+
         guard let stored: Database.Row = try fetch(id: key, in: schema.table) else { return nil }
 
         // The merge and stamps to write, if any differ from the stored row.
