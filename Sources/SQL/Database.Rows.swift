@@ -164,7 +164,7 @@ extension Database.Connection {
                      sqlite3_column_bytes(statement, 0) == 16,
                      let stamped: UnsafeRawPointer = sqlite3_column_blob(statement, 0),
                      withUnsafeBytes(of: schema.id.uuid, { (app: UnsafeRawBufferPointer) -> Bool in
-                         memcmp(app.baseAddress, stamped, 16) == 0
+                         memcmp(app.baseAddress!, stamped, 16) == 0
                      }) {
                 // The value is `ours` when this device has a change, otherwise `theirs`.
                 let column: Int32 = sqlite3_column_type(statement, 3) == SQLITE_NULL ? 4 : 3
