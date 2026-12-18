@@ -59,8 +59,10 @@ extension Scenarios {
             var devices: [TestDevice] = []
             for _ in 0..<count { devices.append(try TestDevice(server)) }
 
-            // What happened, step by step, to print when the devices do not converge.
+            // What happened, step by step, to print when the devices do not converge. Rows are dumped only outside
+            // benchmarks, which would otherwise time the dumps.
             var trace: [String] = []
+            let dumpsRows: Bool = ProcessInfo.processInfo.environment["BENCHMARK"] == nil
             for step: Int in 0..<steps {
                 let index: Int = Int.random(in: 0..<count, using: &random)
                 let device: TestDevice = devices[index]
@@ -94,7 +96,9 @@ extension Scenarios {
                     try device.sync()
                     trace.append("\(step): device \(index) syncs, server at save \(server.saves)")
                 }
-                trace.append(contentsOf: try devices[index].rows().map { (row: Database.Row) throws -> String in "    \(try TestDevice.describe(row))" })
+                if dumpsRows {
+                    trace.append(contentsOf: try device.rows().map { (row: Database.Row) throws -> String in "    \(try TestDevice.describe(row))" })
+                }
             }
 
             // Settle: every device resolves what waits for it and syncs, until a whole round sends nothing.
@@ -111,9 +115,17 @@ extension Scenarios {
                     try device.resolve()
                     try device.sync()
                     trace.append("settle \(rounds): device \(index) resolves and syncs, server at save \(server.saves)")
-                    trace.append(contentsOf: try device.rows().map { (row: Database.Row) throws -> String in "    \(try TestDevice.describe(row))" })
+                    if dumpsRows {
+                        trace.append(contentsOf: try device.rows().map { (row: Database.Row) throws -> String in "    \(try TestDevice.describe(row))" })
+                    }
                 }
-                quiet = server.saves == before
+                // A round's last pull can bring a merge that waits for the app, so a round is quiet only when it
+                // sent nothing and left nothing to resolve.
+                var waiting: Bool = false
+                for device: TestDevice in devices where !waiting {
+                    waiting = try device.rows().contains { (row: Database.Row) -> Bool in row.failure != nil }
+                }
+                quiet = server.saves == before && !waiting
             }
             for device: TestDevice in devices { try device.pull() }
 
