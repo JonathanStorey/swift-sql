@@ -21,8 +21,9 @@ public final class Database: Sendable {
     /// An open SQLite connection, nil once closed, and the statements compiled on it, keyed by their SQL.
     ///
     /// Reached only through the database's lock, which hands it out `inout`: to the database's own functions and to
-    /// ``transaction(_:)``. Its methods compile and keep statements, so they are `mutating`.
-    struct Connection {
+    /// ``transaction(_:)``, where an app reads and writes models with ``fetch(_:id:)`` and ``insert(_:)``. Its methods
+    /// compile and keep statements, so they are `mutating`. Its fields stay internal.
+    public struct Connection {
         var handle: OpaquePointer?
         var statements: [String: OpaquePointer] = [:]
     }

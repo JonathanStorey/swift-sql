@@ -22,12 +22,14 @@ extension Database {
     /// after it. If `body` throws, or the commit fails, the transaction rolls back and the error is rethrown.
     ///
     ///     try database.transaction { (connection: inout Database.Connection) in
-    ///         let stored: Database.Row? = try connection.fetch(id: id, in: "Person")
+    ///         guard var person: Person = connection.fetch(Person.self, id: id) else { return }
+    ///         person.age += 1
+    ///         try connection.insert(person)
     ///     }
     ///
     /// IMMEDIATE takes SQLite's write lock up front, so a transaction cannot fail halfway with SQLITE_BUSY when
     /// it first writes. `R` is `Sendable` because `Mutex.withLock(_:)` sends its result out of the lock.
-    func transaction<R: Sendable>(_ body: (inout Connection) throws -> R) throws -> R {
+    public func transaction<R: Sendable>(_ body: (inout Connection) throws -> R) throws -> R {
         try connection.withLock { connection in
             guard let handle: OpaquePointer = connection.handle else { throw DatabaseError.closed }
             let began: Int32 = sqlite3_exec(handle, "BEGIN IMMEDIATE", nil, nil, nil)
@@ -168,7 +170,7 @@ extension Database.Connection {
     ///
     /// Nothing here is the app's to recover from, so it does not throw. A type with no schema, an id that cannot
     /// encode, or a database error, such as an I/O error, a corrupt file, or a closed database, traps.
-    mutating func fetch<T: Codable & Identifiable & SendableMetatype>(_ type: T.Type, id: T.ID) -> T? where T.ID: Encodable {
+    public mutating func fetch<T: Codable & Identifiable & SendableMetatype>(_ type: T.Type, id: T.ID) -> T? where T.ID: Encodable {
         let schema: (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type)
         let stored: Database.Row
         do {
@@ -220,7 +222,7 @@ extension Database.Connection {
     /// ``Database/Context/insert(_:)``.
     /// - Throws: ``Database/Failure/schemaMismatch`` when the carried value does not decode as `T`, or a database
     ///   error, so a transaction rolls back.
-    mutating func insert<T: Codable & Identifiable & SendableMetatype>(_ value: T) throws where T.ID: Encodable {
+    public mutating func insert<T: Codable & Identifiable & SendableMetatype>(_ value: T) throws where T.ID: Encodable {
         var incoming: Database.Row
         let table: String
         do {
