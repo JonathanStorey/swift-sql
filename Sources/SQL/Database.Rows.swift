@@ -554,7 +554,10 @@ extension Database.Connection {
             written.base = stored.theirs ?? Database.Row.tombstone
         }
 
-        if let schema { written.reconcile(as: schema.type, using: schema) }
+        // A row still settled, such as the same version again under a new tag, needs no decoding.
+        if let schema, written.schema != schema.id || written.failure != nil || written.base != nil {
+            written.reconcile(as: schema.type, using: schema)
+        }
         if written.ours == nil && written.theirs == nil { _ = try remove(id: id, from: table) }
         else if written != stored { try insert(written, into: table) }
     }

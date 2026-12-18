@@ -378,33 +378,47 @@ struct Benchmarks {
             }
         }
 
-        let texts: [String] = try people.prefix(1_000).map { (person: Person) throws -> String in
-            String(decoding: try JSONEncoder().encode(person), as: UTF8.self)
+        // Two versions of each of a thousand records, so a download can repeat the stored version or change it.
+        let versions: [[String]] = try [0, 1].map { (change: Int) throws -> [String] in
+            try people.prefix(1_000).map { (person: Person) throws -> String in
+                var version: Person = person
+                version.age += change
+                return String(decoding: try JSONEncoder().encode(version), as: UTF8.self)
+            }
         }
         let keys: [Database.Row.ID] = try people.prefix(1_000).map { (person: Person) throws -> Database.Row.ID in try Database.Row.ID(id: person.id) }
         let downloads: Database = try Database()
         var next: Int = 0
-        /// Downloads the next of the thousand records again, with a new tag.
-        func download() throws {
-            let index: Int = next % texts.count
+        /// Downloads the next of the thousand records again, with a new tag: the version stored, or when `changing`,
+        /// the other one.
+        func download(changing: Bool) throws {
+            let index: Int = next % keys.count
+            // Each pass over the thousand flips the version when changing, starting from the stored one, so every download
+            // is a new value, and an even number of passes ends where it began.
+            let version: Int = changing ? (next / keys.count + 1) % 2 : 0
             next += 1
             try downloads.transaction { (connection: inout Database.Connection) -> Void in
-                try connection.insert(json: texts[index], id: keys[index], tag: Data([UInt8(truncatingIfNeeded: next)]), type: table)
+                try connection.insert(json: versions[version][index], id: keys[index], tag: Data([UInt8(truncatingIfNeeded: next)]), type: table)
             }
         }
-        // Every id stored once first, so both runs update rows that are there.
-        for _ in 0..<texts.count { try download() }
-        let raw: Double = try nanoseconds(10_000) { try download() }
+        // Every id stored once first, so each run updates rows that are there; whole passes keep versions in step.
+        for _ in 0..<keys.count { try download(changing: false) }
+        let rawSame: Double = try nanoseconds(10_000) { try download(changing: false) }
+        next = 0
+        let rawChanged: Double = try nanoseconds(10_000) { try download(changing: true) }
         try downloads.transaction { (connection: inout Database.Connection) -> Void in try connection.register(Person.self) }
-        let registered: Double = try nanoseconds(10_000) { try download() }
+        next = 0
+        let registeredSame: Double = try nanoseconds(10_000) { try download(changing: false) }
+        next = 0
+        let registeredChanged: Double = try nanoseconds(10_000) { try download(changing: true) }
 
         print("""
             Register Person, \(count) rows
               Launch, all settled    \(Int((launch / 1_000).rounded())) µs, \(Int((launch / Double(count)).rounded())) ns per row
               Full reconcile         \(Int(((full - writes) / Double(count)).rounded())) ns per row
-            Download Person again, one transaction each
-              Not registered         \(Int(raw.rounded())) ns
-              Registered, settled    \(Int(registered.rounded())) ns
+            Download Person again, one transaction each, not registered / registered
+              Same version           \(Int(rawSame.rounded())) / \(Int(registeredSame.rounded())) ns
+              New version            \(Int(rawChanged.rounded())) / \(Int(registeredChanged.rounded())) ns
             """)
     }
 
