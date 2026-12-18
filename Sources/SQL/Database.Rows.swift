@@ -799,17 +799,52 @@ private func validate(_ table: String) throws {
 private var transient: sqlite3_destructor_type { unsafeBitCast(-1, to: sqlite3_destructor_type.self) }
 
 /// Binds an id as its JSON scalar's own SQLite type: a string as TEXT, an integer as INTEGER, any other number as
-/// REAL. A composite id (an object or array) binds as its JSONB.
+/// REAL. A string that is a UUID as `uuidString` spells it binds as the UUID's 16 bytes, a BLOB less than half the
+/// text's size, compared byte by byte. A composite id (an object or array) binds as its JSONB, never 16 bytes long.
 private func bind(_ id: Database.Row.ID, to statement: OpaquePointer?, at index: Int32) throws -> Int32 {
     switch id {
     case .string(let text):
+        // Only the uppercase spelling, so reading the key back gives exactly the same string.
+        var uuid: uuid_t = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        let isUUID: Bool = text.utf8.count == 36 && text.utf8.withContiguousStorageIfAvailable { (utf8: UnsafeBufferPointer<UInt8>) -> Bool in
+            withUnsafeMutableBytes(of: &uuid) { (bytes: UnsafeMutableRawBufferPointer) -> Bool in
+                var position: Int = 0
+                for offset: Int in 0..<16 {
+                    // 8-4-4-4-12: a hyphen before bytes 4, 6, 8 and 10.
+                    if offset == 4 || offset == 6 || offset == 8 || offset == 10 {
+                        guard utf8[position] == UInt8(ascii: "-") else { return false }
+                        position += 1
+                    }
+                    var byte: UInt8 = 0
+                    for unit: UInt8 in utf8[position..<position + 2] {
+                        switch unit {
+                        case UInt8(ascii: "0")...UInt8(ascii: "9"): byte = byte << 4 | (unit - UInt8(ascii: "0"))
+                        case UInt8(ascii: "A")...UInt8(ascii: "F"): byte = byte << 4 | (unit - UInt8(ascii: "A") + 10)
+                        default: return false
+                        }
+                    }
+                    bytes[offset] = byte
+                    position += 2
+                }
+                return true
+            }
+        } ?? false
+        if isUUID {
+            return withUnsafeBytes(of: uuid) { (bytes: UnsafeRawBufferPointer) -> Int32 in
+                sqlite3_bind_blob(statement, index, bytes.baseAddress, 16, transient)
+            }
+        }
         return sqlite3_bind_text(statement, index, text, Int32(text.utf8.count), transient)
     case .number(let text):
         if let integer: Int64 = Int64(text) { return sqlite3_bind_int64(statement, index, integer) }
         if let real: Double = Double(text) { return sqlite3_bind_double(statement, index, real) }
         return sqlite3_bind_text(statement, index, text, Int32(text.utf8.count), transient)
     default:
-        return bind(try JSONBEncoder().encode(id), to: statement, at: index)
+        var jsonb: Data = try JSONBEncoder().encode(id)
+        // 16 bytes is a UUID key's length. A container that encodes to exactly that takes a 9-byte header instead of
+        // 5, which JSONB allows, so a composite key and a UUID key never look alike.
+        if jsonb.count == 16, jsonb[0] & 0xF0 == 0xE0 { jsonb = Data([0xF0 | jsonb[0] & 0x0F, 0, 0, 0, 0]) + jsonb.dropFirst() }
+        return bind(jsonb, to: statement, at: index)
     }
 }
 
@@ -823,14 +858,18 @@ private func bind(_ data: Data?, to statement: OpaquePointer?, at index: Int32) 
     }
 }
 
-/// The id in `column` of the current result row, read back as `bind(_:to:at:)` bound it:
-/// TEXT as a string, INTEGER or REAL as a number, and a BLOB as the JSONB of a composite id.
+/// The id in `column` of the current result row, read back as `bind(_:to:at:)` bound it: TEXT as a string,
+/// INTEGER or REAL as a number, a 16-byte BLOB as a UUID's string, and any other BLOB as the JSONB of a composite id.
 private func rowID(_ statement: OpaquePointer?, _ column: Int32) throws -> Database.Row.ID {
     switch sqlite3_column_type(statement, column) {
     case SQLITE_INTEGER:
         return .number(String(sqlite3_column_int64(statement, column)))
     case SQLITE_FLOAT:
         return .number(String(sqlite3_column_double(statement, column)))
+    case SQLITE_BLOB where sqlite3_column_bytes(statement, column) == 16:
+        // A UUID's 16 bytes, read back as `uuidString` spells it.
+        let uuid: uuid_t = UnsafeRawPointer(sqlite3_column_blob(statement, column)!).loadUnaligned(as: uuid_t.self)
+        return try Database.Row.ID(id: UUID(uuid: uuid))
     case SQLITE_BLOB:
         return try JSONBDecoder().decode(Database.Row.ID.self, from: blob(statement, column) ?? Data())
     default:

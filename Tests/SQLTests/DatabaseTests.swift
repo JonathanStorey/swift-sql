@@ -488,6 +488,46 @@ import Versioning
         } == SQLTests.person.age)
     }
 
+    /// A UUID id, as `uuidString` spells it, is keyed by its 16 bytes and read back as the same string. Any other
+    /// spelling stays text, and a composite id never shares a UUID key's length.
+    @Test func uuidKeysAreSixteenBytes() throws {
+        let database: Database = try Database()
+        let person: Person = SQLTests.person
+        try database.transaction { (connection: inout Database.Connection) in try connection.insert(person) }
+        let lowercase: Database.Row.ID = .string(UUID().uuidString.lowercased())
+        // {"a":"12345678"}: a 5-byte header, 2 bytes of key, 9 of value, 16 in all as the encoder writes it.
+        let composite: Database.Row.ID = .object([(key: "a", value: .string("12345678"))])
+        #expect(try JSONBEncoder().encode(composite).count == 16)
+        for id: Database.Row.ID in [lowercase, composite] {
+            try database.insert(Database.Row(id: id, schema: nil, modified: Date(), ours: try JSONBEncoder().encode(person)), into: "Person")
+        }
+
+        let keys: [(type: String, length: Int)] = database.connection.withLock { (connection: inout Database.Connection) -> [(type: String, length: Int)] in
+            var statement: OpaquePointer? = nil
+            sqlite3_prepare_v2(connection.handle, #"SELECT typeof(id), length(id) FROM "Person" ORDER BY typeof(id), length(id)"#, -1, &statement, nil)
+            defer { sqlite3_finalize(statement) }
+            var keys: [(type: String, length: Int)] = []
+            while sqlite3_step(statement) == SQLITE_ROW {
+                keys.append((type: String(cString: sqlite3_column_text(statement, 0)), length: Int(sqlite3_column_int(statement, 1))))
+            }
+            return keys
+        }
+        #expect(keys.map(\.type) == ["blob", "blob", "text"])
+        #expect(keys.map(\.length) == [16, 20, 36])
+
+        let ids: [Database.Row.ID] = try database.transaction { (connection: inout Database.Connection) throws -> [Database.Row.ID] in
+            try connection.fetch(in: "Person").map(\.id)
+        }
+        #expect(ids.count == 3)
+        for id: Database.Row.ID in [.string(person.id.uuidString), lowercase, composite] {
+            #expect(ids.contains(id))
+            #expect(try database.fetch(id: id, in: "Person")?.id == id)
+        }
+        #expect(try database.transaction { (connection: inout Database.Connection) throws -> Person? in
+            try connection.fetch(Person.self, id: person.id)
+        } == person)
+    }
+
     /// The one-pass transcoder writes exactly the bytes of the tree route, and throws wherever it throws.
     @Test func parsingWritesTheTreesBytes() throws {
         let encoder: JSONEncoder = JSONEncoder()

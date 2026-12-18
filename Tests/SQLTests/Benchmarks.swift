@@ -226,6 +226,111 @@ struct Benchmarks {
         #expect(sink > 0)
     }
 
+    // MARK: Keys and transactions
+
+    /// Times SQLite alone, in one run, on 10,000 rows keyed by UUID: the key as its 36-character text against its
+    /// 16 bytes, for looking a row up by id and for inserting new ids, 10,000 in one transaction.
+    @Test func uuidKeys() throws {
+        let count: Int = 10_000
+        let uuids: [UUID] = (0..<count).map { (_: Int) -> UUID in UUID() }
+        let value: [UInt8] = Array(repeating: 0x41, count: 120)
+        var results: [(name: String, insert: Double, lookup: Double)] = []
+        for asText: Bool in [true, false] {
+            var handle: OpaquePointer? = nil
+            #expect(sqlite3_open(":memory:", &handle) == SQLITE_OK)
+            defer { sqlite3_close(handle) }
+            sqlite3_exec(handle, "CREATE TABLE t (id ANY PRIMARY KEY NOT NULL, v BLOB) STRICT", nil, nil, nil)
+            var insert: OpaquePointer? = nil
+            var lookup: OpaquePointer? = nil
+            sqlite3_prepare_v2(handle, "INSERT INTO t (id, v) VALUES (?1, ?2)", -1, &insert, nil)
+            sqlite3_prepare_v2(handle, "SELECT v FROM t WHERE id = ?1", -1, &lookup, nil)
+            defer { sqlite3_finalize(insert); sqlite3_finalize(lookup) }
+            let transient: sqlite3_destructor_type = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+            /// Binds `uuid` as the key, in this run's form.
+            func bind(_ uuid: UUID, to statement: OpaquePointer?) {
+                if asText {
+                    let text: String = uuid.uuidString
+                    sqlite3_bind_text(statement, 1, text, 36, transient)
+                } else {
+                    withUnsafeBytes(of: uuid.uuid) { (bytes: UnsafeRawBufferPointer) -> Void in
+                        sqlite3_bind_blob(statement, 1, bytes.baseAddress, 16, transient)
+                    }
+                }
+            }
+            let clock: ContinuousClock = ContinuousClock()
+            let inserted: Duration = clock.measure {
+                sqlite3_exec(handle, "BEGIN", nil, nil, nil)
+                for uuid: UUID in uuids {
+                    bind(uuid, to: insert)
+                    sqlite3_bind_blob(insert, 2, value, Int32(value.count), transient)
+                    sqlite3_step(insert)
+                    sqlite3_reset(insert)
+                }
+                sqlite3_exec(handle, "COMMIT", nil, nil, nil)
+            }
+            var found: Int = 0
+            var best: Duration = .seconds(3_600)
+            for _ in 0..<5 {
+                best = min(best, clock.measure {
+                    for uuid: UUID in uuids {
+                        bind(uuid, to: lookup)
+                        if sqlite3_step(lookup) == SQLITE_ROW { found += 1 }
+                        sqlite3_reset(lookup)
+                    }
+                })
+            }
+            #expect(found == count * 5)
+            /// Nanoseconds per row.
+            func perRow(_ duration: Duration) -> Double {
+                let components: (seconds: Int64, attoseconds: Int64) = duration.components
+                return (Double(components.seconds) * 1e9 + Double(components.attoseconds) / 1e9) / Double(count)
+            }
+            results.append((name: asText ? "36-byte text" : "16-byte blob", insert: perRow(inserted), lookup: perRow(best)))
+        }
+        print("UUID keys, SQLite alone, per row of \(count)")
+        for result: (name: String, insert: Double, lookup: Double) in results {
+            print("  \(result.name)   insert \(Int(result.insert.rounded())) ns, look up \(Int(result.lookup.rounded())) ns (key made each time)")
+        }
+    }
+
+    /// Times BEGIN DEFERRED against BEGIN IMMEDIATE, in one run, for an empty transaction and a typed fetch in its
+    /// own transaction, in memory and in a WAL file. A deferred transaction takes no lock until it reads, and no
+    /// write lock until it writes.
+    @Test func transactionModes() throws {
+        let iterations: Int = 20_000
+        let url: URL = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).sqlite")
+        defer {
+            for suffix: String in ["", "-wal", "-shm"] {
+                try? FileManager.default.removeItem(at: URL(filePath: url.path(percentEncoded: false) + suffix))
+            }
+        }
+        let person: Person = SQLTests.person
+        var sink: Int = 0
+        let databases: [(name: String, database: Database)] = [(name: "Memory", database: try Database()), (name: "WAL file", database: try Database(at: url))]
+        for entry: (name: String, database: Database) in databases {
+            let database: Database = entry.database
+            try database.transaction { (connection: inout Database.Connection) in try connection.insert(person) }
+            var lines: [String] = []
+            for begin: String in ["BEGIN IMMEDIATE", "BEGIN DEFERRED"] {
+                let times: (empty: Double, fetch: Double) = try database.connection.withLock { (connection: inout Database.Connection) throws -> (empty: Double, fetch: Double) in
+                    let empty: Double = nanoseconds(iterations) {
+                        sqlite3_exec(connection.handle, begin, nil, nil, nil)
+                        sqlite3_exec(connection.handle, "COMMIT", nil, nil, nil)
+                    }
+                    let fetch: Double = try nanoseconds(iterations) {
+                        sqlite3_exec(connection.handle, begin, nil, nil, nil)
+                        sink &+= try connection.fetch(Person.self, id: person.id)?.age ?? 0
+                        sqlite3_exec(connection.handle, "COMMIT", nil, nil, nil)
+                    }
+                    return (empty: empty, fetch: fetch)
+                }
+                lines.append("  \(begin)   empty \(Int(times.empty.rounded())) ns, fetch \(Int(times.fetch.rounded())) ns")
+            }
+            print("Transaction modes, \(entry.name)\n" + lines.joined(separator: "\n"))
+        }
+        #expect(sink > 0)
+    }
+
     // MARK: Overheads
 
     /// Times what every operation pays around its own work:
