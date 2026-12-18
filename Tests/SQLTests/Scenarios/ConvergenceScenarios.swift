@@ -1,6 +1,7 @@
 import Foundation
 @testable import SQL
 import Testing
+import Versioning
 
 /// A random number generator that repeats for a seed, SplitMix64, so a random scenario plays the same every run.
 struct SeededGenerator: RandomNumberGenerator {
