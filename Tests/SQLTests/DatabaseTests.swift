@@ -2,6 +2,7 @@ import Foundation
 @testable import SQL
 import Synchronization
 import Testing
+import Versioning
 
 @Suite struct DatabaseTests {
     @Test func opensInMemory() throws {
