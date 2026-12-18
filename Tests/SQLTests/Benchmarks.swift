@@ -1,3 +1,8 @@
+#if canImport(SQLite3)
+import SQLite3
+#else
+import CSQLite
+#endif
 import Foundation
 import Synchronization
 @testable import SQL
@@ -94,6 +99,104 @@ struct Benchmarks {
               New models           \(perRow(batchNew)) ns
               Edits                \(perRow(batchEdits)) ns
             """)
+    }
+
+    // MARK: Overheads
+
+    /// Times what every operation pays around its own work:
+    /// - an empty `transaction(_:)`, its BEGIN IMMEDIATE and COMMIT;
+    /// - turning a model's id into the row's key, `JSONRepresentation(id)`, for the common id types.
+    @Test func overheads() throws {
+        let iterations: Int = 100_000
+        let database: Database = try Database()
+        let uuid: UUID = SQLTests.person.id
+        var sink: Int = 0
+
+        let transaction: Double = try nanoseconds(iterations) {
+            try database.transaction { (_: inout Database.Connection) -> Void in }
+        }
+        let uuidKey: Double = try nanoseconds(iterations) {
+            if case .string(let text) = try JSONRepresentation(uuid) { sink &+= text.utf8.count }
+        }
+        let intKey: Double = try nanoseconds(iterations) {
+            if case .number(let text) = try JSONRepresentation(1_042) { sink &+= text.utf8.count }
+        }
+        let stringKey: Double = try nanoseconds(iterations) {
+            if case .string(let text) = try JSONRepresentation("record-1042") { sink &+= text.utf8.count }
+        }
+
+        print("""
+            Overheads
+              Empty transaction      \(Int(transaction.rounded())) ns
+              Key from a UUID id     \(Int(uuidKey.rounded())) ns
+              Key from an Int id     \(Int(intKey.rounded())) ns
+              Key from a String id   \(Int(stringKey.rounded())) ns
+            """)
+        #expect(sink > 0)
+    }
+
+    // MARK: A database in a file
+
+    /// Times Person in a database file rather than memory, where each commit may wait on the disk, under SQLite's
+    /// defaults (a rollback journal, `synchronous=FULL`) and under WAL with `synchronous=NORMAL`:
+    /// - inserting a new id in its own transaction;
+    /// - inserting new ids, 1,000 in one transaction, per row;
+    /// - fetching a validated row in its own transaction.
+    @Test func filePerson() throws {
+        let iterations: Int = 2_000
+        let modes: [(name: String, pragmas: String)] = [
+            (name: "Rollback journal, FULL", pragmas: "PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL"),
+            (name: "WAL, NORMAL", pragmas: "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL"),
+        ]
+        for mode in modes {
+            let url: URL = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).sqlite")
+            defer {
+                for suffix: String in ["", "-wal", "-shm", "-journal"] {
+                    try? FileManager.default.removeItem(at: URL(filePath: url.path(percentEncoded: false) + suffix))
+                }
+            }
+            let database: Database = try Database(at: url)
+            let set: Int32 = database.connection.withLock { (connection: inout Database.Connection) -> Int32 in
+                sqlite3_exec(connection.handle, mode.pragmas, nil, nil, nil)
+            }
+            #expect(set == SQLITE_OK)
+            let person: Person = SQLTests.person
+            try database.transaction { (connection: inout Database.Connection) in try connection.insert(person) }
+            let make: () -> Person = {
+                var person: Person = SQLTests.person
+                person.id = UUID()
+                return person
+            }
+            var sink: Int = 0
+
+            let insertOne: Double = try nanoseconds(iterations) {
+                let value: Person = make()
+                try database.transaction { (connection: inout Database.Connection) in try connection.insert(value) }
+            }
+            // Five batches, one for each timed run, so every row is new.
+            let batches: [[Person]] = (0..<5).map { (_: Int) -> [Person] in (0..<1_000).map { (_: Int) -> Person in make() } }
+            var run: Int = 0
+            let insertBatch: Double = try nanoseconds(1) {
+                let values: [Person] = batches[run]
+                run += 1
+                try database.transaction { (connection: inout Database.Connection) in
+                    for value: Person in values { try connection.insert(value) }
+                }
+            } / 1_000
+            let fetch: Double = try nanoseconds(iterations) {
+                sink &+= try database.transaction { (connection: inout Database.Connection) throws -> Int in
+                    try connection.fetch(Person.self, id: person.id)?.age ?? 0
+                }
+            }
+
+            print("""
+                File Person, \(mode.name)
+                  Insert, own transaction    \(Int(insertOne.rounded())) ns
+                  Insert, 1,000 per batch    \(Int(insertBatch.rounded())) ns per row
+                  Fetch, own transaction     \(Int(fetch.rounded())) ns
+                """)
+            #expect(sink > 0)
+        }
     }
 
     // MARK: Reading and writing through a transaction
