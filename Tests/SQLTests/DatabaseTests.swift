@@ -1,3 +1,8 @@
+#if canImport(SQLite3)
+import SQLite3
+#else
+import CSQLite
+#endif
 import Foundation
 @testable import SQL
 import Synchronization
@@ -456,5 +461,174 @@ import Versioning
             }
         }
         #expect(try database.connection.withLock { connection in try connection.fetch(Person.self, id: person.id) } == nil)
+    }
+
+    // MARK: Fast paths
+
+    @Test func aFileUsesWriteAheadLogging() throws {
+        let url: URL = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).sqlite")
+        defer {
+            for suffix: String in ["", "-wal", "-shm"] {
+                try? FileManager.default.removeItem(at: URL(filePath: url.path(percentEncoded: false) + suffix))
+            }
+        }
+        let database: Database = try Database(at: url)
+        let mode: String? = database.connection.withLock { (connection: inout Database.Connection) -> String? in
+            var statement: OpaquePointer? = nil
+            guard sqlite3_prepare_v2(connection.handle, "PRAGMA journal_mode", -1, &statement, nil) == SQLITE_OK else { return nil }
+            defer { sqlite3_finalize(statement) }
+            guard sqlite3_step(statement) == SQLITE_ROW, let text: UnsafePointer<UInt8> = sqlite3_column_text(statement, 0) else { return nil }
+            return String(cString: text)
+        }
+        #expect(mode == "wal")
+        // And a transaction commits through it.
+        try database.transaction { (connection: inout Database.Connection) in try connection.insert(SQLTests.person) }
+        #expect(try database.transaction { (connection: inout Database.Connection) throws -> Int? in
+            try connection.fetch(Person.self, id: SQLTests.person.id)?.age
+        } == SQLTests.person.age)
+    }
+
+    /// A UUID id, as `uuidString` spells it, is keyed by its 16 bytes and read back as the same string. Any other
+    /// spelling stays text, and a composite id never shares a UUID key's length.
+    @Test func uuidKeysAreSixteenBytes() throws {
+        let database: Database = try Database()
+        let person: Person = SQLTests.person
+        try database.transaction { (connection: inout Database.Connection) in try connection.insert(person) }
+        let lowercase: Database.Row.ID = .string(UUID().uuidString.lowercased())
+        // {"a":"12345678"}: a 5-byte header, 2 bytes of key, 9 of value, 16 in all as the encoder writes it.
+        let composite: Database.Row.ID = .object([(key: "a", value: .string("12345678"))])
+        #expect(try JSONBEncoder().encode(composite).count == 16)
+        for id: Database.Row.ID in [lowercase, composite] {
+            try database.insert(Database.Row(id: id, schema: nil, modified: Date(), ours: try JSONBEncoder().encode(person)), into: "Person")
+        }
+
+        let keys: [(type: String, length: Int)] = database.connection.withLock { (connection: inout Database.Connection) -> [(type: String, length: Int)] in
+            var statement: OpaquePointer? = nil
+            sqlite3_prepare_v2(connection.handle, #"SELECT typeof(id), length(id) FROM "Person" ORDER BY typeof(id), length(id)"#, -1, &statement, nil)
+            defer { sqlite3_finalize(statement) }
+            var keys: [(type: String, length: Int)] = []
+            while sqlite3_step(statement) == SQLITE_ROW {
+                keys.append((type: String(cString: sqlite3_column_text(statement, 0)), length: Int(sqlite3_column_int(statement, 1))))
+            }
+            return keys
+        }
+        #expect(keys.map(\.type) == ["blob", "blob", "text"])
+        #expect(keys.map(\.length) == [16, 20, 36])
+
+        let ids: [Database.Row.ID] = try database.transaction { (connection: inout Database.Connection) throws -> [Database.Row.ID] in
+            try connection.fetch(in: "Person").map(\.id)
+        }
+        #expect(ids.count == 3)
+        for id: Database.Row.ID in [.string(person.id.uuidString), lowercase, composite] {
+            #expect(ids.contains(id))
+            #expect(try database.fetch(id: id, in: "Person")?.id == id)
+        }
+        #expect(try database.transaction { (connection: inout Database.Connection) throws -> Person? in
+            try connection.fetch(Person.self, id: person.id)
+        } == person)
+    }
+
+    /// The one-pass transcoder writes exactly the bytes of the tree route, and throws wherever it throws.
+    @Test func parsingWritesTheTreesBytes() throws {
+        let encoder: JSONEncoder = JSONEncoder()
+        var documents: [String] = try [
+            encoder.encode(SQLTests.person), encoder.encode(SQLTests.order), encoder.encode(SQLTests.everything),
+            encoder.encode(SQLTests.profile),
+        ].map { (data: Data) -> String in String(decoding: data, as: UTF8.self) }
+        documents += [
+            // Scalars on their own, and empty containers.
+            #"null"#, #"true"#, #"false"#, #"0"#, #"-0"#, #"42"#, #"-7"#, #""text""#, #""""#, #"[]"#, #"{}"#, #"[[],{}]"#,
+            // Whitespace everywhere it may be.
+            " \t\n\r{ \"a\" : [ 1 , 2 ] , \"b\" : { } } \n",
+            // Integers at and past the edges of Int64 and UInt64.
+            #"[9223372036854775807,-9223372036854775808,18446744073709551615,18446744073709551616]"#,
+            // Fractions as Double spells them, and spelled any other way.
+            #"[0.1,-2.5,1e-05,1.0,2.50,1e2,1E2,0.30000000000000004,3.1415926535897932384626433832795028841,1e400]"#,
+            // Escapes, including ones that leave characters JSON must escape, and non-ASCII text.
+            #"{"quote":"say \"hi\"","slash":"a\/b","lines":"one\ntwo\ttab","unicode":"caf\u00e9 \ud83d\ude00","raw":"café 😀","control":"\u0001"}"#,
+            // Keys: long, escaped, non-ASCII.
+            #"{"a_key_longer_than_fifteen_bytes":1,"esc\"aped":2,"clé":3}"#,
+            // Long text, past a one-byte header.
+            "[\"" + String(repeating: "x", count: 300) + "\"]",
+            // Nesting at the limit.
+            String(repeating: "[", count: 512) + String(repeating: "]", count: 512),
+        ]
+        // Equal bytes, or both throw, as a number past what `JSONDecoder` reads may.
+        for index: Int in documents.indices {
+            let document: String = documents[index]
+            let expected: Data? = try? JSONBEncoder().encode(try JSONRepresentation(parsing: document))
+            // The samples, encoded by `JSONEncoder`, always read.
+            if index < 4 { #expect(expected != nil) }
+            #expect((try? JSONBEncoder().encode(parsing: document)) == expected, "\(document.prefix(80))")
+        }
+        // Not JSON, or JSON the tree refuses: both routes throw.
+        let invalid: [String] = [
+            "", " ", "[", "]", "{", #"{"a"}"#, #"{"a":}"#, #"{"a":1,}"#, "[1,]", "[1 2]", "01", "1.", ".5", "-", "+1", "1e",
+            "tru", "nul", "falsey", #""open"#, #""bad \x escape""#, #""\ud800""#, #""\u12""#, "\"tab\there\"",
+            #"{"a":1,"a":2}"#, #"{"é":1,"é":2}"#, "[1] 2", String(repeating: "[", count: 513) + String(repeating: "]", count: 513),
+        ]
+        for document: String in invalid {
+            #expect(throws: (any Error).self, "\(document.prefix(80))") { try JSONRepresentation(parsing: document) }
+            #expect(throws: (any Error).self, "\(document.prefix(80))") { try JSONBEncoder().encode(parsing: document) }
+        }
+    }
+
+    @Test func fastKeysMatchTheEncodersKeys() throws {
+        struct Composite: Codable { var a: Int; var b: String }
+        for uuid: UUID in [SQLTests.person.id, UUID(), UUID(), UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)),
+                           UUID(uuid: (255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255))] {
+            #expect(try Database.Row.ID(id: uuid) == .string(uuid.uuidString))
+            #expect(try Database.Row.ID(id: uuid) == JSONRepresentation(uuid))
+        }
+        for integer: Int in [0, 42, -7, .max, .min] {
+            #expect(try Database.Row.ID(id: integer) == JSONRepresentation(integer))
+        }
+        for string: String in ["", "a", "quote \" and \\", "日本"] {
+            #expect(try Database.Row.ID(id: string) == JSONRepresentation(string))
+        }
+        let composite: Composite = Composite(a: 1, b: "x")
+        #expect(try Database.Row.ID(id: composite) == JSONRepresentation(composite))
+    }
+
+    @Test func checkingTellsWhetherEveryKeyWasRead() throws {
+        let decoder: JSONBDecoder = JSONBDecoder()
+        let person: Person = SQLTests.person
+        // The app's own bytes: every key read, nil optionals left out.
+        let exact: (value: Person, readsEveryKey: Bool) = try decoder.decode(Person.self, checking: JSONBEncoder().encode(person))
+        #expect(exact.value == person && exact.readsEveryKey)
+        // A field the type lacks.
+        let newer: NewerPerson = NewerPerson(
+            id: person.id, firstName: person.firstName, lastName: person.lastName, age: person.age,
+            isActive: person.isActive, createdAt: person.createdAt, color: "red"
+        )
+        let extra: (value: Person, readsEveryKey: Bool) = try decoder.decode(Person.self, checking: JSONBEncoder().encode(newer))
+        #expect(extra.value.firstName == person.firstName && !extra.readsEveryKey)
+        // Nested objects and dictionaries count too.
+        let order: Order = SQLTests.order
+        #expect(try decoder.decode(Order.self, checking: JSONBEncoder().encode(order)).readsEveryKey)
+        var tree: JSONRepresentation = try JSONRepresentation(order)
+        if case .object(var fields) = tree, let index: Int = fields.firstIndex(where: { $0.key == "shipping" }),
+           case .object(var address) = fields[index].value {
+            address.append((key: "floor", value: .number("3")))
+            fields[index].value = .object(address)
+            tree = .object(fields)
+        }
+        #expect(try !decoder.decode(Order.self, checking: JSONBEncoder().encode(tree)).readsEveryKey)
+        #expect(try decoder.decode(Profile.self, checking: JSONBEncoder().encode(SQLTests.profile)).readsEveryKey)
+    }
+
+    @Test func aRowWithAnExtraFieldIsStillReadAndNeverStamped() throws {
+        let database: Database = try Database()
+        let person: Person = SQLTests.person
+        let newer: NewerPerson = NewerPerson(
+            id: person.id, firstName: person.firstName, lastName: person.lastName, age: person.age,
+            isActive: person.isActive, createdAt: person.createdAt, color: "red"
+        )
+        try database.insert(try Database.Row(newer), into: "Person")
+        for _ in 0..<2 {
+            let fetched: Person? = try database.connection.withLock { connection in try connection.fetch(Person.self, id: person.id) }
+            #expect(fetched?.firstName == person.firstName)
+            #expect(try database.fetch(id: JSONRepresentation(person.id), in: "Person")?.schema == nil)
+        }
     }
 }

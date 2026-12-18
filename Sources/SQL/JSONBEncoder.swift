@@ -1,4 +1,5 @@
 public import Foundation
+import Versioning
 
 /// Encodes `Encodable` values as SQLite JSONB: the binary JSON format SQLite stores and reads natively
 /// (SQLite 3.45+). Bind the result as a BLOB; SQLite's `json_*` functions read it without parsing text.
@@ -385,5 +386,239 @@ private struct JSONBUnkeyedContainer: UnkeyedEncodingContainer {
         try? next()
         encoding.levelContainer = nil
         return encoding
+    }
+}
+
+extension JSONBEncoder {
+    /// The JSONB for the JSON text `json`: the same bytes as `encode(JSONRepresentation(parsing: json))`, written in
+    /// one pass with no tree in between, as a server's records arrive.
+    ///
+    ///     let theirs: Data = try JSONBEncoder().encode(parsing: text)
+    ///
+    /// Numbers are written as `JSONRepresentation` reads them: an integer that fits `Int64` or `UInt64` as its
+    /// digits, and a fraction already spelled as `Double` spells it as that text. Text read any other way, such as
+    /// `1e2` or `2.50`, a non-ASCII key, nesting deeper than 512, or anything that is not JSON, takes the tree instead,
+    /// so the bytes and the errors stay the same.
+    /// - Throws: `DecodingError.dataCorrupted` when `json` is not one JSON value, as ``JSONRepresentation/init(parsing:)-(String)`` throws.
+    func encode(parsing json: String) throws -> Data {
+        var json: String = json
+        let transcoded: [UInt8]? = json.withUTF8 { (text: UnsafeBufferPointer<UInt8>) -> [UInt8]? in
+            var bytes: [UInt8] = []
+            bytes.reserveCapacity(text.count)
+            // The arrays and objects still open, innermost last: the header to fill in, and for an object where its
+            // keys begin in `keys`, the payloads of every open object's keys, so a repeated key is caught.
+            var open: [(start: Int, isArray: Bool, firstKey: Int)] = []
+            var keys: [Range<Int>] = []
+            var index: Int = 0
+
+            /// The smallest header for a payload of `size` bytes, as `JSONBEncoding.writeHeader(_:size:)` writes it.
+            func header(_ type: UInt8, size: Int) {
+                switch size {
+                case ..<12: bytes.append(UInt8(truncatingIfNeeded: size) << 4 | type)
+                case ..<0x100: bytes.append(contentsOf: [0xC0 | type, UInt8(truncatingIfNeeded: size)])
+                case ..<0x10000: bytes.append(contentsOf: [0xD0 | type, UInt8(truncatingIfNeeded: size >> 8), UInt8(truncatingIfNeeded: size)])
+                default:
+                    bytes.append(0xE0 | type)
+                    for shift: Int in [24, 16, 8, 0] { bytes.append(UInt8(truncatingIfNeeded: size >> shift)) }
+                }
+            }
+            func skipWhitespace() {
+                while index < text.count, text[index] == 0x20 || text[index] == 0x0A || text[index] == 0x0D || text[index] == 0x09 { index += 1 }
+            }
+            /// Moves past `byte` when it is next.
+            func next(is byte: UInt8) -> Bool {
+                guard index < text.count, text[index] == byte else { return false }
+                index += 1
+                return true
+            }
+            /// Fills in the innermost container's 5-byte header, as `JSONBEncoding.close(downTo:)` does.
+            func close() {
+                let closed: (start: Int, isArray: Bool, firstKey: Int) = open.removeLast()
+                let size: Int = bytes.count - closed.start - 5
+                for offset: Int in 1...4 { bytes[closed.start + offset] = UInt8(truncatingIfNeeded: size >> (32 - 8 * offset)) }
+                if !closed.isArray { keys.removeLast(keys.count - closed.firstKey) }
+            }
+            /// Writes the string whose opening quote is at `index`, unescaped, as TEXT, or TEXTRAW when it holds a
+            /// character JSON must escape. Returns its payload's range in `bytes` and whether it is all ASCII, or nil
+            /// when it is not a valid JSON string.
+            func string() -> (payload: Range<Int>, isASCII: Bool)? {
+                index += 1
+                let start: Int = index
+                var isASCII: Bool = true
+                while index < text.count, text[index] != 0x22, text[index] != 0x5C {
+                    guard text[index] >= 0x20 else { return nil }
+                    if text[index] >= 0x80 { isASCII = false }
+                    index += 1
+                }
+                guard index < text.count else { return nil }
+                /// Writes `payload` as TEXT, or as TEXTRAW when it holds a character JSON must escape, which only
+                /// unescaped text can.
+                func write(_ payload: UnsafeBufferPointer<UInt8>, unescaped: Bool) -> (payload: Range<Int>, isASCII: Bool)? {
+                    if !isASCII, String(validating: payload, as: UTF8.self) == nil { return nil }
+                    let needsEscaping: Bool = unescaped && payload.contains { (byte: UInt8) -> Bool in byte < 0x20 || byte == 0x22 || byte == 0x5C }
+                    header(needsEscaping ? ElementType.textRaw : ElementType.text, size: payload.count)
+                    let begin: Int = bytes.count
+                    bytes.append(contentsOf: payload)
+                    return (begin..<bytes.count, isASCII)
+                }
+                guard text[index] == 0x5C else {
+                    index += 1
+                    return write(UnsafeBufferPointer(rebasing: text[start..<index - 1]), unescaped: false)
+                }
+                // An escape: the rest is decoded scalar by scalar.
+                var decoded: [UInt8] = Array(text[start..<index])
+                while true {
+                    guard index < text.count else { return nil }
+                    let byte: UInt8 = text[index]
+                    index += 1
+                    if byte == 0x22 { break }
+                    guard byte >= 0x20 else { return nil }
+                    guard byte == 0x5C else {
+                        if byte >= 0x80 { isASCII = false }
+                        decoded.append(byte)
+                        continue
+                    }
+                    guard index < text.count else { return nil }
+                    let escape: UInt8 = text[index]
+                    index += 1
+                    switch escape {
+                    case 0x22, 0x5C, 0x2F: decoded.append(escape)
+                    case UInt8(ascii: "b"): decoded.append(0x08)
+                    case UInt8(ascii: "f"): decoded.append(0x0C)
+                    case UInt8(ascii: "n"): decoded.append(0x0A)
+                    case UInt8(ascii: "r"): decoded.append(0x0D)
+                    case UInt8(ascii: "t"): decoded.append(0x09)
+                    case UInt8(ascii: "u"):
+                        /// The four hex digits after `\u`.
+                        func hex() -> UInt32? {
+                            guard index + 4 <= text.count else { return nil }
+                            var value: UInt32 = 0
+                            for byte: UInt8 in text[index..<index + 4] {
+                                guard let digit: UInt32 = UInt32(String(UnicodeScalar(byte)), radix: 16) else { return nil }
+                                value = value << 4 | digit
+                            }
+                            index += 4
+                            return value
+                        }
+                        guard var scalar: UInt32 = hex() else { return nil }
+                        // A high surrogate must be followed by a low one, which together name one scalar.
+                        if (0xD800...0xDBFF).contains(scalar) {
+                            guard next(is: 0x5C), next(is: UInt8(ascii: "u")), let low: UInt32 = hex(), (0xDC00...0xDFFF).contains(low) else { return nil }
+                            scalar = 0x10000 + ((scalar - 0xD800) << 10) + (low - 0xDC00)
+                        }
+                        guard let unicode: Unicode.Scalar = Unicode.Scalar(scalar) else { return nil }
+                        if !unicode.isASCII { isASCII = false }
+                        UTF8.encode(unicode) { (unit: UInt8) -> Void in decoded.append(unit) }
+                    default:
+                        return nil
+                    }
+                }
+                return decoded.withUnsafeBufferPointer { (payload: UnsafeBufferPointer<UInt8>) -> (payload: Range<Int>, isASCII: Bool)? in
+                    write(payload, unescaped: true)
+                }
+            }
+            /// Writes an object's key and moves past its colon, or returns false when there is none, or it is not
+            /// ASCII, or the object already has it.
+            func key() -> Bool {
+                guard index < text.count, text[index] == 0x22, let written: (payload: Range<Int>, isASCII: Bool) = string(), written.isASCII else { return false }
+                for earlier: Range<Int> in keys[open[open.count - 1].firstKey...] where earlier.count == written.payload.count {
+                    if bytes[earlier].elementsEqual(bytes[written.payload]) { return false }
+                }
+                keys.append(written.payload)
+                skipWhitespace()
+                return next(is: UInt8(ascii: ":"))
+            }
+
+            while true {
+                // A value, unless an opening bracket starts a container with something in it.
+                skipWhitespace()
+                guard index < text.count else { return nil }
+                switch text[index] {
+                case UInt8(ascii: "["), UInt8(ascii: "{"):
+                    guard open.count < 512 else { return nil }
+                    let isArray: Bool = text[index] == UInt8(ascii: "[")
+                    index += 1
+                    open.append((start: bytes.count, isArray: isArray, firstKey: keys.count))
+                    bytes.append(contentsOf: [0xE0 | (isArray ? ElementType.array : ElementType.object), 0, 0, 0, 0])
+                    skipWhitespace()
+                    if next(is: isArray ? UInt8(ascii: "]") : UInt8(ascii: "}")) {
+                        close()
+                    } else {
+                        if !isArray { guard key() else { return nil } }
+                        continue
+                    }
+                case 0x22:
+                    guard string() != nil else { return nil }
+                case UInt8(ascii: "t"), UInt8(ascii: "f"), UInt8(ascii: "n"):
+                    let literal: (word: StaticString, element: UInt8) = switch text[index] {
+                    case UInt8(ascii: "t"): ("true", ElementType.true)
+                    case UInt8(ascii: "f"): ("false", ElementType.false)
+                    default: ("null", ElementType.null)
+                    }
+                    let count: Int = literal.word.utf8CodeUnitCount
+                    guard text.count - index >= count,
+                          literal.word.withUTF8Buffer({ (word: UnsafeBufferPointer<UInt8>) -> Bool in text[index..<index + count].elementsEqual(word) }) else { return nil }
+                    index += count
+                    bytes.append(literal.element)
+                case UInt8(ascii: "-"), UInt8(ascii: "0")...UInt8(ascii: "9"):
+                    // The JSON number grammar, then its text as JSONRepresentation keeps it.
+                    let start: Int = index
+                    var isInteger: Bool = true
+                    func digits() -> Int {
+                        let first: Int = index
+                        while index < text.count, text[index] >= 0x30, text[index] <= 0x39 { index += 1 }
+                        return index - first
+                    }
+                    _ = next(is: UInt8(ascii: "-"))
+                    if !next(is: UInt8(ascii: "0")) { guard digits() > 0 else { return nil } }
+                    if next(is: UInt8(ascii: ".")) {
+                        isInteger = false
+                        guard digits() > 0 else { return nil }
+                    }
+                    if next(is: UInt8(ascii: "e")) || next(is: UInt8(ascii: "E")) {
+                        isInteger = false
+                        _ = next(is: UInt8(ascii: "+")) || next(is: UInt8(ascii: "-"))
+                        guard digits() > 0 else { return nil }
+                    }
+                    let number: String = String(decoding: UnsafeBufferPointer(rebasing: text[start..<index]), as: UTF8.self)
+                    if isInteger, let value: Int64 = Int64(number) {
+                        let canonical: String = String(value)
+                        header(ElementType.int, size: canonical.utf8.count)
+                        bytes.append(contentsOf: canonical.utf8)
+                    } else if isInteger, let value: UInt64 = UInt64(number) {
+                        let canonical: String = String(value)
+                        header(ElementType.int, size: canonical.utf8.count)
+                        bytes.append(contentsOf: canonical.utf8)
+                    } else if !isInteger, let value: Double = Double(number), value.isFinite,
+                              value.rounded(.towardZero) != value, value.description == number {
+                        header(ElementType.float, size: number.utf8.count)
+                        bytes.append(contentsOf: number.utf8)
+                    } else {
+                        return nil
+                    }
+                default:
+                    return nil
+                }
+
+                // Hand the value to the innermost open container, closing each one that ends with it.
+                closing: while true {
+                    skipWhitespace()
+                    guard let innermost: (start: Int, isArray: Bool, firstKey: Int) = open.last else {
+                        return index == text.count ? bytes : nil
+                    }
+                    if next(is: UInt8(ascii: ",")) {
+                        if !innermost.isArray {
+                            skipWhitespace()
+                            guard key() else { return nil }
+                        }
+                        break closing
+                    }
+                    guard next(is: innermost.isArray ? UInt8(ascii: "]") : UInt8(ascii: "}")) else { return nil }
+                    close()
+                }
+            }
+        }
+        if let transcoded { return Data(transcoded) }
+        return try encode(try JSONRepresentation(parsing: json))
     }
 }

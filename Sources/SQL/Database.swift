@@ -53,6 +53,15 @@ public final class Database: Sendable {
             sqlite3_close(handle)
             throw DatabaseError(code: code, message: "\(message) (\(path))")
         }
+        // A file commits by appending to a write-ahead log, synced to disk only at checkpoints: still safe if the app
+        // crashes, and readers no longer wait on the writer. Without it, each commit of SQLite's default rollback
+        // journal waits on the disk several times. A database in memory keeps its own journal and ignores both.
+        let tuned: Int32 = sqlite3_exec(handle, "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL", nil, nil, nil)
+        guard tuned == SQLITE_OK else {
+            let message: String = String(cString: sqlite3_errmsg(handle))
+            sqlite3_close(handle)
+            throw DatabaseError(code: tuned, message: "\(message) (\(path))")
+        }
         connection = Mutex(Connection(handle: handle))
     }
 

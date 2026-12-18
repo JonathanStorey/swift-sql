@@ -58,7 +58,7 @@ extension Database {
         /// `schema` stays nil until the database writes the row and stamps it with the schema of the table's type.
         public init<T: Codable & Identifiable>(_ value: T) throws where T.ID: Codable {
             self.init(
-                id: try JSONRepresentation(value.id),
+                id: try ID(id: value.id),
                 schema: nil,
                 modified: Date(),
                 ours: try JSONBEncoder().encode(value)
@@ -117,5 +117,39 @@ extension Database {
             }
             return try JSONBDecoder().decode(type, from: value)
         }
+    }
+}
+
+extension JSONRepresentation {
+    /// The key a row keeps for a model's `id`: the same JSON as ``init(_:)``, built directly for a `UUID`, the one
+    /// common id type the encoder is slow for. `String` and `Int` ids are already nearly free through the encoder,
+    /// and a cast for each would cost more than it saves.
+    ///
+    ///     let key: Database.Row.ID = try Database.Row.ID(id: person.id)   // .string("E621E1F8-…")
+    ///
+    /// The type is compared rather than cast: a failed `as? UUID` costs more than an `Int` id's whole encoding.
+    /// A UUID's text, as `uuidString` spells it, is written straight into the string's own storage.
+    init<T: Encodable>(id: T) throws {
+        guard T.self == UUID.self else { try self.init(id); return }
+        let uuid: uuid_t = (id as! UUID).uuid
+        let text: String = withUnsafeBytes(of: uuid) { (bytes: UnsafeRawBufferPointer) -> String in
+            String(unsafeUninitializedCapacity: 36) { (text: UnsafeMutableBufferPointer<UInt8>) -> Int in
+                let digits: StaticString = "0123456789ABCDEF"
+                var index: Int = 0
+                for offset: Int in 0..<16 {
+                    let byte: UInt8 = bytes[offset]
+                    // 8-4-4-4-12: a hyphen before bytes 4, 6, 8 and 10.
+                    if offset == 4 || offset == 6 || offset == 8 || offset == 10 {
+                        text[index] = UInt8(ascii: "-")
+                        index += 1
+                    }
+                    text[index] = digits.utf8Start[Int(byte >> 4)]
+                    text[index + 1] = digits.utf8Start[Int(byte & 0x0F)]
+                    index += 2
+                }
+                return index
+            }
+        }
+        self = .string(text)
     }
 }
