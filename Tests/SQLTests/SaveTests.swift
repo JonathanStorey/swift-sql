@@ -4,7 +4,7 @@ import Synchronization
 import Testing
 import Versioning
 
-/// `Context.save()` and `Database.save(drafts:)`. Each test holds its database: a context keeps it unowned.
+/// `Context.save()`. Each test holds its database: a context keeps it unowned.
 @Suite struct SaveTests {
     struct Note: Codable, Identifiable, Equatable {
         var id: Int

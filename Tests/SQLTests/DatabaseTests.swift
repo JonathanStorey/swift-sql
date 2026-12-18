@@ -180,7 +180,7 @@ import Versioning
         // As a sync download writes it: no schema yet.
         let row: Database.Row = try Database.Row(person)
         try database.insert(row, into: "Person")
-        let fetched: Person? = database.connection.withLock { connection in connection.fetch(Person.self, id: person.id) }
+        let fetched: Person? = try database.connection.withLock { connection in try connection.fetch(Person.self, id: person.id) }
         #expect(fetched == person)
         // It encodes back to the same bytes, so the app's schema describes it.
         let stored: Database.Row? = try database.fetch(id: row.id, in: "Person")
@@ -194,15 +194,15 @@ import Versioning
         let database: Database = try Database()
         let person: Person = SQLTests.person
         // No table yet.
-        #expect(database.connection.withLock { connection in connection.fetch(Person.self, id: person.id) } == nil)
+        #expect(try database.connection.withLock { connection in try connection.fetch(Person.self, id: person.id) } == nil)
         // A table without that row.
         try database.insert(try Database.Row(person), into: "Person")
-        #expect(database.connection.withLock { connection in connection.fetch(Person.self, id: UUID()) } == nil)
+        #expect(try database.connection.withLock { connection in try connection.fetch(Person.self, id: UUID()) } == nil)
         // A tombstone, which is not a failure and is left as it is.
         var tombstone: Database.Row = try Database.Row(person)
         tombstone.ours = Database.Row.tombstone
         try database.insert(tombstone, into: "Person")
-        #expect(database.connection.withLock { connection in connection.fetch(Person.self, id: person.id) } == nil)
+        #expect(try database.connection.withLock { connection in try connection.fetch(Person.self, id: person.id) } == nil)
         let stored: Database.Row? = try database.fetch(id: tombstone.id, in: "Person")
         #expect(stored?.failure == nil)
         #expect(stored?.schema == nil)
@@ -217,7 +217,7 @@ import Versioning
         )
         let row: Database.Row = try Database.Row(newer)
         try database.insert(row, into: "Person")
-        let fetched: Person? = database.connection.withLock { connection in connection.fetch(Person.self, id: person.id) }
+        let fetched: Person? = try database.connection.withLock { connection in try connection.fetch(Person.self, id: person.id) }
         #expect(fetched == person)
         // The app would drop the color, so its schema is not stamped and saving carries the color forward.
         let stored: Database.Row? = try database.fetch(id: row.id, in: "Person")
@@ -232,7 +232,7 @@ import Versioning
         let row: Database.Row = try Database.Row(person)
         try database.insert(row, into: table)
         let before: Database.Row? = try database.fetch(id: row.id, in: table)
-        #expect(database.connection.withLock { connection in connection.fetch(Titled.self, id: person.id) } == nil)
+        #expect(try database.connection.withLock { connection in try connection.fetch(Titled.self, id: person.id) } == nil)
         let stamped: Database.Row? = try database.fetch(id: row.id, in: table)
         #expect(stamped?.failure == .schemaMismatch)
         // Only the failure changes: the schema, the value, and its time are kept.
@@ -240,14 +240,14 @@ import Versioning
         #expect(stamped?.value == row.value)
         #expect(stamped?.modified == before?.modified)
         // A second fetch still reads nil and leaves the stamp as it is.
-        #expect(database.connection.withLock { connection in connection.fetch(Titled.self, id: person.id) } == nil)
+        #expect(try database.connection.withLock { connection in try connection.fetch(Titled.self, id: person.id) } == nil)
         #expect(try database.fetch(id: row.id, in: table)?.failure == .schemaMismatch)
 
         // A value that decodes, as after an app update, clears the stamp.
         var fixed: Database.Row = try Database.Row(Titled(id: person.id, title: "Title"))
         fixed.failure = .schemaMismatch
         try database.insert(fixed, into: table)
-        #expect(database.connection.withLock { connection in connection.fetch(Titled.self, id: person.id) }?.title == "Title")
+        #expect(try database.connection.withLock { connection in try connection.fetch(Titled.self, id: person.id) }?.title == "Title")
         let cleared: Database.Row? = try database.fetch(id: row.id, in: table)
         #expect(cleared?.failure == nil)
         let schema: UUID = try Database.schemas[type: Titled.self].id
@@ -329,7 +329,7 @@ import Versioning
         #expect(stored.tag == Data([1]))
         #expect(stored.theirs == synced.value)
         #expect(stored.needsUpload)
-        #expect(database.connection.withLock { connection in connection.fetch(Person.self, id: person.id) } == nil)
+        #expect(try database.connection.withLock { connection in try connection.fetch(Person.self, id: person.id) } == nil)
         // Deleting again writes nothing.
         try database.transaction { (connection: inout Database.Connection) in try connection.delete(Person.self, id: person.id) }
         #expect(try database.fetch(id: synced.id, in: "Person") == stored)
@@ -362,7 +362,7 @@ import Versioning
         // Another failure is kept, and the value still reads.
         before.failure = .serverValidationFailed
         try database.insert(before, into: "Order")
-        let fetched: Order? = database.connection.withLock { connection in connection.fetch(Order.self, id: order.id) }
+        let fetched: Order? = try database.connection.withLock { connection in try connection.fetch(Order.self, id: order.id) }
         #expect(fetched == order)
         #expect(try database.fetch(id: key, in: "Order") == before)
     }
@@ -375,7 +375,7 @@ import Versioning
         var row: Database.Row = try Database.Row(person)
         row.schema = schema
         try database.insert(row, into: table)
-        #expect(database.connection.withLock { connection in connection.fetch(Titled.self, id: person.id) } == nil)
+        #expect(try database.connection.withLock { connection in try connection.fetch(Titled.self, id: person.id) } == nil)
         let stored: Database.Row? = try database.fetch(id: row.id, in: table)
         #expect(stored?.failure == .schemaMismatch)
         #expect(stored?.schema == schema)
@@ -455,6 +455,6 @@ import Versioning
                 throw Abandon()
             }
         }
-        #expect(database.connection.withLock { connection in connection.fetch(Person.self, id: person.id) } == nil)
+        #expect(try database.connection.withLock { connection in try connection.fetch(Person.self, id: person.id) } == nil)
     }
 }

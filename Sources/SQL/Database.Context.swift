@@ -8,7 +8,7 @@ extension Database {
     ///     let context: Database.Context = database.mainContext
     ///
     /// A context starts empty. Its drafts live in a private in-memory database with the same tables as its
-    /// container, so they cost nothing on disk and vanish with the context; committing merges them into the
+    /// container, so they cost nothing on disk and vanish with the context; saving merges them into the
     /// container in one transaction. Every draft is stamped with the id of its type's schema, from
     /// ``Database/schemas``. Schemas themselves are never stored: a commit checks a merged value by decoding it.
     ///
@@ -154,10 +154,18 @@ extension Database.Context {
     ///
     ///     try context.save()
     ///
+    /// Saving is one ``Database/transaction(_:)`` on the container, built from the same operation as
+    /// ``Database/Connection/insert(_:)`` and ``Database/Connection/delete(_:id:)``: each draft is merged over the
+    /// stored row against the version it checked out. So it plays by the same rules as any transaction: a draft that
+    /// cannot be saved, such as a delete of a model edited since, throws its ``Database/Failure``, and nothing is
+    /// saved. That draft is stamped with the failure, as the context's own bookkeeping: inserting the model again
+    /// resolves it, and saving again retries.
+    ///
     /// A database error that an earlier `insert(_:)` or `delete(_:id:)` kept is thrown first, before anything is
-    /// written, as the drafts may be incomplete; it is thrown once. A draft that cannot be saved, such as a delete
-    /// of a model edited since, is stamped with its ``Database/Failure`` and thrown, and nothing is saved: inserting
-    /// the model again resolves it, and saving again retries.
+    /// written, as the drafts may be incomplete; it is thrown once.
+    ///
+    /// The drafts' lock is held throughout, drafts first and the container second, the one order locks are ever
+    /// taken in. So no draft can change between being read and being removed, and inserting waits for a save.
     /// - Throws: The kept error, a ``Database/Failure``, or a database error.
     public func save() throws {
         let kept: (any Error)? = pending.withLock { (pending: inout (any Error)?) -> (any Error)? in
@@ -165,6 +173,44 @@ extension Database.Context {
             return pending
         }
         if let kept { throw kept }
-        try container.save(drafts: drafts)
+
+        try drafts.connection.withLock { (staged: inout Database.Connection) throws -> Void in
+            // Read before taking the container's lock, so the transaction holds it no longer than the writes need.
+            var saving: [(table: String, drafts: [Database.Row])] = []
+            for table: String in try staged.tables() {
+                let rows: [Database.Row] = try staged.fetch(in: table)
+                if !rows.isEmpty { saving.append((table: table, drafts: rows)) }
+            }
+            guard !saving.isEmpty else { return }
+
+            // The draft that could not be saved, to stamp once the transaction has rolled back.
+            var failed: (table: String, draft: Database.Row, failure: Database.Failure)? = nil
+            do {
+                try container.transaction { (connection: inout Database.Connection) throws -> Void in
+                    for (table, rows) in saving {
+                        for draft: Database.Row in rows {
+                            do {
+                                try connection.merge(draft, over: try connection.fetch(id: draft.id, in: table), into: table)
+                            } catch let failure as Database.Failure {
+                                failed = (table: table, draft: draft, failure: failure)
+                                throw failure
+                            }
+                        }
+                    }
+                }
+            } catch {
+                if let failed {
+                    var stamped: Database.Row = failed.draft
+                    stamped.failure = failed.failure
+                    try staged.insert(stamped, into: failed.table)
+                }
+                throw error
+            }
+
+            // Committed: every draft is on disk, so none is needed any more.
+            for (table, rows) in saving {
+                for draft: Database.Row in rows { _ = try staged.remove(id: draft.id, from: table) }
+            }
+        }
     }
 }

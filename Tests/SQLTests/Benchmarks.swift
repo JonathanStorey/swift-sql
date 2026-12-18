@@ -120,13 +120,13 @@ struct Benchmarks {
         var next: Int = 0
 
         let fetchValid: Double = try nanoseconds(iterations) {
-            sink &+= try database.transaction { (connection: inout Database.Connection) -> Int in
-                connection.fetch(Person.self, id: person.id)?.age ?? 0
+            sink &+= try database.transaction { (connection: inout Database.Connection) throws -> Int in
+                try connection.fetch(Person.self, id: person.id)?.age ?? 0
             }
         }
         let fetchForeign: Double = try nanoseconds(iterations) {
-            sink &+= try database.transaction { (connection: inout Database.Connection) -> Int in
-                connection.fetch(Person.self, id: newer.id)?.age ?? 0
+            sink &+= try database.transaction { (connection: inout Database.Connection) throws -> Int in
+                try connection.fetch(Person.self, id: newer.id)?.age ?? 0
             }
         }
         let insertChanged: Double = try nanoseconds(iterations) {

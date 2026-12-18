@@ -51,8 +51,8 @@ import Versioning
     }
 
     /// The typed fetch of tally 1.
-    func fetch(in database: Database) -> Tally? {
-        database.connection.withLock { (connection: inout Database.Connection) -> Tally? in connection.fetch(Tally.self, id: 1) }
+    func fetch(in database: Database) throws -> Tally? {
+        try database.connection.withLock { (connection: inout Database.Connection) throws -> Tally? in try connection.fetch(Tally.self, id: 1) }
     }
 
     /// The stored row of tally 1.
@@ -81,7 +81,7 @@ import Versioning
         #expect(row.ours == nil && row.base == nil && row.tag == Data([1]))
         #expect(row.schema == nil && !row.needsUpload && !row.needsMerge)
         // A typed fetch validates it once and stamps the app's schema.
-        #expect(fetch(in: database) == original)
+        #expect(try fetch(in: database) == original)
         #expect(try stored(in: database)?.schema == Database.schemas[type: Tally.self].id)
     }
 
@@ -144,7 +144,7 @@ import Versioning
 
     @Test func aRowInSyncTakesTheServersVersion() throws {
         let database: Database = try synced()
-        _ = fetch(in: database)
+        _ = try fetch(in: database)
         var server: Tally = original
         server.title = "Server"
         try download(server, tag: 2, in: database)
@@ -157,7 +157,7 @@ import Versioning
 
     @Test func theSameVersionAgainKeepsItsSchema() throws {
         let database: Database = try synced()
-        _ = fetch(in: database)
+        _ = try fetch(in: database)
         try download(original, tag: 2, in: database)
         let row: Database.Row = try #require(try stored(in: database))
         #expect(row.tag == Data([2]))
@@ -221,7 +221,7 @@ import Versioning
         #expect(row.base == Database.Row.tombstone)
         #expect(row.status == .inserted)
         // A two-way merge: the edit here wins the conflict.
-        #expect(fetch(in: database) == local)
+        #expect(try fetch(in: database) == local)
         let merged: Database.Row = try #require(try stored(in: database))
         #expect(!merged.needsMerge && merged.needsUpload && merged.tag == Data([1]))
     }
@@ -255,7 +255,7 @@ import Versioning
         let row: Database.Row = try #require(try stored(in: database))
         #expect(row.theirs == nil && row.needsMerge)
         // The app still reads its edit, and the row says why it cannot upload.
-        #expect(fetch(in: database) == local)
+        #expect(try fetch(in: database) == local)
         #expect(try stored(in: database)?.failure == .deletedOnServer)
         #expect(try pending(in: database).isEmpty)
 
@@ -264,7 +264,7 @@ import Versioning
         try edit(local, in: database)
         let restored: Database.Row = try #require(try stored(in: database))
         #expect(restored.failure == nil && !restored.needsMerge && restored.needsUpload)
-        #expect(fetch(in: database) == local)
+        #expect(try fetch(in: database) == local)
         #expect(try pending(in: database).map { $0.row.id } == [key])
     }
 
@@ -292,7 +292,7 @@ import Versioning
         server.views.rawValue = 4
         try download(server, tag: 2, in: database)
         // 3 → 5 here and 3 → 4 there: both increments count.
-        let merged: Tally = try #require(fetch(in: database))
+        let merged: Tally = try #require(try fetch(in: database))
         #expect(merged == Tally(id: 1, title: "Ours", views: Tally.Views(rawValue: 6)))
         let row: Database.Row = try #require(try stored(in: database))
         #expect(try row.ours == encoded(merged))
@@ -310,7 +310,7 @@ import Versioning
             ours: try encoded(original), theirs: try encoded(server), base: try encoded(original), tag: Data([2])
         )
         try database.insert(row, into: table)
-        #expect(fetch(in: database) == server)
+        #expect(try fetch(in: database) == server)
         let settled: Database.Row = try #require(try stored(in: database))
         #expect(settled.ours == nil && settled.base == nil && !settled.needsUpload)
     }
@@ -321,7 +321,7 @@ import Versioning
         var server: Tally = original
         server.title = "Server"
         try download(server, tag: 2, in: database)
-        #expect(fetch(in: database) == nil)
+        #expect(try fetch(in: database) == nil)
         let row: Database.Row = try #require(try stored(in: database))
         #expect(row.failure == .localMergeConflict)
         // Left as it was, for the app to resolve.
@@ -340,9 +340,9 @@ import Versioning
         )
         try database.insert(row, into: table)
         // The edit here still reads, and the stamp stays.
-        #expect(fetch(in: database) == local)
+        #expect(try fetch(in: database) == local)
         #expect(try stored(in: database)?.failure == .schemaMismatch)
-        #expect(fetch(in: database) == local)
+        #expect(try fetch(in: database) == local)
         #expect(try stored(in: database)?.failure == .schemaMismatch)
     }
 
@@ -532,6 +532,31 @@ import Versioning
                 try connection.insert(json: "{}", id: key, tag: Data([1]), into: "_tokens")
             }
         }
+    }
+
+    // MARK: Transaction rules
+
+    @Test func aCaughtErrorKeepsTheRestOfTheTransaction() throws {
+        let database: Database = try Database()
+        var second: Tally = original
+        second.id = 2
+        try database.transaction { (connection: inout Database.Connection) -> Void in
+            try connection.insert(json: try json(original), id: key, tag: Data([1]), into: table)
+            // One bad record throws having written nothing, so a sync can skip it and keep the batch.
+            do {
+                try connection.insert(json: #"{"id":"#, id: .number("3"), tag: Data([1]), into: table)
+            } catch {}
+            try connection.insert(json: try json(second), id: .number("2"), tag: Data([1]), into: table)
+        }
+        #expect(try stored(in: database) != nil)
+        #expect(try database.fetch(id: .number("2"), in: table) != nil)
+        #expect(try database.fetch(id: .number("3"), in: table) == nil)
+    }
+
+    @Test func fetchThrowsADatabaseError() throws {
+        let database: Database = try synced()
+        try database.close()
+        #expect(throws: DatabaseError.self) { try fetch(in: database) }
     }
 
     @Test func jsonIsCompactText() throws {
