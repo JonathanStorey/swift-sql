@@ -121,16 +121,13 @@ extension Database {
 }
 
 extension JSONRepresentation {
-    /// The key a row keeps for a model's `id`: the same JSON as ``init(_:)``, built directly for the id types apps
-    /// use most, `UUID`, `String` and `Int`, without running an encoder.
+    /// The key a row keeps for a model's `id`: the same JSON as ``init(_:)``, built directly for a `UUID`, the one
+    /// common id type the encoder is slow for. `String` and `Int` ids are already nearly free through the encoder,
+    /// and a cast for each would cost more than it saves.
     ///
     ///     let key: Database.Row.ID = try Database.Row.ID(id: person.id)   // .string("E621E1F8-…")
     init(id: some Encodable) throws {
-        switch id {
-        case let uuid as UUID: self = .string(uuid.uuidString)
-        case let string as String: self = .string(string)
-        case let integer as Int: self = .number(String(integer))
-        default: try self.init(id)
-        }
+        if let uuid: UUID = id as? UUID { self = .string(uuid.uuidString) }
+        else { try self.init(id) }
     }
 }
