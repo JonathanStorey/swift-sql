@@ -200,6 +200,54 @@ extension Database.Connection {
         return model
     }
 
+    /// Writes `value` to its type's table over the row with its id, keeping what the stored row knows that the app's
+    /// type does not. On a connection whose lock the caller holds, as inside ``Database/transaction(_:)``.
+    ///
+    ///     try connection.insert(person)
+    ///
+    /// The value is saved over the stored row by ``Database/Row/merging(_:)``, with the stored value as its base: the
+    /// lock is held, so that is exactly what it replaces, and the merge always fast-forwards. That keeps:
+    /// - fields the app's type does not know, such as a newer version's or the server's, when the stored row's schema
+    ///   is not the app's, so the row keeps its own schema;
+    /// - the stored `tag`, with the server's version as `base`, so syncing sees an edit to upload.
+    ///
+    /// A value equal to the stored one writes nothing. A tombstone is brought back, and any failure clears.
+    ///
+    /// It replaces whatever is stored: without the version the app read, it cannot tell a stale model from a new one.
+    /// A ``Database/Context`` keeps that version for each draft, so apps insert through one.
+    ///
+    /// A type with no schema, or a value or id that cannot encode, is a programmer error and traps, as in
+    /// ``Database/Context/insert(_:)``.
+    /// - Throws: ``Database/Failure/schemaMismatch`` when the carried value does not decode as `T`, or a database
+    ///   error, so a transaction rolls back.
+    mutating func insert<T: Codable & Identifiable & SendableMetatype>(_ value: T) throws where T.ID: Encodable {
+        var incoming: Database.Row
+        let table: String
+        do {
+            let schema: (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type) = try Database.schemas[type: T.self]
+            table = schema.table
+            incoming = Database.Row(
+                id: try JSONRepresentation(value.id),
+                schema: schema.id,
+                modified: Date(),
+                value: try JSONBEncoder().encode(value)
+            )
+        } catch {
+            preconditionFailure("""
+                \(T.self) cannot be stored: \(error)
+                Stored enums must be raw-value enums that conform to CaseIterable, and dictionaries must be keyed by String.
+                """)
+        }
+        guard let stored: Database.Row = try fetch(id: incoming.id, in: table) else {
+            try insert(incoming, into: table)
+            return
+        }
+        incoming.base = stored.value
+        // Not `stored.merging(incoming) ?? incoming`: nil means nothing to write.
+        guard let written: Database.Row = try stored.merging(incoming) else { return }
+        try insert(written, into: table)
+    }
+
     /// Writes every field of `row` to `table`, replacing the row with the same id: an upsert, as
     /// ``Database/Context/insert(_:)`` is. Creates the table the first time a type is written.
     mutating func insert(_ row: Database.Row, into table: String) throws {

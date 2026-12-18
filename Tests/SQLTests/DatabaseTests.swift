@@ -253,4 +253,68 @@ import Testing
         let schema: UUID = try Database.schemas[type: Titled.self].id
         #expect(cleared?.schema == schema)
     }
+
+    // MARK: Writing a model
+
+    @Test func insertsAModel() throws {
+        let database: Database = try Database()
+        let person: Person = SQLTests.person
+        try database.connection.withLock { connection in try connection.insert(person) }
+        let stored: Database.Row = try #require(try database.fetch(id: try JSONRepresentation(person.id), in: "Person"))
+        let schema: UUID = try Database.schemas[type: Person.self].id
+        #expect(stored.schema == schema)
+        #expect(try stored.decode(Person.self) == person)
+        #expect(stored.tag == nil && stored.base == nil)
+    }
+
+    @Test func insertingKeepsFieldsTheAppLacksAndTheSyncState() throws {
+        let database: Database = try Database()
+        let person: Person = SQLTests.person
+        let newer: NewerPerson = NewerPerson(
+            id: person.id, firstName: person.firstName, lastName: person.lastName, age: person.age,
+            isActive: person.isActive, createdAt: person.createdAt, color: "red"
+        )
+        // As a sync download writes it: the server's value, its tag, and no schema.
+        var downloaded: Database.Row = try Database.Row(newer)
+        downloaded.tag = Data([1])
+        try database.insert(downloaded, into: "Person")
+
+        var edited: Person = person
+        edited.firstName = "Augusta"
+        try database.connection.withLock { connection in try connection.insert(edited) }
+
+        let stored: Database.Row = try #require(try database.fetch(id: downloaded.id, in: "Person"))
+        let saved: NewerPerson = try stored.decode(NewerPerson.self)
+        #expect(saved.firstName == "Augusta")
+        #expect(saved.color == "red")
+        // The carried color is not described by the app's schema, so the row keeps its own.
+        #expect(stored.schema == nil)
+        // Still tied to the server's version, and now an edit to upload.
+        #expect(stored.tag == Data([1]))
+        #expect(stored.base == downloaded.value)
+        #expect(stored.needsUpload)
+    }
+
+    @Test func insertingAnEqualValueWritesNothing() throws {
+        let database: Database = try Database()
+        let person: Person = SQLTests.person
+        try database.connection.withLock { connection in try connection.insert(person) }
+        let before: Database.Row? = try database.fetch(id: try JSONRepresentation(person.id), in: "Person")
+        try database.connection.withLock { connection in try connection.insert(person) }
+        let after: Database.Row? = try database.fetch(id: try JSONRepresentation(person.id), in: "Person")
+        #expect(after == before)
+    }
+
+    @Test func insertingRestoresATombstoneAndClearsAFailure() throws {
+        let database: Database = try Database()
+        let person: Person = SQLTests.person
+        var tombstone: Database.Row = try Database.Row(person)
+        tombstone.value = nil
+        tombstone.failure = .deletedOnServer
+        try database.insert(tombstone, into: "Person")
+        try database.connection.withLock { connection in try connection.insert(person) }
+        let stored: Database.Row = try #require(try database.fetch(id: tombstone.id, in: "Person"))
+        #expect(try stored.decode(Person.self) == person)
+        #expect(stored.failure == nil)
+    }
 }
