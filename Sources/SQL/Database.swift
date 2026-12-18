@@ -18,8 +18,15 @@ import Versioning
 ///     let database: Database = try Database(at: URL.documentsDirectory.appending(path: "Store.sqlite"))
 ///     let scratch: Database = try Database()   // in memory
 public final class Database: Sendable {
-    /// The SQLite connection, nil once closed, and its compiled statements keyed by their SQL.
-    typealias Connection = (handle: OpaquePointer?, statements: [String: OpaquePointer])
+    /// An open SQLite connection, nil once closed, and the statements compiled on it, keyed by their SQL.
+    ///
+    /// Reached only through the database's lock, which hands it out `inout`: to the database's own functions and to
+    /// ``transaction(_:)``, where an app reads and writes models with ``fetch(_:id:)`` and ``insert(_:)``. Its methods
+    /// compile and keep statements, so they are `mutating`. Its fields stay internal.
+    public struct Connection {
+        var handle: OpaquePointer?
+        var statements: [String: OpaquePointer] = [:]
+    }
 
     /// The connection and its statements. Every statement runs while holding it.
     let connection: Mutex<Connection>
@@ -46,7 +53,7 @@ public final class Database: Sendable {
             sqlite3_close(handle)
             throw DatabaseError(code: code, message: "\(message) (\(path))")
         }
-        connection = Mutex((handle: handle, statements: [:]))
+        connection = Mutex(Connection(handle: handle))
     }
 
     deinit {
@@ -55,7 +62,7 @@ public final class Database: Sendable {
         connection.withLock { connection in
             for statement: OpaquePointer in connection.statements.values { sqlite3_finalize(statement) }
             sqlite3_close(connection.handle)
-            connection = (handle: nil, statements: [:])
+            connection = Connection(handle: nil)
         }
     }
 

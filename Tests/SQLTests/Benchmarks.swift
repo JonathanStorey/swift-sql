@@ -53,6 +53,107 @@ struct Benchmarks {
         }
     }
 
+    // MARK: Saving a context
+
+    /// Times `save()` per row, best of ten runs of 1,000 rows each, on a table that grows as a running app's does:
+    /// - new models, the fast-forward path with nothing stored;
+    /// - an edit of each, which reads the stored row, compares it with the draft's base, and replaces it.
+    @Test func savePerson() throws {
+        let database: Database = try Database()
+        let context: Database.Context = database.mainContext
+        let clock: ContinuousClock = ContinuousClock()
+        let count: Int = 1_000
+        var saveNew: Duration = .seconds(3_600)
+        var saveEdits: Duration = .seconds(3_600)
+        for _ in 0..<10 {
+            var people: [Person] = (0..<count).map { (_: Int) -> Person in
+                var person: Person = SQLTests.person
+                person.id = UUID()
+                return person
+            }
+            for person: Person in people { context.insert(person) }
+            saveNew = min(saveNew, try clock.measure { try context.save() })
+            for index: Int in people.indices {
+                people[index].age += 1
+                context.insert(people[index])
+            }
+            saveEdits = min(saveEdits, try clock.measure { try context.save() })
+        }
+        /// Nanoseconds per row.
+        func perRow(_ duration: Duration) -> Int {
+            let components: (seconds: Int64, attoseconds: Int64) = duration.components
+            return Int(((Double(components.seconds) * 1e9 + Double(components.attoseconds) / 1e9) / Double(count)).rounded())
+        }
+        print("""
+            Save Person, per row of \(count)
+              New models           \(perRow(saveNew)) ns
+              Edits                \(perRow(saveEdits)) ns
+            """)
+        #expect(try context.drafts.connection.withLock { try $0.fetch(in: "Person") }.isEmpty)
+    }
+
+    // MARK: Reading and writing through a transaction
+
+    /// Times the public `Connection` operations on `Person`, each in its own `transaction(_:)` as an app calls them:
+    /// - fetching a row already validated, the fast path;
+    /// - fetching a row with a field the app lacks, which decodes, encodes again, and compares every time;
+    /// - inserting a changed value, which reads, merges, and writes;
+    /// - inserting an unchanged value, which reads and compares, and writes nothing;
+    /// - deleting a synced row and inserting it back, as one pair.
+    @Test func connectionPerson() throws {
+        let iterations: Int = 30_000
+        let database: Database = try Database()
+        let person: Person = SQLTests.person
+        try database.transaction { (connection: inout Database.Connection) in try connection.insert(person) }
+        let newer: DatabaseTests.NewerPerson = DatabaseTests.NewerPerson(
+            id: UUID(), firstName: person.firstName, lastName: person.lastName, age: person.age,
+            isActive: person.isActive, createdAt: person.createdAt, color: "red"
+        )
+        try database.insert(try Database.Row(newer), into: "Person")
+        var older: Person = person
+        older.age -= 1
+        var synced: Person = person
+        synced.id = UUID()
+        var syncedRow: Database.Row = try Database.Row(synced)
+        syncedRow.tag = Data([1])
+        try database.insert(syncedRow, into: "Person")
+        var sink: Int = 0
+        var next: Int = 0
+
+        let fetchValid: Double = try nanoseconds(iterations) {
+            sink &+= try database.transaction { (connection: inout Database.Connection) -> Int in
+                connection.fetch(Person.self, id: person.id)?.age ?? 0
+            }
+        }
+        let fetchForeign: Double = try nanoseconds(iterations) {
+            sink &+= try database.transaction { (connection: inout Database.Connection) -> Int in
+                connection.fetch(Person.self, id: newer.id)?.age ?? 0
+            }
+        }
+        let insertChanged: Double = try nanoseconds(iterations) {
+            let value: Person = next.isMultiple(of: 2) ? older : person
+            next += 1
+            try database.transaction { (connection: inout Database.Connection) in try connection.insert(value) }
+        }
+        let insertUnchanged: Double = try nanoseconds(iterations) {
+            try database.transaction { (connection: inout Database.Connection) in try connection.insert(person) }
+        }
+        let deleteAndRestore: Double = try nanoseconds(iterations) {
+            try database.transaction { (connection: inout Database.Connection) in try connection.delete(Person.self, id: synced.id) }
+            try database.transaction { (connection: inout Database.Connection) in try connection.insert(synced) }
+        }
+
+        print("""
+            Connection Person, one transaction each
+              Fetch, validated       \(Int(fetchValid.rounded())) ns
+              Fetch, extra field     \(Int(fetchForeign.rounded())) ns
+              Insert, changed        \(Int(insertChanged.rounded())) ns
+              Insert, unchanged      \(Int(insertUnchanged.rounded())) ns
+              Delete, then restore   \(Int(deleteAndRestore.rounded())) ns
+            """)
+        #expect(sink > 0)
+    }
+
     /// Times three things for values `make` builds, each with its own id:
     /// - encoding a row, the part of an insert that happens before any database is touched;
     /// - inserting a new id, which checks out from disk (finding nothing) and then writes the draft;
@@ -60,7 +161,7 @@ struct Benchmarks {
     /// - deleting that id, which reads the draft and replaces it with a tombstone.
     ///
     /// The disk already holds a row of the type, as in a running app, so its table exists.
-    private func insert<T: Codable & Identifiable>(named name: String, iterations: Int, _ make: (Int) -> T) throws where T.ID: Codable {
+    private func insert<T: Codable & Identifiable & SendableMetatype>(named name: String, iterations: Int, _ make: (Int) -> T) throws where T.ID: Codable {
         // Built before timing, five runs' worth, so every timed insert has a new id.
         let values: [T] = (0..<(iterations * 5)).map(make)
         let database: Database = try Database()

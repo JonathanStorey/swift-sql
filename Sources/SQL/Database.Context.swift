@@ -9,8 +9,8 @@ extension Database {
     ///
     /// A context starts empty. Its drafts live in a private in-memory database with the same tables as its
     /// container, so they cost nothing on disk and vanish with the context; committing merges them into the
-    /// container in one transaction. Each context infers the schema of each type it stores once, and keeps it for its
-    /// lifetime.
+    /// container in one transaction. Every draft is stamped with the id of its type's schema, from
+    /// ``Database/schemas``. Schemas themselves are never stored: a commit checks a merged value by decoding it.
     ///
     /// Each context has its own connection, so editing in one never waits on another, or on a commit. Its state
     /// lives behind locks, so it is `Sendable` and runs on whatever thread calls it.
@@ -24,8 +24,6 @@ extension Database {
         private let owner: Database?
         /// The drafts: a private in-memory database with a table for each type stored here.
         let drafts: Database
-        /// The schema of each type stored here, with its table and id, found by the type alone.
-        let schemas: Mutex<Schemas> = Mutex([:])
         /// The first error of the database itself, such as a disk error, met by a call that does not throw.
         /// Committing throws it rather than write drafts that may be incomplete.
         let pending: Mutex<(any Error)?> = Mutex(nil)
@@ -63,27 +61,6 @@ extension Database {
 }
 
 extension Database.Context {
-    /// The schema of each type a context stores, keyed by the type itself, with the table that holds it and the
-    /// schema's id.
-    ///
-    /// The id is computed once, as `JSONSchema.id` writes and hashes the whole schema on every access, and every
-    /// insert stamps a row with it. Schemas are inferred only from the app's own types, never registered from
-    /// outside. Committing will store them on disk beside the rows they wrote.
-    typealias Schemas = [ObjectIdentifier: (table: String, schema: JSONSchema, id: UUID)]
-
-    /// The schema of `type`, inferred by `JSONSchema(for:)` the first time it is asked for, and kept.
-    /// - Throws: `DecodingError` when the type has no schema.
-    func schema<T: Decodable>(for type: T.Type) throws -> Schemas.Value {
-        let key: ObjectIdentifier = ObjectIdentifier(type)
-        if let recorded: Schemas.Value = schemas.withLock({ $0[key] }) { return recorded }
-        // Inferred outside the lock, which guards only the dictionary. Two callers inferring the same type at once
-        // record equal schemas.
-        let schema: JSONSchema = try JSONSchema(for: type)
-        let recorded: Schemas.Value = (table: Database.tableName(for: type), schema: schema, id: schema.id)
-        schemas.withLock { $0[key] = recorded }
-        return recorded
-    }
-
     /// Inserts `model` into the context, or replaces the draft with the same id: an upsert, as SwiftData's
     /// `ModelContext.insert(_:)` is for a model with a unique attribute.
     ///
@@ -92,20 +69,22 @@ extension Database.Context {
     /// Nothing reaches the disk until the context commits. The first time the context touches an id, the disk's
     /// value is checked out as the draft's `base`, the ancestor commit merges against. Inserting again keeps that
     /// base, unless the draft has a ``Database/Failure``: inserting is then how the app resolves it, so the failure
-    /// clears and the base becomes the disk's value now, the version the resolution was made against.
+    /// clears and the base becomes the disk's value now, the version the resolution was made against. The draft is
+    /// stamped with the id of its type's schema from ``Database/schemas``.
     ///
     /// It does not throw. A model that cannot be encoded, or a type whose schema cannot be inferred, is a programmer
     /// error and traps. Stored enums must be raw-value enums that conform to `CaseIterable`, so their schema lists
-    /// every case; enums with associated values cannot be stored. An error of the database itself is kept, and thrown by the next commit.
-    public func insert<T: Codable & Identifiable>(_ model: T) where T.ID: Codable {
-        // Encoded before touching either database, so no lock is held while it runs.
+    /// every case; enums with associated values cannot be stored. An error of the database itself is kept, and
+    /// thrown by the next commit.
+    public func insert<T: Codable & Identifiable & SendableMetatype>(_ model: T) where T.ID: Codable {
+        // Encoded, and the schema found, before touching either database, so no lock is held while they run.
         var row: Database.Row
         let table: String
         do {
-            let recorded: Schemas.Value = try schema(for: T.self)
-            table = recorded.table
+            let schema: (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type) = try Database.schemas[type: T.self]
+            table = schema.table
             row = try Database.Row(model)
-            row.schema = recorded.id
+            row.schema = schema.id
         } catch {
             preconditionFailure("""
                 \(T.self) cannot be stored: \(error)
@@ -118,13 +97,13 @@ extension Database.Context {
         // container second, never the reverse.
         do {
             try drafts.connection.withLock { connection in
-                let draft: Database.Row? = try Database.fetch(id: row.id, in: table, using: &connection)
+                let draft: Database.Row? = try connection.fetch(id: row.id, in: table)
                 if let draft, draft.failure == nil {
                     row.base = draft.base
                 } else {
                     row.base = try container.fetch(id: row.id, in: table)?.value
                 }
-                try Database.insert(row, into: table, using: &connection)
+                try connection.insert(row, into: table)
             }
         } catch {
             pending.withLock { if $0 == nil { $0 = error } }
@@ -136,16 +115,17 @@ extension Database.Context {
     ///
     ///     context.delete(Person.self, id: person.id)
     ///
-    /// Deleting checks out a base as inserting does, so a commit can tell whether the disk changed since. Inserting
-    /// the same id afterward brings the model back. Like `insert(_:)`, it does not throw: a type whose schema
-    /// cannot be inferred traps, and an error of the database itself is kept for the next commit.
-    public func delete<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) where T.ID: Codable {
+    /// Deleting checks out a base as inserting does, so a commit can tell whether the disk changed since, and stamps
+    /// the tombstone with its type's schema. Inserting the same id afterward brings the model back. Like
+    /// `insert(_:)`, it does not throw: a type whose schema cannot be inferred traps, and an error of the database
+    /// itself is kept for the next commit.
+    public func delete<T: Codable & Identifiable & SendableMetatype>(_ type: T.Type, id: T.ID) where T.ID: Codable {
         var tombstone: Database.Row
         let table: String
         do {
-            let recorded: Schemas.Value = try schema(for: type)
-            table = recorded.table
-            tombstone = Database.Row(id: try JSONRepresentation(id), schema: recorded.id, modified: Date(), value: nil)
+            let schema: (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type) = try Database.schemas[type: type]
+            table = schema.table
+            tombstone = Database.Row(id: try JSONRepresentation(id), schema: schema.id, modified: Date(), value: nil)
         } catch {
             preconditionFailure("""
                 \(T.self) cannot be stored: \(error)
@@ -155,16 +135,35 @@ extension Database.Context {
         // The same read and write as insert(_:), which explains them; the two must stay in step.
         do {
             try drafts.connection.withLock { connection in
-                let draft: Database.Row? = try Database.fetch(id: tombstone.id, in: table, using: &connection)
+                let draft: Database.Row? = try connection.fetch(id: tombstone.id, in: table)
                 if let draft, draft.failure == nil {
                     tombstone.base = draft.base
                 } else {
                     tombstone.base = try container.fetch(id: tombstone.id, in: table)?.value
                 }
-                try Database.insert(tombstone, into: table, using: &connection)
+                try connection.insert(tombstone, into: table)
             }
         } catch {
             pending.withLock { if $0 == nil { $0 = error } }
         }
+    }
+
+    /// Saves every draft to the container, all or nothing, as SwiftData's `ModelContext.save()` does, and empties the
+    /// context.
+    ///
+    ///     try context.save()
+    ///
+    /// A database error that an earlier `insert(_:)` or `delete(_:id:)` kept is thrown first, before anything is
+    /// written, as the drafts may be incomplete; it is thrown once. A draft that cannot be saved, such as a delete
+    /// of a model edited since, is stamped with its ``Database/Failure`` and thrown, and nothing is saved: inserting
+    /// the model again resolves it, and saving again retries.
+    /// - Throws: The kept error, a ``Database/Failure``, or a database error.
+    public func save() throws {
+        let kept: (any Error)? = pending.withLock { (pending: inout (any Error)?) -> (any Error)? in
+            defer { pending = nil }
+            return pending
+        }
+        if let kept { throw kept }
+        try container.save(drafts: drafts)
     }
 }

@@ -2,6 +2,7 @@ import Foundation
 @testable import SQL
 import Synchronization
 import Testing
+import Versioning
 
 @Suite struct DatabaseTests {
     @Test func opensInMemory() throws {
@@ -34,6 +35,90 @@ import Testing
         try database.close()
         #expect(!database.isOpen)
         #expect(throws: DatabaseError.self) { try database.fetch(id: first.id, in: "Person") }
+    }
+
+    // MARK: Transactions
+
+    @Test func transactionCommits() throws {
+        let database: Database = try Database()
+        let row: Database.Row = try Database.Row(SQLTests.person)
+        let answer: Int = try database.transaction { (connection: inout Database.Connection) -> Int in
+            try connection.insert(row, into: "Person")
+            // The transaction sees its own write before it commits.
+            #expect(try connection.fetch(id: row.id, in: "Person")?.value == row.value)
+            return 42
+        }
+        #expect(answer == 42)
+        #expect(try database.fetch(id: row.id, in: "Person")?.value == row.value)
+    }
+
+    @Test func transactionRollsBackWhenItThrows() throws {
+        struct Abandon: Error {}
+        let database: Database = try Database()
+        let row: Database.Row = try Database.Row(SQLTests.person)
+        #expect(throws: Abandon.self) {
+            try database.transaction { (connection: inout Database.Connection) -> Void in
+                try connection.insert(row, into: "Person")
+                throw Abandon()
+            }
+        }
+        // Even the table it created is gone.
+        #expect(try database.fetch(id: row.id, in: "Person") == nil)
+        // And the database carries on: the table is created again by the next write.
+        try database.insert(row, into: "Person")
+        #expect(try database.fetch(id: row.id, in: "Person")?.value == row.value)
+    }
+
+    @Test func transactionKeepsEarlierWritesWhenALaterOneRollsBack() throws {
+        struct Abandon: Error {}
+        let database: Database = try Database()
+        let kept: Database.Row = try Database.Row(SQLTests.person)
+        try database.insert(kept, into: "Person")
+        var changed: Database.Row = kept
+        changed.failure = .uniqueValueTaken
+        #expect(throws: Abandon.self) {
+            try database.transaction { (connection: inout Database.Connection) -> Void in
+                try connection.insert(changed, into: "Person")
+                throw Abandon()
+            }
+        }
+        #expect(try database.fetch(id: kept.id, in: "Person")?.failure == nil)
+    }
+
+    // MARK: Reading a table
+
+    @Test func fetchInATableReadsEveryRow() throws {
+        struct Numbered: Codable, Identifiable { var id: Int }
+        struct Keyed: Codable, Identifiable { var id: [String: Int] }
+        let database: Database = try Database()
+        var tombstone: Database.Row = try Database.Row(SQLTests.person)
+        tombstone.value = nil
+        tombstone.tag = Data([7])
+        let numbered: Database.Row = try Database.Row(Numbered(id: 42))
+        let keyed: Database.Row = try Database.Row(Keyed(id: ["a": 1]))
+        let rows: [Database.Row] = try database.transaction { (connection: inout Database.Connection) -> [Database.Row] in
+            // No table yet means no rows.
+            #expect(try connection.fetch(in: "Person").isEmpty)
+            try connection.insert(tombstone, into: "Person")
+            try connection.insert(numbered, into: "Person")
+            try connection.insert(keyed, into: "Person")
+            return try connection.fetch(in: "Person")
+        }
+        // Each id reads back as the JSON it was written from, and tombstones are included.
+        let byID: [Database.Row.ID: Database.Row] = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
+        #expect(byID.count == 3)
+        #expect(byID[tombstone.id]?.isDeleted == true)
+        #expect(byID[tombstone.id]?.tag == Data([7]))
+        #expect(byID[numbered.id]?.value == numbered.value)
+        #expect(byID[keyed.id]?.value == keyed.value)
+    }
+
+    @Test func transactionOnAClosedDatabaseThrows() throws {
+        let database: Database = try Database()
+        try database.close()
+        #expect(throws: DatabaseError.self) {
+            try database.transaction { (connection: inout Database.Connection) -> Void in }
+        }
     }
 
     @Test func createsAFile() throws {
@@ -69,5 +154,316 @@ import Testing
             try await group.waitForAll()
         }
         #expect(!database.isOpen)
+    }
+
+    // MARK: Reading a model
+
+    /// A type whose table holds rows that do not decode as it.
+    struct Titled: Codable, Identifiable {
+        var id: UUID
+        var title: String
+    }
+
+    /// `Person` as a newer version of the app has it, with a field this one does not know.
+    struct NewerPerson: Codable, Identifiable {
+        var id: UUID
+        var firstName: String
+        var lastName: String
+        var age: Int
+        var isActive: Bool
+        var createdAt: Date
+        var color: String
+    }
+
+    @Test func fetchesAModelAndStampsItsSchema() throws {
+        let database: Database = try Database()
+        let person: Person = SQLTests.person
+        // As a sync download writes it: no schema yet.
+        let row: Database.Row = try Database.Row(person)
+        try database.insert(row, into: "Person")
+        let fetched: Person? = database.connection.withLock { connection in connection.fetch(Person.self, id: person.id) }
+        #expect(fetched == person)
+        // It encodes back to the same bytes, so the app's schema describes it.
+        let stored: Database.Row? = try database.fetch(id: row.id, in: "Person")
+        let schema: UUID = try Database.schemas[type: Person.self].id
+        #expect(stored?.schema == schema)
+        #expect(stored?.value == row.value)
+        #expect(stored?.failure == nil)
+    }
+
+    @Test func fetchesNilForAMissingTableRowOrTombstone() throws {
+        let database: Database = try Database()
+        let person: Person = SQLTests.person
+        // No table yet.
+        #expect(database.connection.withLock { connection in connection.fetch(Person.self, id: person.id) } == nil)
+        // A table without that row.
+        try database.insert(try Database.Row(person), into: "Person")
+        #expect(database.connection.withLock { connection in connection.fetch(Person.self, id: UUID()) } == nil)
+        // A tombstone, which is not a failure and is left as it is.
+        var tombstone: Database.Row = try Database.Row(person)
+        tombstone.value = nil
+        try database.insert(tombstone, into: "Person")
+        #expect(database.connection.withLock { connection in connection.fetch(Person.self, id: person.id) } == nil)
+        let stored: Database.Row? = try database.fetch(id: tombstone.id, in: "Person")
+        #expect(stored?.failure == nil)
+        #expect(stored?.schema == nil)
+    }
+
+    @Test func leavesTheSchemaOfARowWithFieldsTheAppLacks() throws {
+        let database: Database = try Database()
+        let person: Person = SQLTests.person
+        let newer: NewerPerson = NewerPerson(
+            id: person.id, firstName: person.firstName, lastName: person.lastName, age: person.age,
+            isActive: person.isActive, createdAt: person.createdAt, color: "red"
+        )
+        let row: Database.Row = try Database.Row(newer)
+        try database.insert(row, into: "Person")
+        let fetched: Person? = database.connection.withLock { connection in connection.fetch(Person.self, id: person.id) }
+        #expect(fetched == person)
+        // The app would drop the color, so its schema is not stamped and saving carries the color forward.
+        let stored: Database.Row? = try database.fetch(id: row.id, in: "Person")
+        #expect(stored?.schema == nil)
+        #expect(stored?.failure == nil)
+    }
+
+    @Test func stampsARowThatDoesNotDecodeAndClearsItOnceItDoes() throws {
+        let database: Database = try Database()
+        let person: Person = SQLTests.person
+        let table: String = Database.tableName(for: Titled.self)
+        let row: Database.Row = try Database.Row(person)
+        try database.insert(row, into: table)
+        let before: Database.Row? = try database.fetch(id: row.id, in: table)
+        #expect(database.connection.withLock { connection in connection.fetch(Titled.self, id: person.id) } == nil)
+        let stamped: Database.Row? = try database.fetch(id: row.id, in: table)
+        #expect(stamped?.failure == .schemaMismatch)
+        // Only the failure changes: the schema, the value, and its time are kept.
+        #expect(stamped?.schema == nil)
+        #expect(stamped?.value == row.value)
+        #expect(stamped?.modified == before?.modified)
+        // A second fetch still reads nil and leaves the stamp as it is.
+        #expect(database.connection.withLock { connection in connection.fetch(Titled.self, id: person.id) } == nil)
+        #expect(try database.fetch(id: row.id, in: table)?.failure == .schemaMismatch)
+
+        // A value that decodes, as after an app update, clears the stamp.
+        var fixed: Database.Row = try Database.Row(Titled(id: person.id, title: "Title"))
+        fixed.failure = .schemaMismatch
+        try database.insert(fixed, into: table)
+        #expect(database.connection.withLock { connection in connection.fetch(Titled.self, id: person.id) }?.title == "Title")
+        let cleared: Database.Row? = try database.fetch(id: row.id, in: table)
+        #expect(cleared?.failure == nil)
+        let schema: UUID = try Database.schemas[type: Titled.self].id
+        #expect(cleared?.schema == schema)
+    }
+
+    // MARK: Writing a model
+
+    @Test func insertsAModel() throws {
+        let database: Database = try Database()
+        let person: Person = SQLTests.person
+        try database.connection.withLock { connection in try connection.insert(person) }
+        let stored: Database.Row = try #require(try database.fetch(id: try JSONRepresentation(person.id), in: "Person"))
+        let schema: UUID = try Database.schemas[type: Person.self].id
+        #expect(stored.schema == schema)
+        #expect(try stored.decode(Person.self) == person)
+        #expect(stored.tag == nil && stored.base == nil)
+    }
+
+    @Test func insertingKeepsFieldsTheAppLacksAndTheSyncState() throws {
+        let database: Database = try Database()
+        let person: Person = SQLTests.person
+        let newer: NewerPerson = NewerPerson(
+            id: person.id, firstName: person.firstName, lastName: person.lastName, age: person.age,
+            isActive: person.isActive, createdAt: person.createdAt, color: "red"
+        )
+        // As a sync download writes it: the server's value, its tag, and no schema.
+        var downloaded: Database.Row = try Database.Row(newer)
+        downloaded.tag = Data([1])
+        try database.insert(downloaded, into: "Person")
+
+        var edited: Person = person
+        edited.firstName = "Augusta"
+        try database.connection.withLock { connection in try connection.insert(edited) }
+
+        let stored: Database.Row = try #require(try database.fetch(id: downloaded.id, in: "Person"))
+        let saved: NewerPerson = try stored.decode(NewerPerson.self)
+        #expect(saved.firstName == "Augusta")
+        #expect(saved.color == "red")
+        // The carried color is not described by the app's schema, so the row keeps its own.
+        #expect(stored.schema == nil)
+        // Still tied to the server's version, and now an edit to upload.
+        #expect(stored.tag == Data([1]))
+        #expect(stored.base == downloaded.value)
+        #expect(stored.needsUpload)
+    }
+
+    @Test func insertingAnEqualValueWritesNothing() throws {
+        let database: Database = try Database()
+        let person: Person = SQLTests.person
+        try database.connection.withLock { connection in try connection.insert(person) }
+        let before: Database.Row? = try database.fetch(id: try JSONRepresentation(person.id), in: "Person")
+        try database.connection.withLock { connection in try connection.insert(person) }
+        let after: Database.Row? = try database.fetch(id: try JSONRepresentation(person.id), in: "Person")
+        #expect(after == before)
+    }
+
+    @Test func insertingRestoresATombstoneAndClearsAFailure() throws {
+        let database: Database = try Database()
+        let person: Person = SQLTests.person
+        var tombstone: Database.Row = try Database.Row(person)
+        tombstone.value = nil
+        tombstone.failure = .deletedOnServer
+        try database.insert(tombstone, into: "Person")
+        try database.connection.withLock { connection in try connection.insert(person) }
+        let stored: Database.Row = try #require(try database.fetch(id: tombstone.id, in: "Person"))
+        #expect(try stored.decode(Person.self) == person)
+        #expect(stored.failure == nil)
+    }
+
+    @Test func deletingLeavesATombstoneThatKeepsTheSyncState() throws {
+        let database: Database = try Database()
+        let person: Person = SQLTests.person
+        // In sync with the server.
+        var synced: Database.Row = try Database.Row(person)
+        synced.tag = Data([1])
+        try database.insert(synced, into: "Person")
+        try database.transaction { (connection: inout Database.Connection) in try connection.delete(Person.self, id: person.id) }
+        let stored: Database.Row = try #require(try database.fetch(id: synced.id, in: "Person"))
+        #expect(stored.isDeleted)
+        #expect(stored.tag == Data([1]))
+        #expect(stored.base == synced.value)
+        #expect(stored.needsUpload)
+        #expect(database.connection.withLock { connection in connection.fetch(Person.self, id: person.id) } == nil)
+        // Deleting again writes nothing.
+        try database.transaction { (connection: inout Database.Connection) in try connection.delete(Person.self, id: person.id) }
+        #expect(try database.fetch(id: synced.id, in: "Person") == stored)
+    }
+
+    @Test func deletingNothingWritesNothing() throws {
+        let database: Database = try Database()
+        try database.transaction { (connection: inout Database.Connection) in try connection.delete(Person.self, id: UUID()) }
+        let rows: [Database.Row] = try database.connection.withLock { connection in try connection.fetch(in: "Person") }
+        #expect(rows.isEmpty)
+    }
+
+    @Test func deletingAModelThatNeverSyncedRemovesIt() throws {
+        let database: Database = try Database()
+        let person: Person = SQLTests.person
+        try database.transaction { (connection: inout Database.Connection) in try connection.insert(person) }
+        try database.transaction { (connection: inout Database.Connection) in try connection.delete(Person.self, id: person.id) }
+        #expect(try database.fetch(id: try JSONRepresentation(person.id), in: "Person") == nil)
+    }
+
+    // MARK: Gaps
+
+    @Test func fetchingARowAlreadyValidatedWritesNothing() throws {
+        let database: Database = try Database()
+        // An integer id, read back from the ANY column as the same number.
+        let order: Order = SQLTests.order
+        try database.transaction { (connection: inout Database.Connection) in try connection.insert(order) }
+        let key: Database.Row.ID = try JSONRepresentation(order.id)
+        var before: Database.Row = try #require(try database.fetch(id: key, in: "Order"))
+        // Another failure is kept, and the value still reads.
+        before.failure = .serverValidationFailed
+        try database.insert(before, into: "Order")
+        let fetched: Order? = database.connection.withLock { connection in connection.fetch(Order.self, id: order.id) }
+        #expect(fetched == order)
+        #expect(try database.fetch(id: key, in: "Order") == before)
+    }
+
+    @Test func aRowStampedWithTheAppsSchemaThatDoesNotDecodeIsStamped() throws {
+        let database: Database = try Database()
+        let person: Person = SQLTests.person
+        let schema: UUID = try Database.schemas[type: Titled.self].id
+        let table: String = Database.tableName(for: Titled.self)
+        var row: Database.Row = try Database.Row(person)
+        row.schema = schema
+        try database.insert(row, into: table)
+        #expect(database.connection.withLock { connection in connection.fetch(Titled.self, id: person.id) } == nil)
+        let stored: Database.Row? = try database.fetch(id: row.id, in: table)
+        #expect(stored?.failure == .schemaMismatch)
+        #expect(stored?.schema == schema)
+    }
+
+    @Test func insertingOverALocalEditKeepsTheServersVersionAsTheBase() throws {
+        let database: Database = try Database()
+        let person: Person = SQLTests.person
+        var server: Database.Row = try Database.Row(person)
+        server.tag = Data([1])
+        // Edited here since it synced: base is the server's version.
+        var first: Person = person
+        first.age = 37
+        var edited: Database.Row = try Database.Row(first)
+        edited.base = server.value
+        edited.tag = server.tag
+        try database.insert(edited, into: "Person")
+
+        var second: Person = first
+        second.age = 38
+        try database.transaction { (connection: inout Database.Connection) in try connection.insert(second) }
+        let stored: Database.Row = try #require(try database.fetch(id: server.id, in: "Person"))
+        #expect(try stored.decode(Person.self) == second)
+        #expect(stored.base == server.value)
+        #expect(stored.tag == server.tag)
+    }
+
+    @Test func insertingBackTheServersVersionIsInSync() throws {
+        let database: Database = try Database()
+        let person: Person = SQLTests.person
+        var server: Database.Row = try Database.Row(person)
+        server.tag = Data([1])
+        var edited: Person = person
+        edited.age = 37
+        var local: Database.Row = try Database.Row(edited)
+        local.base = server.value
+        local.tag = server.tag
+        try database.insert(local, into: "Person")
+        // Undoing the edit leaves nothing to upload.
+        try database.transaction { (connection: inout Database.Connection) in try connection.insert(person) }
+        let stored: Database.Row = try #require(try database.fetch(id: server.id, in: "Person"))
+        #expect(stored.base == nil)
+        #expect(!stored.needsUpload)
+    }
+
+    @Test func insertingAgainBeforeSyncingKeepsNoBase() throws {
+        let database: Database = try Database()
+        let person: Person = SQLTests.person
+        try database.transaction { (connection: inout Database.Connection) in try connection.insert(person) }
+        var edited: Person = person
+        edited.age = 37
+        try database.transaction { (connection: inout Database.Connection) in try connection.insert(edited) }
+        let stored: Database.Row = try #require(try database.fetch(id: try JSONRepresentation(person.id), in: "Person"))
+        #expect(stored.base == nil && stored.tag == nil)
+        #expect(try stored.decode(Person.self) == edited)
+    }
+
+    @Test func deletingALocalEditKeepsTheServersVersionAsTheBase() throws {
+        let database: Database = try Database()
+        let person: Person = SQLTests.person
+        var server: Database.Row = try Database.Row(person)
+        server.tag = Data([1])
+        var edited: Person = person
+        edited.age = 37
+        var local: Database.Row = try Database.Row(edited)
+        local.base = server.value
+        local.tag = server.tag
+        try database.insert(local, into: "Person")
+        try database.transaction { (connection: inout Database.Connection) in try connection.delete(Person.self, id: person.id) }
+        let stored: Database.Row = try #require(try database.fetch(id: server.id, in: "Person"))
+        #expect(stored.isDeleted)
+        #expect(stored.base == server.value)
+        #expect(stored.tag == server.tag)
+    }
+
+    @Test func aTransactionThatThrowsUndoesTypedWrites() throws {
+        struct Abandon: Error {}
+        let database: Database = try Database()
+        let person: Person = SQLTests.person
+        #expect(throws: Abandon.self) {
+            try database.transaction { (connection: inout Database.Connection) in
+                try connection.insert(person)
+                throw Abandon()
+            }
+        }
+        #expect(database.connection.withLock { connection in connection.fetch(Person.self, id: person.id) } == nil)
     }
 }
