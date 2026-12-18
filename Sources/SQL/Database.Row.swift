@@ -126,8 +126,10 @@ extension JSONRepresentation {
     /// and a cast for each would cost more than it saves.
     ///
     ///     let key: Database.Row.ID = try Database.Row.ID(id: person.id)   // .string("E621E1F8-…")
-    init(id: some Encodable) throws {
-        if let uuid: UUID = id as? UUID { self = .string(uuid.uuidString) }
+    ///
+    /// The type is compared rather than cast: a failed `as? UUID` costs more than an `Int` id's whole encoding.
+    init<T: Encodable>(id: T) throws {
+        if T.self == UUID.self { self = .string((id as! UUID).uuidString) }
         else { try self.init(id) }
     }
 }
