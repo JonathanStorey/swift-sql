@@ -33,6 +33,9 @@ extension Database {
     /// A stamp written in a transaction that then rolls back is rolled back with it; the operation that wrote it writes
     /// it again.
     ///
+    /// After the commit, the ``changeCounts`` of every table the transaction wrote move by one, still inside the lock,
+    /// so counts move in the order transactions commit.
+    ///
     /// The transaction is deferred, SQLite's default: it takes no lock until it first reads, and SQLite's write lock
     /// only when it first writes, so a transaction that only reads never blocks another connection's writer. One
     /// connection per database means nothing in this process can take the write lock first. Another process on the
@@ -54,6 +57,13 @@ extension Database {
                 let commitError: DatabaseError? = committed == SQLITE_DONE ? nil : DatabaseError(code: committed, handle: handle)
                 sqlite3_reset(commit)
                 if let commitError { throw commitError }
+                if !connection.changed.isEmpty {
+                    let changed: Set<String> = connection.changed
+                    connection.changed.removeAll(keepingCapacity: true)
+                    changeCounts.withLock { (counts: inout [String: Int]) -> Void in
+                        for table: String in changed { counts[table, default: 0] += 1 }
+                    }
+                }
                 return result
             } catch {
                 // A failed COMMIT leaves the transaction open, so it rolls back too.
@@ -65,7 +75,37 @@ extension Database {
                 connection.statements = [:]
                 // A type registered inside the transaction had its rows settled, and they are not anymore.
                 connection.schemas = [:]
+                // Nothing was written after all.
+                connection.changed.removeAll(keepingCapacity: true)
                 throw error
+            }
+        }
+    }
+
+    /// Saves `drafts`, the app's edits grouped by type, in one transaction: the one way an app's changes reach the
+    /// database.
+    ///
+    ///     let draft: Database.Row = Database.Row(id: id, schema: nil, modified: Date(), ours: try JSONBEncoder().encode(note), theirs: checkout)
+    ///     try database.save([(type: Note.self, rows: [draft])])
+    ///
+    /// Each draft holds the app's value, or ``Row/tombstone`` for a deletion, in `ours`, and in `theirs` the value it
+    /// was made from, nil when there was none. Each type is registered first, so its table is settled, and each draft
+    /// is stamped with its type's schema, since the app encoded it from that type. Each is then merged over its stored
+    /// row by ``Connection/merge(_:over:into:using:)``, so an edit made from an older value keeps what changed since.
+    ///
+    /// The save is all or nothing: a ``Failure`` on any draft, such as a delete of a row edited since, or a database
+    /// error rolls the whole save back and is thrown. A draft that changes nothing writes nothing, and a save that
+    /// writes nothing moves no change count.
+    func save(_ drafts: [(type: any (Codable & SendableMetatype).Type, rows: [Row])]) throws {
+        guard !drafts.isEmpty else { return }
+        try transaction { (connection: inout Connection) -> Void in
+            for (type, rows) in drafts {
+                let schema: Schema = try connection.schema(for: type)
+                for var draft: Row in rows {
+                    draft.schema = schema.id
+                    let stored: Row? = try connection.fetch(id: draft.id, in: schema.table)
+                    try connection.merge(draft, over: stored, into: schema.table, using: schema)
+                }
             }
         }
     }
@@ -414,6 +454,7 @@ extension Database.Connection {
         guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
         let stepped: Int32 = sqlite3_step(statement)
         guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
+        changed.insert(table)
     }
 
     /// Removes the row with `id` from `table` and returns it, or returns nil when there is none, as
@@ -438,6 +479,7 @@ extension Database.Connection {
         // Stepped to the end, so the statement is finished before it is reset.
         let finished: Int32 = sqlite3_step(statement)
         guard finished == SQLITE_DONE else { throw DatabaseError(code: finished, handle: handle) }
+        changed.insert(table)
         return removed
     }
 
@@ -498,7 +540,7 @@ extension Database.Connection {
     }
 
     /// Writes `draft`, a change made here, over `stored`, the row with its id in `table` as just fetched: the write
-    /// a context's save will use.
+    /// ``Database/save(_:)`` makes for each draft.
     ///
     ///     try connection.merge(draft, over: try connection.fetch(id: draft.id, in: table), into: table, using: schema)
     ///

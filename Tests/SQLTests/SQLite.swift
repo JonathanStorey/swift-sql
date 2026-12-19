@@ -89,9 +89,9 @@ final class SQLite {
 }
 
 extension Database {
-    /// Writes `row` to `table` in one hold of the lock: a shortcut for tests that set up a stored row.
+    /// Writes `row` to `table` in a transaction of its own: a shortcut for tests that set up a stored row.
     func insert(_ row: Row, into table: String) throws {
-        try connection.withLock { (connection: inout Connection) throws -> Void in try connection.insert(row, into: table) }
+        try transaction { (connection: inout Connection) throws -> Void in try connection.insert(row, into: table) }
     }
 }
 

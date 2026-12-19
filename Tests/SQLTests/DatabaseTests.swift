@@ -35,7 +35,8 @@ import Versioning
         // A missing table is not kept, so the table can be created later.
         #expect(try database.fetch(id: first.id, in: "Order") == nil)
         let kept: Int = database.connection.withLock { connection in connection.statements.count }
-        #expect(kept == 2)
+        // The upsert and the select, and the transaction's BEGIN and COMMIT around each insert.
+        #expect(kept == 4)
         // SQLite refuses to close with unfinalized statements; close finalizes them first.
         try database.close()
         #expect(!database.isOpen)
@@ -264,7 +265,7 @@ import Versioning
     @Test func insertsAModel() throws {
         let database: Database = try Database()
         let person: Person = SQLTests.person
-        try database.connection.withLock { connection in try connection.write(person) }
+        try database.transaction { (connection: inout Database.Connection) in try connection.write(person) }
         let stored: Database.Row = try #require(try database.fetch(id: try JSONRepresentation(person.id), in: "Person"))
         let schema: UUID = try Database.schema(for: Person.self).id
         #expect(stored.schema == schema)
@@ -285,7 +286,7 @@ import Versioning
 
         var edited: Person = person
         edited.firstName = "Augusta"
-        try database.connection.withLock { connection in try connection.write(edited) }
+        try database.transaction { (connection: inout Database.Connection) in try connection.write(edited) }
 
         let stored: Database.Row = try #require(try database.fetch(id: downloaded.id, in: "Person"))
         let saved: NewerPerson = try stored.decode(NewerPerson.self)
@@ -302,9 +303,9 @@ import Versioning
     @Test func insertingAnEqualValueWritesNothing() throws {
         let database: Database = try Database()
         let person: Person = SQLTests.person
-        try database.connection.withLock { connection in try connection.write(person) }
+        try database.transaction { (connection: inout Database.Connection) in try connection.write(person) }
         let before: Database.Row? = try database.fetch(id: try JSONRepresentation(person.id), in: "Person")
-        try database.connection.withLock { connection in try connection.write(person) }
+        try database.transaction { (connection: inout Database.Connection) in try connection.write(person) }
         let after: Database.Row? = try database.fetch(id: try JSONRepresentation(person.id), in: "Person")
         #expect(after == before)
     }
@@ -316,7 +317,7 @@ import Versioning
         tombstone.ours = Database.Row.tombstone
         tombstone.failure = .deletedOnServer
         try database.insert(tombstone, into: "Person")
-        try database.connection.withLock { connection in try connection.write(person) }
+        try database.transaction { (connection: inout Database.Connection) in try connection.write(person) }
         let stored: Database.Row = try #require(try database.fetch(id: tombstone.id, in: "Person"))
         #expect(try stored.decode(Person.self) == person)
         #expect(stored.failure == nil)

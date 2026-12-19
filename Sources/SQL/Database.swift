@@ -28,10 +28,18 @@ public final class Database: Sendable {
         var statements: [String: OpaquePointer] = [:]
         /// The schema of each type registered on this connection, keyed by the type: see ``register(_:)``.
         var schemas: [ObjectIdentifier: Database.Schema] = [:]
+        /// The tables written in the transaction under way, whose change counts move when it commits.
+        var changed: Set<String> = []
     }
 
     /// The connection and its statements. Every statement runs while holding it.
     let connection: Mutex<Connection>
+    /// How many committed transactions have written each table, keyed by table name: the signal that a table changed.
+    ///
+    /// A count moves by one after each commit that wrote its table, however many rows it wrote, and never for a
+    /// transaction that rolls back or only reads. It has its own lock, taken after the connection's, so a reader of
+    /// the counts never waits on a save.
+    let changeCounts: Mutex<[String: Int]> = Mutex([:])
     /// The main context, created the first time it is asked for.
     let main: Mutex<Context?> = Mutex(nil)
 
