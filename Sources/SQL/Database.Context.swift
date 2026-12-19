@@ -60,6 +60,9 @@ extension Database {
         /// Whether the container's file is attached to the drafts, read-only, as `container`. False for a container
         /// in memory, which has no file to attach, so its rows are read under its own lock instead.
         let attached: Bool
+        /// The container's change count of each table when every app draft of it was last rebased onto the
+        /// container, so ``fetch(_:id:)`` reads the container for its drafts only after the table changed.
+        private let rebased: Mutex<[String: Int]> = Mutex([:])
 
         /// A new, empty context for `container`, separate from its ``Database/mainContext``, as
         /// `ModelContext(container)` is: it keeps `container` alive for as long as the context lives.
@@ -210,11 +213,12 @@ extension Database.Context {
     ///     let note: Note? = try context.fetch(Note.self, id: id)
     ///
     /// The container's row is read as ``insert(_:)`` reads it, from its last commit without waiting or writing, and
-    /// settled as `type` in memory.
+    /// settled as `type` in memory. A value with a draft reads only the draft, until the container's table changes.
     ///
-    /// A draft whose container value moved since its `base`, such as by a download, is rebased first: the draft is
-    /// merged with the container's value from `base`, as ``save()`` will merge it, the draft winning each conflict;
-    /// the merge becomes the draft, and the container's value its new `base`. So the app reads its own edits over
+    /// Once the container's table has changed, every draft of it whose container value moved since its `base`, such
+    /// as by a download, is rebased first: the draft is merged with the container's value from `base`, as ``save()``
+    /// will merge it, the draft winning each conflict; the merge becomes the draft, and the container's value its new
+    /// `base`. So the app reads its own edits over
     /// the newest values, and a struct it read before still saves as the changes it made. A merge that fails, such as
     /// a deletion here of a value edited there, is stamped on the draft, which keeps its value; ``save()`` meets the
     /// same failure until the app inserts or deletes again, which settles it as the app chooses.
@@ -233,31 +237,45 @@ extension Database.Context {
             // Registering on the drafts settles nothing: a type registers before its first draft is written, and the
             // drafts never run a transaction, whose rollback would forget it.
             let schema: Database.Schema = try drafts.schema(for: type)
-            var stored: Database.Row? = try self.stored(id: key, in: schema.table, drafts: &drafts)
-            guard var draft: Database.Row = try drafts.fetch(id: key, in: schema.table) else {
-                // No draft: the container's value, settled in memory, never written.
-                return stored?.reconcile(as: type, using: schema)
+
+            // Rebase every app draft of the table once the container's table has changed since the last rebase. The
+            // count is read before the container, so a commit made while rebasing is met again on the next fetch.
+            // A commit by another process moves no count here: its changes still merge on save.
+            let count: Int = container.changeCounts.withLock { (counts: inout [String: Int]) -> Int in counts[schema.table] ?? 0 }
+            if rebased.withLock({ (rebased: inout [String: Int]) -> Int? in rebased[schema.table] }) != count {
+                for var draft: Database.Row in try drafts.fetch(in: schema.table) where draft.tag == nil && draft.ours != nil {
+                    var stored: Database.Row? = try self.stored(id: draft.id, in: schema.table, drafts: &drafts)
+                    if stored?.needsMerge == true { stored?.reconcile(as: type, using: schema) }
+                    let current: Data? = stored?.value
+                    guard current != draft.base else { continue }
+                    // Merging a draft over a row is exactly what saving does; with no row, the container's value is
+                    // gone, and an empty row stands for it.
+                    do {
+                        let under: Database.Row = stored ?? Database.Row(id: draft.id, schema: nil, modified: draft.modified)
+                        // Nil is nothing to write: the draft changes nothing the container does not already hold.
+                        let merged: Database.Row? = try under.merging(draft, using: schema)
+                        draft.ours = (merged != nil ? merged?.value : current) ?? Database.Row.tombstone
+                        draft.base = current
+                        draft.failure = nil
+                    } catch let failure as Database.Failure {
+                        draft.failure = failure
+                    }
+                    try drafts.insert(draft, into: schema.table)
+                }
+                rebased.withLock { (rebased: inout [String: Int]) -> Void in rebased[schema.table] = count }
             }
 
-            // Rebase the draft when the container moved under it. Merging a draft over a row is exactly what saving
-            // does; with no row, the container's value is gone, and an empty row stands for it.
-            if stored?.needsMerge == true { stored?.reconcile(as: type, using: schema) }
-            let current: Data? = stored?.value
-            if current != draft.base {
-                do {
-                    let under: Database.Row = stored ?? Database.Row(id: key, schema: nil, modified: draft.modified)
-                    // Nil is nothing to write: the draft changes nothing the container does not already hold.
-                    let merged: Database.Row? = try under.merging(draft, using: schema)
-                    draft.ours = (merged != nil ? merged?.value : current) ?? Database.Row.tombstone
-                    draft.base = current
-                    draft.failure = nil
-                } catch let failure as Database.Failure {
-                    draft.failure = failure
-                }
-                try drafts.insert(draft, into: schema.table)
+            // The draft, decoded in place where SQLite holds it, with nothing copied out.
+            let drafted: T?? = try drafts.withRow(id: key, in: schema.table) { (statement: OpaquePointer) -> T? in
+                let size: Int = Int(sqlite3_column_bytes(statement, 3))
+                guard let bytes: UnsafeRawPointer = sqlite3_column_blob(statement, 3),
+                      !(size == 1 && bytes.load(as: UInt8.self) == 0) else { return nil }   // no value, or a tombstone
+                return try? JSONBDecoder().decode(type, from: UnsafeRawBufferPointer(start: bytes, count: size))
             }
-            guard let value: Data = draft.value else { return nil }
-            return try? JSONBDecoder().decode(type, from: value)
+            if let drafted { return drafted }
+            // No draft: the container's value, settled in memory, never written.
+            var stored: Database.Row? = try self.stored(id: key, in: schema.table, drafts: &drafts)
+            return stored?.reconcile(as: type, using: schema)
         }
     }
 
@@ -268,21 +286,16 @@ extension Database.Context {
             do {
                 // As in `fetch(_:id:)`.
                 let schema: Database.Schema = try drafts.schema(for: type)
-                var draft: Database.Row
-                if let kept: Database.Row = try drafts.fetch(id: id, in: schema.table), kept.failure == nil {
-                    draft = kept
-                } else {
-                    // The first touch, or the app's answer to a failed save: made from the value it now sees, so it
-                    // is the app's choice that saves, as deleting again over a conflict must. The container's bytes, not a decoded copy, so fields the type lacks are kept;
-                    // settled in memory only when a merge waits there, as a registered type's rows never do.
-                    var stored: Database.Row? = try self.stored(id: id, in: schema.table, drafts: &drafts)
-                    if stored?.needsMerge == true { stored?.reconcile(as: type, using: schema) }
-                    draft = Database.Row(id: id, schema: schema.id, modified: Date(), base: stored?.value)
-                }
-                draft.schema = schema.id
-                draft.modified = Date()
-                draft.failure = nil
-                draft.ours = ours
+                let now: Date = Date()
+                // A draft already kept: only its value changes, in one statement.
+                if try drafts.update(ours: ours, modified: now, id: id, in: schema.table) { return }
+                // The first touch, or the app's answer to a failed save: made from the value it now sees, so it is
+                // the app's choice that saves, as deleting again over a conflict must. The container's bytes, not a
+                // decoded copy, so fields the type lacks are kept; settled in memory only when a merge waits there,
+                // as a registered type's rows never do.
+                var stored: Database.Row? = try self.stored(id: id, in: schema.table, drafts: &drafts)
+                if stored?.needsMerge == true { stored?.reconcile(as: type, using: schema) }
+                let draft: Database.Row = Database.Row(id: id, schema: schema.id, modified: now, ours: ours, base: stored?.value)
                 try drafts.insert(draft, into: schema.table)
             } catch {
                 // The drafts live in memory, and the container is read without a lock to wait on: only a closed or

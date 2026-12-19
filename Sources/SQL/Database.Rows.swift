@@ -347,6 +347,31 @@ extension Database.Connection {
         changed.insert(table)
     }
 
+    /// Writes `ours` and `modified` over the row with `id` in `table`, in one statement that reads nothing back,
+    /// and returns whether there was such a row to write: what a context does to a draft it already keeps.
+    ///
+    ///     if try !drafts.update(ours: ours, modified: Date(), id: id, in: table) { /* the first touch */ }
+    ///
+    /// A row stamped with a failure is left alone and reported as missing, so the caller makes it afresh. A missing
+    /// table means no rows rather than an error.
+    mutating func update(ours: Data, modified: Date, id: Database.Row.ID, in table: String) throws -> Bool {
+        guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
+        let sql: String = #"UPDATE main."\#(table)" SET modified = ?2, ours = ?3 WHERE id = ?1 AND failure IS NULL"#
+        let statement: OpaquePointer
+        do { statement = try self.statement(sql) }
+        catch let error as DatabaseError where error.message.hasPrefix("no such table") { return false }
+        defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
+        var code: Int32 = try bind(id, to: statement, at: 1)
+        if code == SQLITE_OK { code = sqlite3_bind_int64(statement, 2, Int64((modified.timeIntervalSince1970 * 1000).rounded())) }
+        if code == SQLITE_OK { code = bind(ours, to: statement, at: 3) }
+        guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
+        let stepped: Int32 = sqlite3_step(statement)
+        guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
+        guard sqlite3_changes(handle) > 0 else { return false }
+        changed.insert(table)
+        return true
+    }
+
     /// Removes the row with `id` from `table` and returns it, or returns nil when there is none, as
     /// `Dictionary.removeValue(forKey:)` does. A missing table means no rows rather than an error.
     ///
@@ -467,8 +492,11 @@ extension Database.Connection {
     mutating func removeAll() throws {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
         for table: String in try tables() {
-            let cleared: Int32 = sqlite3_exec(handle, #"DELETE FROM main."\#(table)""#, nil, nil, nil)
-            guard cleared == SQLITE_OK else { throw DatabaseError(code: cleared, handle: handle) }
+            // Kept, as every statement is, so clearing after each save parses nothing.
+            let statement: OpaquePointer = try self.statement(#"DELETE FROM main."\#(table)""#)
+            let cleared: Int32 = sqlite3_step(statement)
+            sqlite3_reset(statement)
+            guard cleared == SQLITE_DONE else { throw DatabaseError(code: cleared, handle: handle) }
         }
     }
 
