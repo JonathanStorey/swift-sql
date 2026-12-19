@@ -115,19 +115,13 @@ extension Database.Context {
                 if let kept: Database.Row = try drafts.fetch(id: id, in: schema.table) {
                     draft = kept
                 } else {
-                    // The first touch: the container's value, settled in memory, so a merge waiting there is made first
-                    // and the draft starts from what the app would read. Its bytes, not a decoded copy, keep fields the
-                    // type lacks. Nothing is written to the container.
+                    // The first touch: the container's value, read as the database's subscript reads it, from its
+                    // last commit and settled in memory, so a merge waiting there is made first and the draft starts
+                    // from what the app would read. Its bytes, not a decoded copy, keep fields the type lacks. Nothing
+                    // is written to the container, and a sync's transaction on another thread is not waited on.
                     var base: Data? = nil
                     do {
-                        base = try container.transaction { (connection: inout Database.Connection) throws -> Data? in
-                            let schema: Database.Schema = try connection.schema(for: T.self)
-                            guard var stored: Database.Row = try connection.fetch(id: id, in: schema.table) else { return nil }
-                            if stored.schema != schema.id || stored.failure != nil || stored.base != nil {
-                                stored.reconcile(as: T.self, using: schema)
-                            }
-                            return stored.value
-                        }
+                        base = try container.fetch(id: id, as: T.self)?.value
                     } catch {
                         pending.withLock { (pending: inout (any Error)?) -> Void in pending = pending ?? error }
                     }
@@ -170,14 +164,7 @@ extension Database.Context {
                 } else {
                     var base: Data? = nil
                     do {
-                        base = try container.transaction { (connection: inout Database.Connection) throws -> Data? in
-                            let schema: Database.Schema = try connection.schema(for: type)
-                            guard var stored: Database.Row = try connection.fetch(id: key, in: schema.table) else { return nil }
-                            if stored.schema != schema.id || stored.failure != nil || stored.base != nil {
-                                stored.reconcile(as: type, using: schema)
-                            }
-                            return stored.value
-                        }
+                        base = try container.fetch(id: key, as: type)?.value
                     } catch {
                         pending.withLock { (pending: inout (any Error)?) -> Void in pending = pending ?? error }
                     }
@@ -206,7 +193,8 @@ extension Database.Context {
     /// a deletion here of a value edited there, is stamped on the draft, which keeps its value; ``save()`` meets the
     /// same failure until the app inserts or deletes again.
     ///
-    /// The container's row is read as its typed fetch reads it, settled and written back when that changed it.
+    /// The container's row is read as the database's subscript reads it: from its last commit, on its reader, so a
+    /// sync's transaction on another thread never makes the app wait, and settled in memory, never written.
     ///
     /// A type with no schema, or an id that cannot encode, is a programmer error and traps.
     /// - Throws: A database error, such as an I/O error or a closed database.
@@ -220,13 +208,8 @@ extension Database.Context {
         return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> T? in
             // As in `insert(_:)`.
             let schema: Database.Schema = try drafts.schema(for: type)
-            // The container's row, settled, as its bytes: a `transaction` returns only what it can send.
-            let stored: Database.Row? = try container.transaction { (connection: inout Database.Connection) throws -> Database.Row? in
-                let schema: Database.Schema = try connection.schema(for: type)
-                guard let stored: Database.Row = try connection.fetch(id: key, in: schema.table) else { return nil }
-                if stored.schema == schema.id && stored.failure == nil && stored.base == nil { return stored }
-                return try connection.settle(stored, as: type, using: schema).row
-            }
+            // The container's row, settled in memory, read from its last commit.
+            let stored: Database.Row? = try container.fetch(id: key, as: type)
             guard var draft: Database.Row = try drafts.fetch(id: key, in: schema.table) else {
                 guard let value: Data = stored?.value else { return nil }
                 return try? JSONBDecoder().decode(type, from: value)

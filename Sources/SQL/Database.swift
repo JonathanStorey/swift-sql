@@ -27,12 +27,22 @@ public final class Database: Sendable {
     public struct Connection {
         var handle: OpaquePointer?
         var statements: [String: OpaquePointer] = [:]
-        /// The schema of each type registered on this connection, keyed by the type: see ``register(_:)``.
+        /// The schema of each type registered on this connection, keyed by the type: see ``register(_:)``. A
+        /// reader keeps each type it reads here too, inferred but never reconciled, as it cannot write.
         var schemas: [ObjectIdentifier: Database.Schema] = [:]
+        /// Whether this is the database's reader, opened read-only: it settles rows in memory and never registers.
+        var isReader: Bool = false
     }
 
     /// The connection and its statements. Every statement runs while holding it.
     let connection: Mutex<Connection>
+    /// A second, read-only connection to the same file, for the database's subscript: in WAL mode it reads the last
+    /// committed snapshot without waiting on the writer, so a read on one thread never waits for a sync on another.
+    /// A database in memory cannot share its data with a second connection, so its handle is nil and reads go
+    /// through ``connection``.
+    let reader: Mutex<Connection>
+    /// Whether reads go through ``connection``, as in a database in memory, which has no reader.
+    let readsFromWriter: Bool
     /// The main context, created the first time it is asked for. A context's drafts database never is.
     let main: Mutex<Context?> = Mutex(nil)
 
@@ -66,15 +76,37 @@ public final class Database: Sendable {
             throw DatabaseError(code: tuned, message: "\(message) (\(path))")
         }
         connection = Mutex(Connection(handle: handle))
+
+        // The reader opens after the writer, which created the file and turned on its write-ahead log.
+        readsFromWriter = path == ":memory:"
+        guard !readsFromWriter else {
+            reader = Mutex(Connection(handle: nil, isReader: true))
+            return
+        }
+        var readHandle: OpaquePointer? = nil
+        let readFlags: Int32 = SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_EXRESCODE
+        let opened: Int32 = sqlite3_open_v2(path, &readHandle, readFlags, nil)
+        guard opened == SQLITE_OK else {
+            let message: String = readHandle.map { (handle: OpaquePointer) -> String in String(cString: sqlite3_errmsg(handle)) } ?? String(cString: sqlite3_errstr(opened))
+            sqlite3_close(readHandle)
+            sqlite3_close(handle)
+            throw DatabaseError(code: opened, message: "\(message) (\(path))")
+        }
+        reader = Mutex(Connection(handle: readHandle, isReader: true))
     }
 
     deinit {
-        // Nothing else can hold the connection now; a failure here has no one to report to.
+        // Nothing else can hold the connections now; a failure here has no one to report to.
         // SQLite refuses to close while statements are unfinalized, so they go first.
         connection.withLock { connection in
             for statement: OpaquePointer in connection.statements.values { sqlite3_finalize(statement) }
             sqlite3_close(connection.handle)
             connection = Connection(handle: nil)
+        }
+        reader.withLock { reader in
+            for statement: OpaquePointer in reader.statements.values { sqlite3_finalize(statement) }
+            sqlite3_close(reader.handle)
+            reader = Connection(handle: nil, isReader: true)
         }
     }
 
@@ -83,8 +115,18 @@ public final class Database: Sendable {
         connection.withLock { connection in connection.handle != nil }
     }
 
-    /// Closes the connection. Closing a closed database does nothing.
+    /// Closes the connections. Closing a closed database does nothing.
     public func close() throws {
+        try reader.withLock { reader in
+            guard let open: OpaquePointer = reader.handle else { return }
+            for statement: OpaquePointer in reader.statements.values { sqlite3_finalize(statement) }
+            reader.statements = [:]
+            let code: Int32 = sqlite3_close(open)
+            guard code == SQLITE_OK else {
+                throw DatabaseError(code: code, message: String(cString: sqlite3_errmsg(open)))
+            }
+            reader.handle = nil
+        }
         try connection.withLock { connection in
             guard let open: OpaquePointer = connection.handle else { return }
             // SQLite refuses to close while statements are unfinalized, so they go first.

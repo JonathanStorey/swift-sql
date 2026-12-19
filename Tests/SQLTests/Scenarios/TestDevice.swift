@@ -25,6 +25,13 @@ final class TestDevice {
         database = try Database()
     }
 
+    /// A new device whose database is the file at `url`, as an app's is, that syncs with `server`: only a file has
+    /// a reader, so only here do the database's subscript and a context's reads not wait on a transaction.
+    init(_ server: TestServer, at url: URL) throws {
+        self.server = server
+        database = try Database(at: url)
+    }
+
     // MARK: Syncing
 
     /// Pulls, then pushes, as a sync adapter does.

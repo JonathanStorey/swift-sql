@@ -82,6 +82,38 @@ extension Database {
     func fetch(id: Row.ID, in table: String) throws -> Row? {
         try connection.withLock { connection in try connection.fetch(id: id, in: table) }
     }
+
+    /// The value of `type` with `id`, or nil when there is none, it is deleted, or it does not decode: a read of the
+    /// last committed snapshot, from any thread, that never waits on a transaction, such as a sync's.
+    ///
+    ///     let note: Note? = try database[Note.self, id: "n1"]
+    ///
+    /// It reads on the database's own read-only connection, so a long transaction on another thread does not block
+    /// it, and it sees nothing that transaction has not committed. It never writes: a row not yet settled, such as one
+    /// downloaded before its type was registered, is settled in memory, as ``Connection/fetch(_:id:)`` would settle
+    /// and write it. To read a value and then write it, read it inside the ``transaction(_:)`` that writes it.
+    ///
+    /// A type with no schema, or an id that cannot encode, is a programmer error and traps.
+    /// - Throws: A database error, such as an I/O error or a closed database.
+    public subscript<T: Codable & Identifiable & SendableMetatype>(_ type: T.Type, id id: T.ID) -> T? where T.ID: Encodable {
+        get throws {
+            let key: Row.ID
+            do {
+                key = try Row.ID(id: id)
+            } catch {
+                preconditionFailure("The id of \(type) cannot be stored: \(error)")
+            }
+            guard let value: Data = try fetch(id: key, as: type)?.value else { return nil }
+            return try? JSONBDecoder().decode(type, from: value)
+        }
+    }
+
+    /// The row with `id` in the table of `type`, settled in memory: ``Connection/fetch(id:as:)`` on the reader, or on
+    /// the writer in a database in memory, which has no reader.
+    func fetch<T: Codable & SendableMetatype>(id: Row.ID, as type: T.Type) throws -> Row? {
+        if readsFromWriter { return try connection.withLock { connection in try connection.fetch(id: id, as: type) } }
+        return try reader.withLock { reader in try reader.fetch(id: id, as: type) }
+    }
 }
 
 extension Database.Connection {
@@ -200,26 +232,46 @@ extension Database.Connection {
         }
 
         // Anything else is reconciled, and written when that changed it, so the next read takes the fast path.
-        return try settle(stored, as: type, using: schema).value
-    }
-
-    /// `stored`, a row of `schema`'s table, settled as `type` by ``Database/Row/reconcile(as:using:)`` and written
-    /// when that changed it, with its value decoded on the way: the slow path of ``fetch(_:id:)``, and how a context
-    /// reads the version a draft is based on. The row is nil when settling removed it, as a merge of two deletions
-    /// does, and the value is nil for a tombstone or a value that does not decode.
-    ///
-    ///     let settled: (row: Database.Row?, value: Person?) = try connection.settle(stored, as: Person.self, using: schema)
-    mutating func settle<T: Codable & SendableMetatype>(_ stored: Database.Row, as type: T.Type, using schema: Database.Schema) throws -> (row: Database.Row?, value: T?) {
         var settled: Database.Row = stored
         let value: T? = settled.reconcile(as: type, using: schema)
-        guard settled != stored else { return (row: settled, value: value) }
-        // A merge of two deletions leaves nothing to keep.
-        if settled.ours == nil && settled.theirs == nil {
-            _ = try remove(id: settled.id, from: schema.table)
-            return (row: nil, value: value)
+        if settled != stored {
+            // A merge of two deletions leaves nothing to keep.
+            if settled.ours == nil && settled.theirs == nil { _ = try remove(id: settled.id, from: schema.table) }
+            else { try insert(settled, into: schema.table) }
         }
-        try insert(settled, into: schema.table)
-        return (row: settled, value: value)
+        return value
+    }
+
+    /// The row with `id` in the table of `type`, settled as `type` in memory, or nil when there is none or nothing
+    /// is left of it: the read behind the database's subscript and a context's reads of the container.
+    ///
+    ///     let row: Database.Row? = try reader.fetch(id: key, as: Note.self)
+    ///
+    /// It never writes. A row that is not settled, with another schema, a failure, or a merge waiting, is settled by
+    /// ``Database/Row/reconcile(as:using:)`` on the copy returned, and again on every read until a write settles it
+    /// on disk, which every write of a registered type does. On the reader, a type is kept the first time it is read,
+    /// inferred but not reconciled, as the reader cannot write; on the writer, as in a database in memory, it
+    /// registers as any first use does.
+    mutating func fetch<T: Codable & SendableMetatype>(id: Database.Row.ID, as type: T.Type) throws -> Database.Row? {
+        let schema: Database.Schema
+        if let kept: Database.Schema = schemas[ObjectIdentifier(type)] {
+            schema = kept
+        } else if isReader {
+            do {
+                schema = try Database.schema(for: type)
+            } catch {
+                preconditionFailure("\(type) cannot be stored: \(error)")
+            }
+            schemas[ObjectIdentifier(type)] = schema
+        } else {
+            schema = try self.schema(for: type)
+        }
+        guard var row: Database.Row = try fetch(id: id, in: schema.table) else { return nil }
+        if row.schema != schema.id || row.failure != nil || row.base != nil {
+            row.reconcile(as: type, using: schema)
+        }
+        // A merge of two deletions leaves nothing.
+        return row.ours == nil && row.theirs == nil ? nil : row
     }
 
     /// Writes `value` to its type's table over the row with its id, keeping what the stored row knows that the app's

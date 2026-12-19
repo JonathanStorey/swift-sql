@@ -146,6 +146,21 @@ struct Benchmarks {
         let decode: Double = try nanoseconds(20) {
             for value: Data in values { sink &+= try JSONBDecoder().decode(Person.self, from: value).age }
         } / Double(count)
+        // The subscript, each read on its own: in memory through the writer, on a file through the reader.
+        let subscripted: Double = try nanoseconds(20) {
+            for id: UUID in ids { sink &+= try database[Person.self, id: id]?.age ?? 0 }
+        } / Double(count)
+        let path: String = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).sqlite").path(percentEncoded: false)
+        defer {
+            for suffix: String in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: path + suffix) }
+        }
+        let file: Database = try Database(at: URL(filePath: path))
+        try file.transaction { (connection: inout Database.Connection) -> Void in
+            for person: Person in people { try connection.insert(person) }
+        }
+        let read: Double = try nanoseconds(20) {
+            for id: UUID in ids { sink &+= try file[Person.self, id: id]?.age ?? 0 }
+        } / Double(count)
         let schema: Double = try database.connection.withLock { (connection: inout Database.Connection) throws -> Double in
             try nanoseconds(100_000) { sink &+= try connection.schema(for: Person.self).table.utf8.count }
         }
@@ -167,6 +182,9 @@ struct Benchmarks {
               Typed fetch            \(Int(typed.rounded())) ns
               Row, then decode       \(Int(full.rounded())) ns
               Decode from Data       \(Int(decode.rounded())) ns
+            Subscript, per read on its own
+              In memory (writer)     \(Int(subscripted.rounded())) ns
+              File (reader)          \(Int(read.rounded())) ns
               Schema lookup          \(Int(schema.rounded())) ns
               Statement lookup       \(Int(statement.rounded())) ns, SQL kept \(Int(keptSQL.rounded())) ns
             """)
