@@ -7,9 +7,8 @@ extension Database {
     ///
     /// The id is kept beside the schema because `JSONSchema.id` writes and hashes the whole schema on every access.
     /// The merge records the type's `Mergeable` values and `Identifiable` elements once, so each merge of its rows
-    /// follows them at no extra cost. `select` is the SQL that reads one row by id, built once so a read only
-    /// hashes it to find its kept statement.
-    typealias Schema = (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type, merge: DefaultMerge<JSONRepresentation>, select: String)
+    /// follows them at no extra cost.
+    typealias Schema = (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type, merge: DefaultMerge<JSONRepresentation>)
 
     /// The schema of `type`, inferred from the type alone: no database is involved, and nothing is kept.
     ///
@@ -19,38 +18,36 @@ extension Database {
     static func schema<T: Codable & SendableMetatype>(for type: T.Type) throws -> Schema {
         let schema: JSONSchema = try JSONSchema(for: type)
         let table: String = tableName(for: type)
-        return (
-            id: schema.id, table: table, schema: schema, type: type, merge: DefaultMerge(favoring: .ours, for: type),
-            select: #"SELECT schema, modified, failure, ours, theirs, base, tag FROM "\#(table)" WHERE id = ?1"#
-        )
+        return (id: schema.id, table: table, schema: schema, type: type, merge: DefaultMerge(favoring: .ours, for: type))
+    }
+
+    /// Makes `types` known to the database ahead of their first use, as an app may at launch: optional, and
+    /// registering again does nothing.
+    ///
+    ///     let database: Database = try Database(at: url)
+    ///     try database.register(Note.self, Person.self)
+    ///
+    /// Nothing needs it. Saving a context registers each type it saves, a context reads any row settled in memory, and
+    /// server data never needs a type. What it buys is settling ahead of time, in one transaction: every row of each
+    /// type's table that is not yet settled, one written by another version of the app, downloaded before the type
+    /// was known, or waiting to merge, is merged, validated, and stamped by ``Database/Row/reconcile(as:using:)``. From
+    /// then on, each download of those types settles as it arrives, so reads and uploads find their rows ready. When
+    /// nothing has changed since the last launch, that is one pass over each table that decodes and writes nothing.
+    ///
+    /// A type whose schema cannot be inferred is a programmer error and traps. Stored enums must be raw-value enums
+    /// that conform to `CaseIterable`, and dictionaries must be keyed by `String`.
+    /// - Throws: A database error, and then no type is registered.
+    public func register<each T: Codable & SendableMetatype>(_ types: repeat (each T).Type) throws {
+        // As existential metatypes, so the transaction's closure captures an array rather than a pack.
+        var all: [any (Codable & SendableMetatype).Type] = []
+        for type in repeat each types { all.append(type) }
+        try transaction { (connection: inout Connection) throws -> Void in
+            for type: any (Codable & SendableMetatype).Type in all { _ = try connection.schema(for: type) }
+        }
     }
 }
 
 extension Database.Connection {
-    /// Makes `types` known to this connection, so their rows settle as they download and reads find them settled. On
-    /// a connection whose lock the caller holds, as inside ``Database/transaction(_:)``.
-    ///
-    ///     try database.transaction { (connection: inout Database.Connection) in
-    ///         try connection.register(Person.self, Note.self)
-    ///     }
-    ///
-    /// Registering a type settles every row of its table that is not yet: one written by another version of the app,
-    /// downloaded before the type was known, or waiting to merge. Each is merged, validated, and stamped by
-    /// ``Database/Row/reconcile(as:using:)``. When nothing has changed since the last launch, that is one pass over
-    /// the table that decodes and writes nothing.
-    ///
-    /// Registering again does nothing. Register the types an app syncs at launch, before the first download, so every
-    /// download settles as it arrives.
-    ///
-    /// A type whose schema cannot be inferred is a programmer error and traps. Stored enums
-    /// must be raw-value enums that conform to `CaseIterable`, and dictionaries must be keyed by `String`.
-    /// - Throws: A database error, so the transaction rolls back and the types stay unregistered.
-    mutating func register<each T: Codable & SendableMetatype>(_ types: repeat (each T).Type) throws {
-        for type in repeat each types {
-            _ = try schema(for: type)
-        }
-    }
-
     /// The schema of `type`, registering it on this connection the first time it is asked for: inferred, its table
     /// settled, and kept until the connection closes or a transaction rolls back.
     ///

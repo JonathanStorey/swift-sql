@@ -109,7 +109,7 @@ import Versioning
 
     @Test func aServersSpellingOfTheAppsFieldsSettles() throws {
         let database: Database = try Database()
-        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.register(Tally.self) }
+        try database.register(Tally.self)
         // Keys out of the app's order, and a whole number spelled as a decimal: the same fields, other bytes.
         let text: String = #"{"views":3.0,"title":"Title","id":1}"#
         try receive(in: database) { (context: Database.Context) -> Void in

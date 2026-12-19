@@ -33,174 +33,6 @@ struct Benchmarks {
         try compare(SQLTests.profile, named: "Profile", iterations: 30_000)
     }
 
-    // MARK: Inserting through a connection
-
-#if false // Returns in milestone 4, timing context saves and reads instead of the typed operations.
-    @Test func insertPerson() throws {
-        try insert(named: "Person", iterations: 30_000) { (index: Int) -> Person in
-            var person: Person = SQLTests.person
-            person.id = UUID()
-            return person
-        }
-    }
-#endif
-
-#if false // Returns in milestone 4, timing context saves and reads instead of the typed operations.
-    @Test func insertOrder() throws {
-        try insert(named: "Order", iterations: 10_000) { (index: Int) -> Order in
-            var order: Order = SQLTests.order
-            order.id = index
-            return order
-        }
-    }
-#endif
-
-#if false // Returns in milestone 4, timing context saves and reads instead of the typed operations.
-    @Test func insertProfile() throws {
-        try insert(named: "Profile", iterations: 10_000) { (index: Int) -> Profile in
-            var profile: Profile = SQLTests.profile
-            profile.id = UUID()
-            return profile
-        }
-    }
-#endif
-
-    // MARK: Writing a batch in one transaction
-
-#if false // Returns in milestone 4, timing context saves and reads instead of the typed operations.
-    /// Times typed inserts per row, best of ten runs of 1,000 rows each in one `transaction(_:)`, as a save or a
-    /// server batch writes them, on a table that grows as a running app's does:
-    /// - new values, with nothing stored;
-    /// - an edit of each, which reads the stored row, merges, and replaces it.
-    @Test func batchPerson() throws {
-        let database: Database = try Database()
-        let clock: ContinuousClock = ContinuousClock()
-        let count: Int = 1_000
-        var batchNew: Duration = .seconds(3_600)
-        var batchEdits: Duration = .seconds(3_600)
-        for _ in 0..<10 {
-            var people: [Person] = (0..<count).map { (_: Int) -> Person in
-                var person: Person = SQLTests.person
-                person.id = UUID()
-                return person
-            }
-            batchNew = min(batchNew, try clock.measure {
-                try database.transaction { (connection: inout Database.Connection) -> Void in
-                    for person: Person in people { try connection.write(person) }
-                }
-            })
-            for index: Int in people.indices { people[index].age += 1 }
-            batchEdits = min(batchEdits, try clock.measure {
-                try database.transaction { (connection: inout Database.Connection) -> Void in
-                    for person: Person in people { try connection.write(person) }
-                }
-            })
-        }
-        /// Nanoseconds per row.
-        func perRow(_ duration: Duration) -> Int {
-            let components: (seconds: Int64, attoseconds: Int64) = duration.components
-            return Int(((Double(components.seconds) * 1e9 + Double(components.attoseconds) / 1e9) / Double(count)).rounded())
-        }
-        print("""
-            Batch Person, per row of \(count) in one transaction
-              New values           \(perRow(batchNew)) ns
-              Edits                \(perRow(batchEdits)) ns
-            """)
-    }
-#endif
-
-    // MARK: Reading a batch in one transaction
-
-#if false // Returns in milestone 4, timing context saves and reads instead of the typed operations.
-    /// Times reading 1,000 validated Person rows by id in one `transaction(_:)`, per row, and the parts of a read:
-    /// - the typed `fetch(_:id:)`, which decodes straight from SQLite's buffer for the column;
-    /// - the full path it replaces: `fetch(id:in:)` builds a `Row`, copying every column, then its value decodes;
-    /// - decoding the same JSONB from `Data`, with no database at all;
-    /// - finding the type's registered schema on the connection, `schema(for:)`;
-    /// - building the statement's SQL and finding it among the kept statements, and finding it with the SQL kept.
-    @Test func fetchPerson() throws {
-        let database: Database = try Database()
-        let count: Int = 1_000
-        let people: [Person] = (0..<count).map { (_: Int) -> Person in
-            var person: Person = SQLTests.person
-            person.id = UUID()
-            return person
-        }
-        try database.transaction { (connection: inout Database.Connection) -> Void in
-            for person: Person in people { try connection.write(person) }
-        }
-        let values: [Data] = try people.map { (person: Person) throws -> Data in try JSONBEncoder().encode(person) }
-        let ids: [UUID] = people.map(\.id)
-        let table: String = Database.tableName(for: Person.self)
-        var sink: Int = 0
-
-        let typed: Double = try nanoseconds(20) {
-            sink &+= try database.transaction { (connection: inout Database.Connection) throws -> Int in
-                var ages: Int = 0
-                for id: UUID in ids { ages &+= try connection.read(Person.self, id: id)?.age ?? 0 }
-                return ages
-            }
-        } / Double(count)
-        let full: Double = try nanoseconds(20) {
-            sink &+= try database.transaction { (connection: inout Database.Connection) throws -> Int in
-                var ages: Int = 0
-                for id: UUID in ids {
-                    let key: Database.Row.ID = try Database.Row.ID(id: id)
-                    guard let value: Data = try connection.fetch(id: key, in: table)?.value else { continue }
-                    ages &+= try JSONBDecoder().decode(Person.self, from: value).age
-                }
-                return ages
-            }
-        } / Double(count)
-        let decode: Double = try nanoseconds(20) {
-            for value: Data in values { sink &+= try JSONBDecoder().decode(Person.self, from: value).age }
-        } / Double(count)
-        // The subscript, each read on its own: in memory through the writer, on a file through the reader.
-        let subscripted: Double = try nanoseconds(20) {
-            for id: UUID in ids { sink &+= database[Person.self, id: id]?.age ?? 0 }
-        } / Double(count)
-        let path: String = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).sqlite").path(percentEncoded: false)
-        defer {
-            for suffix: String in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: path + suffix) }
-        }
-        let file: Database = try Database(at: URL(filePath: path))
-        try file.transaction { (connection: inout Database.Connection) -> Void in
-            for person: Person in people { try connection.write(person) }
-        }
-        let read: Double = try nanoseconds(20) {
-            for id: UUID in ids { sink &+= file[Person.self, id: id]?.age ?? 0 }
-        } / Double(count)
-        let schema: Double = try database.connection.withLock { (connection: inout Database.Connection) throws -> Double in
-            try nanoseconds(100_000) { sink &+= try connection.schema(for: Person.self).table.utf8.count }
-        }
-        let statement: Double = try database.connection.withLock { (connection: inout Database.Connection) throws -> Double in
-            try nanoseconds(100_000) {
-                let sql: String = #"SELECT schema, modified, failure, ours, theirs, base, tag FROM "\#(table)" WHERE id = ?1"#
-                if connection.statements[sql] != nil { sink &+= 1 }
-            }
-        }
-        let select: String = try Database.schema(for: Person.self).select
-        let keptSQL: Double = database.connection.withLock { (connection: inout Database.Connection) -> Double in
-            nanoseconds(100_000) {
-                if connection.statements[select] != nil { sink &+= 1 }
-            }
-        }
-
-        print("""
-            Fetch Person, per row of \(count) in one transaction
-              Typed fetch            \(Int(typed.rounded())) ns
-              Row, then decode       \(Int(full.rounded())) ns
-              Decode from Data       \(Int(decode.rounded())) ns
-            Subscript, per read on its own
-              In memory (writer)     \(Int(subscripted.rounded())) ns
-              File (reader)          \(Int(read.rounded())) ns
-              Schema lookup          \(Int(schema.rounded())) ns
-              Statement lookup       \(Int(statement.rounded())) ns, SQL kept \(Int(keptSQL.rounded())) ns
-            """)
-        #expect(sink > 0)
-    }
-#endif
-
     // MARK: Syncing with a server
 
     /// Times a server batch of 1,000 Person records as JSON text, per row:
@@ -339,46 +171,6 @@ struct Benchmarks {
         }
     }
 
-#if false // Returns in milestone 4, timing context saves and reads instead of the typed operations.
-    /// Times BEGIN DEFERRED against BEGIN IMMEDIATE, in one run, for an empty transaction and a typed fetch in its
-    /// own transaction, in memory and in a WAL file. A deferred transaction takes no lock until it reads, and no
-    /// write lock until it writes.
-    @Test func transactionModes() throws {
-        let iterations: Int = 20_000
-        let url: URL = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).sqlite")
-        defer {
-            for suffix: String in ["", "-wal", "-shm"] {
-                try? FileManager.default.removeItem(at: URL(filePath: url.path(percentEncoded: false) + suffix))
-            }
-        }
-        let person: Person = SQLTests.person
-        var sink: Int = 0
-        let databases: [(name: String, database: Database)] = [(name: "Memory", database: try Database()), (name: "WAL file", database: try Database(at: url))]
-        for entry: (name: String, database: Database) in databases {
-            let database: Database = entry.database
-            try database.transaction { (connection: inout Database.Connection) in try connection.write(person) }
-            var lines: [String] = []
-            for begin: String in ["BEGIN IMMEDIATE", "BEGIN DEFERRED"] {
-                let times: (empty: Double, fetch: Double) = try database.connection.withLock { (connection: inout Database.Connection) throws -> (empty: Double, fetch: Double) in
-                    let empty: Double = nanoseconds(iterations) {
-                        sqlite3_exec(connection.handle, begin, nil, nil, nil)
-                        sqlite3_exec(connection.handle, "COMMIT", nil, nil, nil)
-                    }
-                    let fetch: Double = try nanoseconds(iterations) {
-                        sqlite3_exec(connection.handle, begin, nil, nil, nil)
-                        sink &+= try connection.read(Person.self, id: person.id)?.age ?? 0
-                        sqlite3_exec(connection.handle, "COMMIT", nil, nil, nil)
-                    }
-                    return (empty: empty, fetch: fetch)
-                }
-                lines.append("  \(begin)   empty \(Int(times.empty.rounded())) ns, fetch \(Int(times.fetch.rounded())) ns")
-            }
-            print("Transaction modes, \(entry.name)\n" + lines.joined(separator: "\n"))
-        }
-        #expect(sink > 0)
-    }
-#endif
-
     // MARK: Registering a type
 
     /// Times registering Person on a table of 10,000 rows, the once-per-launch pass that settles a table:
@@ -406,7 +198,7 @@ struct Benchmarks {
         }
         let launch: Double = try nanoseconds(20) {
             forget(settled)
-            try settled.transaction { (connection: inout Database.Connection) -> Void in try connection.register(Person.self) }
+            try settled.register(Person.self)
         }
 
         // Rows as a download leaves them for a type not registered yet: no schema.
@@ -417,7 +209,7 @@ struct Benchmarks {
             try unsettled.transaction { (connection: inout Database.Connection) -> Void in
                 for row: Database.Row in rows { try connection.insert(row, into: table) }
             }
-            try unsettled.transaction { (connection: inout Database.Connection) -> Void in try connection.register(Person.self) }
+            try unsettled.register(Person.self)
         }
         // The same writes alone, to take out of the full pass.
         let writes: Double = try nanoseconds(3) {
@@ -455,7 +247,7 @@ struct Benchmarks {
         let rawSame: Double = try nanoseconds(10_000) { try download(changing: false) }
         next = 0
         let rawChanged: Double = try nanoseconds(10_000) { try download(changing: true) }
-        try downloads.transaction { (connection: inout Database.Connection) -> Void in try connection.register(Person.self) }
+        try downloads.register(Person.self)
         next = 0
         let registeredSame: Double = try nanoseconds(10_000) { try download(changing: false) }
         next = 0
@@ -663,196 +455,7 @@ struct Benchmarks {
         #expect(sink > 0)
     }
 
-    // MARK: A database in a file
-
-#if false // Returns in milestone 4, timing context saves and reads instead of the typed operations.
-    /// Times Person in a database file rather than memory, where each commit may wait on the disk, under SQLite's
-    /// defaults (a rollback journal, `synchronous=FULL`) and under WAL with `synchronous=NORMAL`:
-    /// - inserting a new id in its own transaction;
-    /// - inserting new ids, 1,000 in one transaction, per row;
-    /// - fetching a validated row in its own transaction.
-    @Test func filePerson() throws {
-        let iterations: Int = 2_000
-        let modes: [(name: String, pragmas: String)] = [
-            (name: "Rollback journal, FULL", pragmas: "PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL"),
-            (name: "WAL, NORMAL", pragmas: "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL"),
-        ]
-        for mode in modes {
-            let url: URL = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).sqlite")
-            defer {
-                for suffix: String in ["", "-wal", "-shm", "-journal"] {
-                    try? FileManager.default.removeItem(at: URL(filePath: url.path(percentEncoded: false) + suffix))
-                }
-            }
-            let database: Database = try Database(at: url)
-            let set: Int32 = database.connection.withLock { (connection: inout Database.Connection) -> Int32 in
-                sqlite3_exec(connection.handle, mode.pragmas, nil, nil, nil)
-            }
-            #expect(set == SQLITE_OK)
-            let person: Person = SQLTests.person
-            try database.transaction { (connection: inout Database.Connection) in try connection.write(person) }
-            let make: () -> Person = {
-                var person: Person = SQLTests.person
-                person.id = UUID()
-                return person
-            }
-            var sink: Int = 0
-
-            let insertOne: Double = try nanoseconds(iterations) {
-                let value: Person = make()
-                try database.transaction { (connection: inout Database.Connection) in try connection.write(value) }
-            }
-            // Five batches, one for each timed run, so every row is new.
-            let batches: [[Person]] = (0..<5).map { (_: Int) -> [Person] in (0..<1_000).map { (_: Int) -> Person in make() } }
-            var run: Int = 0
-            let insertBatch: Double = try nanoseconds(1) {
-                let values: [Person] = batches[run]
-                run += 1
-                try database.transaction { (connection: inout Database.Connection) in
-                    for value: Person in values { try connection.write(value) }
-                }
-            } / 1_000
-            let fetch: Double = try nanoseconds(iterations) {
-                sink &+= try database.transaction { (connection: inout Database.Connection) throws -> Int in
-                    try connection.read(Person.self, id: person.id)?.age ?? 0
-                }
-            }
-
-            print("""
-                File Person, \(mode.name)
-                  Insert, own transaction    \(Int(insertOne.rounded())) ns
-                  Insert, 1,000 per batch    \(Int(insertBatch.rounded())) ns per row
-                  Fetch, own transaction     \(Int(fetch.rounded())) ns
-                """)
-            #expect(sink > 0)
-        }
-    }
-#endif
-
-    // MARK: Reading and writing through a transaction
-
-#if false // Returns in milestone 4, timing context saves and reads instead of the typed operations.
-    /// Times the public `Connection` operations on `Person`, each in its own `transaction(_:)` as an app calls them:
-    /// - fetching a row already validated, the fast path;
-    /// - fetching a row with a field the app lacks, which decodes, encodes again, and compares every time;
-    /// - inserting a changed value, which reads, merges, and writes;
-    /// - inserting an unchanged value, which reads and compares, and writes nothing;
-    /// - deleting a synced row and inserting it back, as one pair.
-    @Test func connectionPerson() throws {
-        let iterations: Int = 30_000
-        let database: Database = try Database()
-        let person: Person = SQLTests.person
-        try database.transaction { (connection: inout Database.Connection) in try connection.write(person) }
-        let newer: DatabaseTests.NewerPerson = DatabaseTests.NewerPerson(
-            id: UUID(), firstName: person.firstName, lastName: person.lastName, age: person.age,
-            isActive: person.isActive, createdAt: person.createdAt, color: "red"
-        )
-        try database.insert(try Database.Row(newer), into: "Person")
-        var older: Person = person
-        older.age -= 1
-        var synced: Person = person
-        synced.id = UUID()
-        let syncedRow: Database.Row = try Database.Row(synced: synced, tag: Data([1]))
-        try database.insert(syncedRow, into: "Person")
-        var sink: Int = 0
-        var next: Int = 0
-
-        let fetchValid: Double = try nanoseconds(iterations) {
-            sink &+= try database.transaction { (connection: inout Database.Connection) throws -> Int in
-                try connection.read(Person.self, id: person.id)?.age ?? 0
-            }
-        }
-        let fetchForeign: Double = try nanoseconds(iterations) {
-            sink &+= try database.transaction { (connection: inout Database.Connection) throws -> Int in
-                try connection.read(Person.self, id: newer.id)?.age ?? 0
-            }
-        }
-        let insertChanged: Double = try nanoseconds(iterations) {
-            let value: Person = next.isMultiple(of: 2) ? older : person
-            next += 1
-            try database.transaction { (connection: inout Database.Connection) in try connection.write(value) }
-        }
-        let insertUnchanged: Double = try nanoseconds(iterations) {
-            try database.transaction { (connection: inout Database.Connection) in try connection.write(person) }
-        }
-        // The same two inserts by the path before reading in place: build the stored Row, merge, write every column.
-        let entry: Database.Schema = try Database.schema(for: Person.self)
-        let oldInsert: (Person) throws -> Void = { (value: Person) throws -> Void in
-            try database.transaction { (connection: inout Database.Connection) in
-                var incoming: Database.Row = Database.Row(
-                    id: try Database.Row.ID(id: value.id), schema: entry.id, modified: Date(), ours: try JSONBEncoder().encode(value)
-                )
-                let stored: Database.Row? = try connection.fetch(id: incoming.id, in: entry.table)
-                incoming.theirs = stored?.value
-                try connection.merge(incoming, over: stored, into: entry.table, using: entry)
-            }
-        }
-        next = 0
-        let oldChanged: Double = try nanoseconds(iterations) {
-            let value: Person = next.isMultiple(of: 2) ? older : person
-            next += 1
-            try oldInsert(value)
-        }
-        let oldUnchanged: Double = try nanoseconds(iterations) { try oldInsert(person) }
-        let deleteAndRestore: Double = try nanoseconds(iterations) {
-            try database.transaction { (connection: inout Database.Connection) in try connection.erase(Person.self, id: synced.id) }
-            try database.transaction { (connection: inout Database.Connection) in try connection.write(synced) }
-        }
-
-        print("""
-            Connection Person, one transaction each
-              Fetch, validated       \(Int(fetchValid.rounded())) ns
-              Fetch, extra field     \(Int(fetchForeign.rounded())) ns
-              Insert, changed        \(Int(insertChanged.rounded())) ns, before \(Int(oldChanged.rounded())) ns
-              Insert, unchanged      \(Int(insertUnchanged.rounded())) ns, before \(Int(oldUnchanged.rounded())) ns
-              Delete, then restore   \(Int(deleteAndRestore.rounded())) ns
-            """)
-        #expect(sink > 0)
-    }
-#endif
-
-#if false // Returns in milestone 4, timing context saves and reads instead of the typed operations.
-    /// Times three things for values `make` builds, each with its own id, each write in its own transaction:
-    /// - encoding a row, the part of an insert that happens before any database is touched;
-    /// - inserting a new id, which finds nothing stored and writes the row;
-    /// - deleting it again, which finds a row that never synced and removes it.
-    ///
-    /// The disk already holds a row of the type, as in a running app, so its table exists.
-    private func insert<T: Codable & Identifiable & SendableMetatype>(named name: String, iterations: Int, _ make: (Int) -> T) throws where T.ID: Codable {
-        // Built before timing, five runs' worth, so every timed insert has a new id.
-        let values: [T] = (0..<(iterations * 5)).map(make)
-        let database: Database = try Database()
-        try database.insert(try Database.Row(make(-1)), into: Database.tableName(for: T.self))
-        var sink: Int = 0
-        var next: Int = 0
-
-        let encode: Double = try nanoseconds(iterations) {
-            sink &+= try Database.Row(values[next % values.count]).value?.count ?? 0
-            next += 1
-        }
-        next = 0
-        let insertNew: Double = try nanoseconds(iterations) {
-            let value: T = values[next]
-            next += 1
-            try database.transaction { (connection: inout Database.Connection) -> Void in try connection.write(value) }
-        }
-        next = 0
-        let deleteNew: Double = try nanoseconds(iterations) {
-            let id: T.ID = values[next].id
-            next += 1
-            try database.transaction { (connection: inout Database.Connection) -> Void in try connection.erase(T.self, id: id) }
-        }
-
-        print("""
-            Insert \(name): JSONB \(try JSONBEncoder().encode(values[0]).count) bytes, one transaction each
-              Encode a row         \(Int(encode.rounded())) ns
-              Insert a new id      \(Int(insertNew.rounded())) ns
-              Delete it again      \(Int(deleteNew.rounded())) ns
-            """)
-        #expect(sink > 0)
-        #expect(try database.fetch(id: try JSONRepresentation(values[0].id), in: Database.tableName(for: T.self)) == nil)
-    }
-#endif
+    // MARK: Measuring
 
     private func compare<T: Codable>(_ value: T, named name: String, iterations: Int) throws {
         let jsonbEncoder: JSONBEncoder = JSONBEncoder()
