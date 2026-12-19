@@ -4,8 +4,8 @@ import Synchronization
 import Testing
 import Versioning
 
-/// The server operations on `Database.Connection`: downloads, merges waiting on a type, uploads, and their
-/// confirmations, as a sync adapter calls them inside one transaction per batch.
+/// The server operations on a context: downloads, merges waiting on a type, uploads, and their confirmations, as a
+/// sync adapter records them in a context and saves it once per batch.
 @Suite struct SyncTests {
     /// A record with a counter that merges by adding both sides' changes, so a merge guided by the type is visible.
     struct Tally: Codable, Equatable, Identifiable {
@@ -36,11 +36,11 @@ import Versioning
 
     /// Downloads `value` as the server's version with `tag`, or the server's deletion for nil.
     func download(_ value: Tally?, tag: UInt8, in database: Database) throws {
-        try database.transaction { (connection: inout Database.Connection) -> Void in
+        try receive(in: database) { (context: Database.Context) -> Void in
             if let value {
-                try connection.insert(json: try json(value), id: .number(String(value.id)), tag: Data([tag]), type: table)
+                try context.insert(json: try json(value), id: .number(String(value.id)), tag: Data([tag]), type: table)
             } else {
-                try connection.delete(id: key, tag: Data([tag]), type: table)
+                try context.delete(id: key, tag: Data([tag]), type: table)
             }
         }
     }
@@ -66,9 +66,15 @@ import Versioning
 
     /// The rows waiting to upload.
     func pending(type: String? = nil, limit: Int? = nil, in database: Database) throws -> [(type: String, row: Database.Row)] {
-        try database.connection.withLock { (connection: inout Database.Connection) throws -> [(type: String, row: Database.Row)] in
-            try connection.fetchPending(type: type, limit: limit)
-        }
+        try Database.Context(database).fetchPending(type: type, limit: limit)
+    }
+
+    /// Receives what `body` records into a server context of its own, then saves it, as a sync adapter does for
+    /// each batch. If `body` throws, nothing is saved.
+    func receive(in database: Database, _ body: (Database.Context) throws -> Void) throws {
+        let context: Database.Context = Database.Context(database)
+        try body(context)
+        try context.save()
     }
 
     /// A database holding `original` in sync with the server as of tag 1.
@@ -95,8 +101,8 @@ import Versioning
         let database: Database = try Database()
         let person: Person = SQLTests.person
         let id: Database.Row.ID = try JSONRepresentation(person.id)
-        try database.transaction { (connection: inout Database.Connection) -> Void in
-            try connection.insert(json: try json(person), id: id, tag: Data([1]), type: "Person")
+        try receive(in: database) { (context: Database.Context) -> Void in
+            try context.insert(json: try json(person), id: id, tag: Data([1]), type: "Person")
         }
         #expect(try database.fetch(id: id, in: "Person")?.theirs == encoded(person))
     }
@@ -106,8 +112,8 @@ import Versioning
         try database.transaction { (connection: inout Database.Connection) -> Void in try connection.register(Tally.self) }
         // Keys out of the app's order, and a whole number spelled as a decimal: the same fields, other bytes.
         let text: String = #"{"views":3.0,"title":"Title","id":1}"#
-        try database.transaction { (connection: inout Database.Connection) -> Void in
-            try connection.insert(json: text, id: key, tag: Data([1]), type: table)
+        try receive(in: database) { (context: Database.Context) -> Void in
+            try context.insert(json: text, id: key, tag: Data([1]), type: table)
         }
         let row: Database.Row = try #require(try stored(in: database))
         #expect(try row.theirs != encoded(original))
@@ -119,8 +125,8 @@ import Versioning
     @Test func aTypeTheAppDoesNotHaveIsStoredWhole() throws {
         let database: Database = try Database()
         let text: String = #"{"id":1,"name":"Urgent","color":"red"}"#
-        try database.transaction { (connection: inout Database.Connection) -> Void in
-            try connection.insert(json: text, id: .number("1"), tag: Data([1]), type: "Label")
+        try receive(in: database) { (context: Database.Context) -> Void in
+            try context.insert(json: text, id: .number("1"), tag: Data([1]), type: "Label")
         }
         let row: Database.Row = try #require(try database.fetch(id: .number("1"), in: "Label"))
         #expect(try row.json == text)
@@ -129,8 +135,8 @@ import Versioning
     @Test func invalidJSONThrows() throws {
         let database: Database = try Database()
         #expect(throws: DecodingError.self) {
-            try database.transaction { (connection: inout Database.Connection) -> Void in
-                try connection.insert(json: #"{"id":"#, id: .number("1"), tag: Data([1]), type: "Label")
+            try receive(in: database) { (context: Database.Context) -> Void in
+                try context.insert(json: #"{"id":"#, id: .number("1"), tag: Data([1]), type: "Label")
             }
         }
     }
@@ -140,24 +146,24 @@ import Versioning
         let row: Database.Row = try Database.Row(original)
         for name: String in ["", #"Tally" ; DROP TABLE "Tally"#, "sqlite_master", "SQLITE_extra", "nul\0l"] {
             #expect(throws: DatabaseError.self) {
-                try database.transaction { (connection: inout Database.Connection) -> Void in
-                    try connection.insert(json: "{}", id: .number("1"), tag: Data([1]), type: name)
+                try receive(in: database) { (context: Database.Context) -> Void in
+                    try context.insert(json: "{}", id: .number("1"), tag: Data([1]), type: name)
                 }
             }
             #expect(throws: DatabaseError.self) {
-                try database.transaction { (connection: inout Database.Connection) -> Void in
-                    try connection.delete(id: .number("1"), tag: Data([1]), type: name)
+                try receive(in: database) { (context: Database.Context) -> Void in
+                    try context.delete(id: .number("1"), tag: Data([1]), type: name)
                 }
             }
             #expect(throws: DatabaseError.self) { try pending(type: name, in: database) }
             #expect(throws: DatabaseError.self) {
-                try database.transaction { (connection: inout Database.Connection) -> Void in
-                    try connection.insert(uploaded: row, tag: Data([1]), type: name)
+                try receive(in: database) { (context: Database.Context) -> Void in
+                    try context.insert(uploaded: row, tag: Data([1]), type: name)
                 }
             }
             #expect(throws: DatabaseError.self) {
-                try database.transaction { (connection: inout Database.Connection) -> Void in
-                    try connection.insert(failure: .recordTooLarge, id: .number("1"), type: name)
+                try receive(in: database) { (context: Database.Context) -> Void in
+                    try context.insert(failure: .recordTooLarge, id: .number("1"), type: name)
                 }
             }
         }
@@ -331,8 +337,8 @@ import Versioning
 
     @Test func aNewServerVersionClearsAFailure() throws {
         let database: Database = try synced()
-        try database.transaction { (connection: inout Database.Connection) -> Void in
-            try connection.insert(failure: .permissionDenied, id: key, type: table)
+        try receive(in: database) { (context: Database.Context) -> Void in
+            try context.insert(failure: .permissionDenied, id: key, type: table)
         }
         #expect(try stored(in: database)?.failure == .permissionDenied)
         var server: Tally = original
@@ -477,8 +483,8 @@ import Versioning
         try edit(original, in: database)
         let sent: Database.Row = try #require(try pending(in: database).first?.row)
         #expect(sent.tag == nil)
-        try database.transaction { (connection: inout Database.Connection) -> Void in
-            try connection.insert(uploaded: sent, tag: Data([1]), type: table)
+        try receive(in: database) { (context: Database.Context) -> Void in
+            try context.insert(uploaded: sent, tag: Data([1]), type: table)
         }
         let row: Database.Row = try #require(try stored(in: database))
         #expect(row.ours == nil && row.base == nil && row.tag == Data([1]))
@@ -493,8 +499,8 @@ import Versioning
         var later: Tally = original
         later.title = "Later"
         try edit(later, in: database)
-        try database.transaction { (connection: inout Database.Connection) -> Void in
-            try connection.insert(uploaded: sent, tag: Data([1]), type: table)
+        try receive(in: database) { (context: Database.Context) -> Void in
+            try context.insert(uploaded: sent, tag: Data([1]), type: table)
         }
         let row: Database.Row = try #require(try stored(in: database))
         #expect(try row.theirs == encoded(original))
@@ -507,8 +513,8 @@ import Versioning
         try database.transaction { (connection: inout Database.Connection) -> Void in try connection.erase(Tally.self, id: 1) }
         let sent: Database.Row = try #require(try pending(in: database).first?.row)
         #expect(try sent.json == nil)
-        try database.transaction { (connection: inout Database.Connection) -> Void in
-            try connection.insert(uploaded: sent, tag: Data([2]), type: table)
+        try receive(in: database) { (context: Database.Context) -> Void in
+            try context.insert(uploaded: sent, tag: Data([2]), type: table)
         }
         #expect(try stored(in: database) == nil)
     }
@@ -516,10 +522,10 @@ import Versioning
     @Test func aFailureStopsTheUpload() throws {
         let database: Database = try Database()
         try edit(original, in: database)
-        try database.transaction { (connection: inout Database.Connection) -> Void in
-            try connection.insert(failure: .recordTooLarge, id: key, type: table)
+        try receive(in: database) { (context: Database.Context) -> Void in
+            try context.insert(failure: .recordTooLarge, id: key, type: table)
             // A row that is not there is left alone.
-            try connection.insert(failure: .recordTooLarge, id: .number("2"), type: table)
+            try context.insert(failure: .recordTooLarge, id: .number("2"), type: table)
         }
         #expect(try stored(in: database)?.failure == .recordTooLarge)
         #expect(try database.fetch(id: .number("2"), in: table) == nil)
@@ -535,27 +541,25 @@ import Versioning
 
     /// The token kept for `zone`.
     func token(in zone: String?, in database: Database) throws -> Data? {
-        try database.connection.withLock { (connection: inout Database.Connection) throws -> Data? in
-            try connection.fetchToken(zone: zone)
-        }
+        try Database.Context(database).fetchToken(zone: zone)
     }
 
     @Test func tokensAreKeptPerZone() throws {
         let database: Database = try Database()
         // None yet: the table does not even exist.
         #expect(try token(in: nil, in: database) == nil)
-        try database.transaction { (connection: inout Database.Connection) -> Void in
-            try connection.insert(token: Data([1]), zone: "Notes")
-            try connection.insert(token: Data([2]))
+        try receive(in: database) { (context: Database.Context) -> Void in
+            context.insert(token: Data([1]), zone: "Notes")
+            context.insert(token: Data([2]))
         }
         #expect(try token(in: "Notes", in: database) == Data([1]))
         #expect(try token(in: nil, in: database) == Data([2]))
         #expect(try token(in: "", in: database) == Data([2]))
         #expect(try token(in: "Other", in: database) == nil)
         // A newer token replaces the older, and nil forgets it.
-        try database.transaction { (connection: inout Database.Connection) -> Void in
-            try connection.insert(token: Data([3]), zone: "Notes")
-            try connection.insert(token: nil)
+        try receive(in: database) { (context: Database.Context) -> Void in
+            context.insert(token: Data([3]), zone: "Notes")
+            context.insert(token: nil)
         }
         #expect(try token(in: "Notes", in: database) == Data([3]))
         #expect(try token(in: nil, in: database) == nil)
@@ -565,17 +569,17 @@ import Versioning
         struct Abandon: Error {}
         let database: Database = try Database()
         #expect(throws: Abandon.self) {
-            try database.transaction { (connection: inout Database.Connection) -> Void in
-                try connection.insert(json: try json(original), id: key, tag: Data([1]), type: table)
-                try connection.insert(token: Data([1]), zone: "Notes")
+            try receive(in: database) { (context: Database.Context) -> Void in
+                try context.insert(json: try json(original), id: key, tag: Data([1]), type: table)
+                context.insert(token: Data([1]), zone: "Notes")
                 throw Abandon()
             }
         }
         #expect(try stored(in: database) == nil)
         #expect(try token(in: "Notes", in: database) == nil)
-        try database.transaction { (connection: inout Database.Connection) -> Void in
-            try connection.insert(json: try json(original), id: key, tag: Data([1]), type: table)
-            try connection.insert(token: Data([1]), zone: "Notes")
+        try receive(in: database) { (context: Database.Context) -> Void in
+            try context.insert(json: try json(original), id: key, tag: Data([1]), type: table)
+            context.insert(token: Data([1]), zone: "Notes")
         }
         #expect(try stored(in: database) != nil)
         #expect(try token(in: "Notes", in: database) == Data([1]))
@@ -584,12 +588,12 @@ import Versioning
     @Test func theTokensTableIsNotATypesTable() throws {
         let database: Database = try Database()
         try edit(original, in: database)
-        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.insert(token: Data([1])) }
+        try receive(in: database) { (context: Database.Context) -> Void in context.insert(token: Data([1])) }
         // Listing every table to upload skips it, and no server record can name it.
         #expect(try pending(in: database).count == 1)
         #expect(throws: DatabaseError.self) {
-            try database.transaction { (connection: inout Database.Connection) -> Void in
-                try connection.insert(json: "{}", id: key, tag: Data([1]), type: "_tokens")
+            try receive(in: database) { (context: Database.Context) -> Void in
+                try context.insert(json: "{}", id: key, tag: Data([1]), type: "_tokens")
             }
         }
     }
@@ -600,13 +604,13 @@ import Versioning
         let database: Database = try Database()
         var second: Tally = original
         second.id = 2
-        try database.transaction { (connection: inout Database.Connection) -> Void in
-            try connection.insert(json: try json(original), id: key, tag: Data([1]), type: table)
+        try receive(in: database) { (context: Database.Context) -> Void in
+            try context.insert(json: try json(original), id: key, tag: Data([1]), type: table)
             // One bad record throws having written nothing, so a sync can skip it and keep the batch.
             do {
-                try connection.insert(json: #"{"id":"#, id: .number("3"), tag: Data([1]), type: table)
+                try context.insert(json: #"{"id":"#, id: .number("3"), tag: Data([1]), type: table)
             } catch {}
-            try connection.insert(json: try json(second), id: .number("2"), tag: Data([1]), type: table)
+            try context.insert(json: try json(second), id: .number("2"), tag: Data([1]), type: table)
         }
         #expect(try stored(in: database) != nil)
         #expect(try database.fetch(id: .number("2"), in: table) != nil)

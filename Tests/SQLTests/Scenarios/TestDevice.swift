@@ -18,11 +18,14 @@ final class TestDevice {
 
     let server: TestServer
     let database: Database
+    /// The sync adapter's own context, kept for the device's life and saved once per page, as an adapter keeps one.
+    let inbox: Database.Context
 
     /// A new device, with an empty database in memory, that syncs with `server`.
     init(_ server: TestServer) throws {
         self.server = server
         database = try Database()
+        inbox = Database.Context(database)
     }
 
     /// A new device whose database is the file at `url`, as an app's is, that syncs with `server`: only a file has
@@ -30,6 +33,7 @@ final class TestDevice {
     init(_ server: TestServer, at url: URL) throws {
         self.server = server
         database = try Database(at: url)
+        inbox = Database.Context(database)
     }
 
     // MARK: Syncing
@@ -40,23 +44,25 @@ final class TestDevice {
         try push()
     }
 
-    /// Downloads every change since this device's token, and the new token, in one transaction, as one page.
+    /// Downloads every change since this device's token, and the new token, into the device's server context, saved
+    /// as one page. A record that is not JSON throws as it arrives, and the page is rolled back whole.
     func pull() throws {
-        let token: Int = try database.transaction { (connection: inout Database.Connection) throws -> Int in
-            guard let token: Data = try connection.fetchToken() else { return 0 }
-            return TestServer.version(token)
-        }
+        let token: Int = try inbox.fetchToken().map { (token: Data) -> Int in TestServer.version(token) } ?? 0
         let page: (changes: [(key: TestServer.Key, record: TestServer.Record)], token: Int) = server.changes(since: token)
-        try database.transaction { (connection: inout Database.Connection) -> Void in
+        do {
             for change: (key: TestServer.Key, record: TestServer.Record) in page.changes {
                 let tag: Data = TestServer.tag(change.record.version)
                 if let json: String = change.record.json {
-                    try connection.insert(json: json, id: change.key.id, tag: tag, type: change.key.type)
+                    try inbox.insert(json: json, id: change.key.id, tag: tag, type: change.key.type)
                 } else {
-                    try connection.delete(id: change.key.id, tag: tag, type: change.key.type)
+                    try inbox.delete(id: change.key.id, tag: tag, type: change.key.type)
                 }
             }
-            try connection.insert(token: TestServer.tag(page.token))
+            inbox.insert(token: TestServer.tag(page.token))
+            try inbox.save()
+        } catch {
+            inbox.rollback()
+            throw error
         }
     }
 
@@ -79,27 +85,25 @@ final class TestDevice {
     /// Records the server's answers to `uploads`: a saved row is in sync, a refused one is stamped, and one that met
     /// a conflict waits for the next pull to bring the server's version to merge with.
     func confirm(_ uploads: [Upload]) throws {
-        try database.transaction { (connection: inout Database.Connection) -> Void in
-            for upload: Upload in uploads {
-                switch upload.response {
-                case .saved(let tag): try connection.insert(uploaded: upload.row, tag: tag, type: upload.type)
-                case .refused(let failure): try connection.insert(failure: failure, id: upload.row.id, type: upload.type)
-                case .conflict: break
-                }
+        for upload: Upload in uploads {
+            switch upload.response {
+            case .saved(let tag): try inbox.insert(uploaded: upload.row, tag: tag, type: upload.type)
+            case .refused(let failure): try inbox.insert(failure: failure, id: upload.row.id, type: upload.type)
+            case .conflict: break
             }
         }
+        try inbox.save()
     }
 
     /// The rows waiting to upload, oldest change first.
     func pending() throws -> [(type: String, row: Database.Row)] {
-        try database.transaction { (connection: inout Database.Connection) throws -> [(type: String, row: Database.Row)] in
-            try connection.fetchPending()
-        }
+        try inbox.fetchPending()
     }
 
     /// Forgets the change token, so the next pull receives every change again, as after a token the server expired.
     func forgetToken() throws {
-        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.insert(token: nil) }
+        inbox.insert(token: nil)
+        try inbox.save()
     }
 
     /// Forgets every registered type, as a new launch of the app does.

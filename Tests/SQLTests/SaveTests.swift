@@ -130,7 +130,9 @@ import Versioning
         }
         #expect(count("Note", in: database) == 0)
         // Nothing from the rolled-back transaction is carried into the next commit.
-        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.insert(token: Data([1])) }
+        let context: Database.Context = Database.Context(database)
+        context.insert(token: Data([1]))
+        try context.save()
         #expect(count("Note", in: database) == 0)
     }
 
@@ -143,13 +145,12 @@ import Versioning
 
     @Test func downloadsAndRemovalsMoveTheCountToo() throws {
         let database: Database = try Database()
-        try database.transaction { (connection: inout Database.Connection) -> Void in
-            try connection.insert(json: #"{"id":"n1","title":"Title","body":"","likes":0}"#, id: .string("n1"), tag: Data([1]), type: "Note")
-        }
+        let context: Database.Context = Database.Context(database)
+        try context.insert(json: #"{"id":"n1","title":"Title","body":"","likes":0}"#, id: .string("n1"), tag: Data([1]), type: "Note")
+        try context.save()
         #expect(count("Note", in: database) == 1)
-        try database.transaction { (connection: inout Database.Connection) -> Void in
-            try connection.delete(id: .string("n1"), tag: Data([2]), type: "Note")
-        }
+        try context.delete(id: .string("n1"), tag: Data([2]), type: "Note")
+        try context.save()
         #expect(try database.fetch(id: .string("n1"), in: "Note") == nil)
         #expect(count("Note", in: database) == 2)
     }

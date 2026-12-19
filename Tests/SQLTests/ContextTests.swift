@@ -1,5 +1,6 @@
 import Foundation
 @testable import SQL
+import Synchronization
 import Testing
 import Versioning
 
@@ -53,6 +54,109 @@ import Versioning
         }
         #expect(weakDatabase == nil)
         #expect(weakContext == nil)
+    }
+
+    // MARK: Receiving from a server
+
+    @Test func receivedChangesAreDraftsUntilSaved() throws {
+        let database: Database = try Database()
+        let context: Database.Context = Database.Context(database)
+        try context.insert(json: #"{"id":"n1","title":"Title","body":"","likes":0}"#, id: .string("n1"), tag: Data([1]), type: "Note")
+        context.insert(token: Data([9]))
+        // Written to the context's drafts as it arrived, and not to the database.
+        let draft: Database.Row = try #require(try context.drafts.fetch(id: .string("n1"), in: "Note"))
+        #expect(draft.tag == Data([1]))
+        #expect(draft.ours == nil && draft.base == nil)
+        #expect(try database.fetch(id: .string("n1"), in: "Note") == nil)
+
+        try context.save()
+        let stored: Database.Row = try #require(try database.fetch(id: .string("n1"), in: "Note"))
+        #expect(stored.tag == Data([1]))
+        #expect(stored.theirs == draft.theirs)
+        #expect(try context.fetchToken() == Data([9]))
+        #expect(database.changeCounts.withLock { (counts: inout [String: Int]) -> Int? in counts["Note"] } == 1)
+
+        // Saved drafts are cleared: saving again writes nothing.
+        #expect(try context.drafts.fetch(id: .string("n1"), in: "Note") == nil)
+        try context.save()
+        #expect(database.changeCounts.withLock { (counts: inout [String: Int]) -> Int? in counts["Note"] } == 1)
+    }
+
+    @Test func aLaterChangeToARecordReplacesTheDraft() throws {
+        let database: Database = try Database()
+        let context: Database.Context = Database.Context(database)
+        try context.insert(json: #"{"id":"n2","title":"Old","body":"","likes":0}"#, id: .string("n2"), tag: Data([1]), type: "Note")
+        try context.save()
+        try context.insert(json: #"{"id":"n1","title":"First","body":"","likes":0}"#, id: .string("n1"), tag: Data([1]), type: "Note")
+        try context.insert(json: #"{"id":"n1","title":"Second","body":"","likes":0}"#, id: .string("n1"), tag: Data([2]), type: "Note")
+        try context.delete(id: .string("n2"), tag: Data([3]), type: "Note")
+        try context.save()
+        let stored: Database.Row = try #require(try database.fetch(id: .string("n1"), in: "Note"))
+        #expect(stored.tag == Data([2]))
+        #expect(try JSONBDecoder().decode(Note.self, from: try #require(stored.value)).title == "Second")
+        #expect(try database.fetch(id: .string("n2"), in: "Note") == nil)
+    }
+
+    @Test func aRecordThatIsNotJSONThrowsAsItArrives() throws {
+        let database: Database = try Database()
+        let context: Database.Context = Database.Context(database)
+        try context.insert(json: #"{"id":"n1","title":"Title","body":"","likes":0}"#, id: .string("n1"), tag: Data([1]), type: "Note")
+        #expect(throws: (any Error).self) {
+            try context.insert(json: "not JSON", id: .string("n2"), tag: Data([2]), type: "Note")
+        }
+        #expect(try context.drafts.fetch(id: .string("n2"), in: "Note") == nil)
+        #expect(throws: DatabaseError.self) { try context.delete(id: .string("n3"), tag: Data([3]), type: "_tokens") }
+    }
+
+    @Test func confirmationsAndRefusalsAreDraftsUntilSaved() throws {
+        let database: Database = try Database()
+        let note: Note = Note(id: "n1", title: "Title")
+        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.write(note) }
+        let pending: Database.Row = try #require(try database.fetch(id: .string("n1"), in: "Note"))
+
+        let refusing: Database.Context = Database.Context(database)
+        try refusing.insert(failure: .recordTooLarge, id: pending.id, type: "Note")
+        #expect(try database.fetch(id: .string("n1"), in: "Note")?.failure == nil)
+        try refusing.save()
+        #expect(try database.fetch(id: .string("n1"), in: "Note")?.failure == .recordTooLarge)
+
+        let confirming: Database.Context = Database.Context(database)
+        try confirming.insert(uploaded: pending, tag: Data([1]), type: "Note")
+        #expect(try confirming.drafts.fetch(id: .string("n1"), in: "Note")?.ours == pending.ours)
+        try confirming.save()
+        let stored: Database.Row = try #require(try database.fetch(id: .string("n1"), in: "Note"))
+        #expect(stored.ours == nil)
+        #expect(stored.theirs == pending.ours)
+        #expect(stored.tag == Data([1]))
+        #expect(stored.failure == nil)
+    }
+
+    @Test func rollbackDropsEveryDraftAndToken() throws {
+        let database: Database = try Database()
+        let context: Database.Context = Database.Context(database)
+        try context.insert(json: #"{"id":"n1","title":"Title","body":"","likes":0}"#, id: .string("n1"), tag: Data([1]), type: "Note")
+        context.insert(token: Data([9]))
+        context.rollback()
+        #expect(try context.drafts.fetch(id: .string("n1"), in: "Note") == nil)
+        try context.save()
+        #expect(try database.fetch(id: .string("n1"), in: "Note") == nil)
+        #expect(try context.fetchToken() == nil)
+        // The context takes the next batch as if new.
+        try context.insert(json: #"{"id":"n2","title":"Next","body":"","likes":0}"#, id: .string("n2"), tag: Data([2]), type: "Note")
+        try context.save()
+        #expect(try database.fetch(id: .string("n2"), in: "Note") != nil)
+    }
+
+    @Test func aRefusalIsStampedOnAWaitingChange() throws {
+        let database: Database = try Database()
+        let context: Database.Context = Database.Context(database)
+        try context.insert(json: #"{"id":"n1","title":"Title","body":"","likes":0}"#, id: .string("n1"), tag: Data([1]), type: "Note")
+        try context.insert(failure: .recordTooLarge, id: .string("n1"), type: "Note")
+        let draft: Database.Row = try #require(try context.drafts.fetch(id: .string("n1"), in: "Note"))
+        #expect(draft.tag == Data([1]))
+        #expect(draft.failure == .recordTooLarge)
+        try context.save()
+        #expect(try database.fetch(id: .string("n1"), in: "Note")?.failure == .recordTooLarge)
     }
 
 #if false // Returns in milestone 4, when each context keeps its drafts on its own connection.
