@@ -113,34 +113,22 @@ extension Database {
     /// Merges `context`'s drafts and tokens into the database in one transaction, then clears them: the writer
     /// behind ``Context/save()``. Saving nothing does nothing.
     ///
-    /// Each draft is a server's change to one record, and the stored row is read once, changed by its rule, and
-    /// written once:
-    ///
-    /// | Draft | Rule |
-    /// |---|---|
-    /// | A download, `theirs` with a `tag` | It becomes `theirs`, never merging, as the type may not be known. |
-    /// | A deletion, a `tag` alone | `theirs` becomes nil, the same way. |
-    /// | A confirmation, the sent value in `ours` with a `tag` | What was sent becomes `theirs`. |
-    /// | A refusal, a `failure` | Stamped on the stored row, after any of the above. |
-    ///
-    /// A download or deletion over the stored row:
+    /// Each draft has the shape of any row and is the server's latest word on one record: its version in `theirs`,
+    /// nil for a deletion, with its `tag`, and any refusal in `failure`; `ours` and `base` stay nil. A draft of a
+    /// type registered on the database merges here, by the type's own rules, through ``Row/reconcile(as:using:)``. A
+    /// draft of any other type is stored as the server sent it, with an edit made here waiting in `ours` and the
+    /// version it was made from in `base`, and the same reconcile merges it when its type is registered. Server data
+    /// never needs a registered type.
     ///
     /// | Stored row | Outcome |
     /// |---|---|
-    /// | None, or in sync | The server's version, in sync; its schema unknown if the value changed. |
-    /// | Edited here to this same value | In sync. |
-    /// | Edited here | `theirs` moves on, and the version the edit was made from becomes `base`, or ``Row/tombstone`` for a row created here. |
-    /// | Already waiting to merge | Only `theirs` moves; `base` clears if the server went back to it. |
+    /// | None | The server's version, validated and stamped once its type is registered; nothing for a deletion. |
+    /// | In sync, or edited here to this same value | The server's version, in sync. |
+    /// | Edited here | Merged with the server's version from the version the edit was made from, now or once the type is registered; a merge that fails is stamped and waits for the app. |
     ///
-    /// A new server version clears any failure, as each was judged against the version before. A type registered on
-    /// this connection settles as it downloads: merged, validated and stamped in the same write. Any other waits as
-    /// it is until its type is registered, and an edit here waits in `ours` with the version it was made from in
-    /// `base`.
-    ///
-    /// A confirmation clears `base` and any failure, and `ours` too unless the app changed the row again while the
-    /// upload ran: then the new change waits to upload over what was sent. A confirmed deletion removes the row. A
-    /// confirmation or refusal of a row removed since does nothing. A row left with neither `ours` nor `theirs` is
-    /// removed.
+    /// An upload's confirmation is a download of what was sent: in sync, unless the app changed the row again
+    /// while the upload ran, and then that change merges over it and waits to upload. A new server version clears
+    /// any failure; a refusal is stamped after. A row left with neither `ours` nor `theirs` is removed.
     ///
     /// Each token is kept in this database's own `_tokens` table, which no type's table can be named, in the same
     /// transaction as the changes it ends; a nil token forgets its zone's.
@@ -149,61 +137,50 @@ extension Database {
     func save(_ context: Context) throws {
         // The context's lock first, then the database's, as every save takes them.
         try context.drafts.connection.withLock { (drafts: inout Connection) throws -> Void in
-            let tables: [String] = try drafts.tables()
-            var received: [(table: String, rows: [Row])] = []
-            for table: String in tables { received.append((table: table, rows: try drafts.fetch(in: table))) }
+            var received: [(table: String, drafts: [Row])] = []
+            for table: String in try drafts.tables() {
+                let waiting: [Row] = try drafts.fetch(in: table)
+                if !waiting.isEmpty { received.append((table: table, drafts: waiting)) }
+            }
             let tokens: [String: Data?] = context.tokens.withLock { (tokens: inout [String: Data?]) -> [String: Data?] in tokens }
-            guard received.contains(where: { (entry: (table: String, rows: [Row])) -> Bool in !entry.rows.isEmpty }) || !tokens.isEmpty else { return }
+            guard !received.isEmpty || !tokens.isEmpty else { return }
 
             try transaction { (connection: inout Connection) throws -> Void in
-                for (table, rows) in received {
-                    // A type registered on this connection settles as it downloads.
+                for (table, waiting) in received {
+                    // A type registered on this connection merges now. Any other is stored as the server sent it, and
+                    // merges when its type is registered.
                     let schema: Schema? = connection.schemas.values.first { (schema: Schema) -> Bool in schema.table == table }
-                    for draft: Row in rows {
+                    for draft: Row in waiting {
                         let stored: Row? = try connection.fetch(id: draft.id, in: table)
                         var written: Row? = stored
-
-                        if let tag: Data = draft.tag, draft.ours != nil {
-                            // A confirmation: what was sent, or nil for a deletion, is the server's version now.
-                            if var confirmed: Row = stored {
-                                let sent: Data? = draft.value
-                                if confirmed.value == sent { confirmed.ours = nil }
-                                confirmed.theirs = sent
-                                confirmed.base = nil
-                                confirmed.tag = tag
-                                confirmed.failure = nil
-                                written = confirmed
-                            }
-                        } else if let tag: Data = draft.tag {
-                            // A download, or a deletion when `theirs` is nil. Never merges.
+                        if let tag: Data = draft.tag {
                             let theirs: Data? = draft.theirs
-                            if let stored {
-                                var updated: Row = stored
-                                updated.theirs = theirs
-                                updated.tag = tag
-                                if theirs != stored.theirs { updated.failure = nil }
-                                if stored.ours == nil || stored.value == theirs {
-                                    // In sync, or this device made the same change: the server's version is the value.
-                                    updated.ours = nil
-                                    updated.base = nil
-                                    if updated.value != stored.value { updated.schema = nil }
-                                } else if let base: Data = stored.base {
+                            if var row: Row = stored {
+                                if theirs != row.theirs { row.failure = nil }
+                                if row.ours == nil || row.value == theirs {
+                                    // Nothing waiting here, or this device made the same change: the server's
+                                    // version is the value.
+                                    row.ours = nil
+                                    row.base = nil
+                                } else if let base: Data = row.base {
                                     // Already waiting to merge from `base`: only the server's side moves, unless it
                                     // went back to `base`.
-                                    if theirs == (base == Row.tombstone ? nil : base) { updated.base = nil }
-                                } else if theirs != stored.theirs {
-                                    // An edit made from the previous server version, or from nothing, which is now
-                                    // the merge's ancestor.
-                                    updated.base = stored.theirs ?? Row.tombstone
+                                    if theirs == (base == Row.tombstone ? nil : base) { row.base = nil }
+                                } else if theirs != row.theirs {
+                                    // An edit waits here, made from the server version before this one, or from
+                                    // nothing: the merge's ancestor.
+                                    row.base = row.theirs ?? Row.tombstone
                                 }
+                                row.theirs = theirs
+                                row.tag = tag
+                                if row.value != stored?.value { row.schema = nil }
                                 // A row still settled, such as the same version again under a new tag, needs no
                                 // decoding.
-                                if let schema, updated.schema != schema.id || updated.failure != nil || updated.base != nil {
-                                    updated.reconcile(as: schema.type, using: schema)
+                                if let schema, row.schema != schema.id || row.failure != nil || row.base != nil {
+                                    row.reconcile(as: schema.type, using: schema)
                                 }
-                                written = updated
+                                written = row
                             } else if let theirs {
-                                // Nothing here: the server's version as it is. A deletion of nothing writes nothing.
                                 var new: Row = Row(id: draft.id, schema: nil, modified: Date(), theirs: theirs, tag: tag)
                                 if let schema { new.reconcile(as: schema.type, using: schema) }
                                 written = new

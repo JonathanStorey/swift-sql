@@ -33,13 +33,12 @@ extension Database {
         unowned let container: Database
         /// The container, held strongly, for a context made with ``init(_:)``; nil for the main context.
         private let owner: Database?
-        /// The changes waiting for ``save()``: one row per record, in one table per type, in a private database in
-        /// memory, so a draft is written the moment it arrives and ``Database/save(_:)`` reads them straight from it.
+        /// The changes waiting for ``save()``: rows of the same shape as the database's, one table per type, in a
+        /// private database in memory, written the moment they arrive and read by ``Database/save(_:)``.
         ///
-        /// A server's change is a row with no base. A download holds the server's version in `theirs`, with its `tag`;
-        /// a deletion holds only the `tag`. An upload confirmation holds what was sent in `ours`, or ``Row/tombstone``
-        /// for a deletion, with the new `tag`. A refusal holds the `failure`. A later change to the same record
-        /// replaces an earlier one, except a refusal, which is stamped on whatever waits.
+        /// A server's change holds its version in `theirs`, nil for a deletion, with its `tag`, and any refusal in
+        /// `failure`; `ours` and `base` stay nil. An upload's confirmation is a download of what was sent. A later
+        /// version of a record replaces the earlier one, and a refusal is stamped on whatever waits.
         let drafts: Database
         /// The change tokens waiting for ``save()``, keyed by zone, `""` for none; a nil token forgets that zone's.
         let tokens: Mutex<[String: Data?]> = Mutex([:])
@@ -122,7 +121,8 @@ extension Database.Context {
 
     /// Receives the server's version of the record with `id` in `type`'s table, as JSON, with the server's `tag`,
     /// such as an ETag or `CKRecord` system fields, sent back with the next upload. It is written to the drafts now,
-    /// as JSONB converted without a type so no field is dropped, and saved by the receive rules: it never merges.
+    /// as JSONB converted without a type so no field is dropped, in `theirs`. On save it merges with any edit made
+    /// here, now if its type is registered, otherwise once it is.
     ///
     ///     try context.insert(json: text, id: .string(recordName), tag: systemFields, type: "Person")
     ///
@@ -136,9 +136,9 @@ extension Database.Context {
         try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in try drafts.insert(draft, into: type) }
     }
 
-    /// Receives the server's deletion of the record with `id` in `type`'s table, with the server's `tag`. On save it
-    /// is saved by the receive rules: a row with no edit here, or one deleted here too, is removed, and an edit made
-    /// here waits to merge, which stamps ``Database/Failure/deletedOnServer`` so the app can restore it or let it go.
+    /// Receives the server's deletion of the record with `id` in `type`'s table, with the server's `tag`. On save a
+    /// row with no edit here, or one deleted here too, is removed, and an edit made here merges against the deletion,
+    /// which stamps ``Database/Failure/deletedOnServer`` so the app can restore it or let it go.
     /// - Throws: A ``DatabaseError`` for a table name that is empty, holds a double quote, or begins with `sqlite_` or `_`.
     func delete(id: Database.Row.ID, tag: Data, type: String) throws {
         try validate(type)
@@ -147,12 +147,12 @@ extension Database.Context {
     }
 
     /// Receives the server's answer that it saved `row`, as ``fetchPending(type:limit:)`` returned it, under `tag`.
-    /// On save what was sent becomes the server's version, in sync unless the app changed the row again while the
-    /// upload ran.
+    /// It is a download of what was sent: on save the row is in sync, unless the app changed it again while the
+    /// upload ran, and then that change merges over it and waits to upload.
     /// - Throws: A ``DatabaseError`` for a table name that is empty, holds a double quote, or begins with `sqlite_` or `_`.
     func insert(uploaded row: Database.Row, tag: Data, type: String) throws {
         try validate(type)
-        let draft: Database.Row = Database.Row(id: row.id, schema: nil, modified: Date(), ours: row.value ?? Database.Row.tombstone, tag: tag)
+        let draft: Database.Row = Database.Row(id: row.id, schema: nil, modified: Date(), theirs: row.value, tag: tag)
         try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in try drafts.insert(draft, into: type) }
     }
 

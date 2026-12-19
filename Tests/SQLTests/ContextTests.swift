@@ -122,7 +122,7 @@ import Versioning
 
         let confirming: Database.Context = Database.Context(database)
         try confirming.insert(uploaded: pending, tag: Data([1]), type: "Note")
-        #expect(try confirming.drafts.fetch(id: .string("n1"), in: "Note")?.ours == pending.ours)
+        #expect(try confirming.drafts.fetch(id: .string("n1"), in: "Note")?.theirs == pending.ours)
         try confirming.save()
         let stored: Database.Row = try #require(try database.fetch(id: .string("n1"), in: "Note"))
         #expect(stored.ours == nil)
