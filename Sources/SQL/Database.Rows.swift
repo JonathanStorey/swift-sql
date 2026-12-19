@@ -3,9 +3,9 @@ import SQLite3
 #else
 import CSQLite
 #endif
-public import Foundation
+import Foundation
 import Synchronization
-public import Versioning
+import Versioning
 
 extension Database {
     /// The table that holds values of `type`: its name as Swift writes it, without the module, so nested types
