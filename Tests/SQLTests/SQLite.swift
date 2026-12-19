@@ -6,6 +6,7 @@ import CSQLite
 import Foundation
 @testable import SQL
 import Synchronization
+import Versioning
 
 /// A private in-memory SQLite connection: the referee for the JSONB tests and the baseline for the benchmarks.
 final class SQLite {
@@ -101,5 +102,40 @@ extension Database.Row {
         theirs = ours
         ours = nil
         self.tag = tag
+    }
+}
+
+extension Database.Connection {
+    /// Writes `value` as an app's edit, by the merge a context's save makes: a draft that checked out exactly what is
+    /// stored, as the lock is held. The tests' stand-in for the typed insert, until contexts save again.
+    mutating func write<T: Codable & Identifiable & SendableMetatype>(_ value: T) throws where T.ID: Encodable {
+        let schema: Database.Schema = try schema(for: T.self)
+        var draft: Database.Row = Database.Row(id: try Database.Row.ID(id: value.id), schema: schema.id, modified: Date(), ours: try JSONBEncoder().encode(value))
+        let stored: Database.Row? = try fetch(id: draft.id, in: schema.table)
+        draft.theirs = stored?.value
+        try merge(draft, over: stored, into: schema.table, using: schema)
+    }
+
+    /// Deletes the value of `type` with `id` as an app's edit, a tombstone merged as ``write(_:)`` merges a value.
+    mutating func erase<T: Codable & Identifiable & SendableMetatype>(_ type: T.Type, id: T.ID) throws where T.ID: Encodable {
+        let schema: Database.Schema = try schema(for: type)
+        var tombstone: Database.Row = Database.Row(id: try Database.Row.ID(id: id), schema: schema.id, modified: Date(), ours: Database.Row.tombstone)
+        let stored: Database.Row? = try fetch(id: tombstone.id, in: schema.table)
+        tombstone.theirs = stored?.value
+        try merge(tombstone, over: stored, into: schema.table, using: schema)
+    }
+
+    /// The value of `type` with `id`, its row settled by ``Database/Row/reconcile(as:using:)`` and written when that
+    /// changed it. The tests' stand-in for the typed fetch, until contexts read again.
+    mutating func read<T: Codable & Identifiable & SendableMetatype>(_ type: T.Type, id: T.ID) throws -> T? where T.ID: Encodable {
+        let schema: Database.Schema = try schema(for: type)
+        guard let stored: Database.Row = try fetch(id: try Database.Row.ID(id: id), in: schema.table) else { return nil }
+        var settled: Database.Row = stored
+        let value: T? = settled.reconcile(as: type, using: schema)
+        guard settled != stored else { return value }
+        // A merge of two deletions leaves nothing to keep.
+        if settled.ours == nil && settled.theirs == nil { _ = try remove(id: settled.id, from: schema.table) }
+        else { try insert(settled, into: schema.table) }
+        return value
     }
 }

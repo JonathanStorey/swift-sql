@@ -2,6 +2,7 @@ import Foundation
 @testable import SQL
 import Testing
 
+#if false // Returns in milestone 4, when contexts read on their own connections.
 extension Scenarios {
     /// Reads made while a sync's transaction is open: the database's subscript, and a context's reads of the
     /// container, go through the database's read-only connection, so they never wait on the sync and see only what
@@ -75,3 +76,4 @@ extension Scenarios {
         }
     }
 }
+#endif

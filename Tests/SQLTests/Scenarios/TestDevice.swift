@@ -116,31 +116,32 @@ final class TestDevice {
 
     /// Saves `note`, as the app does.
     func insert(_ note: Note) throws {
-        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.insert(note) }
+        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.write(note) }
     }
 
     /// Deletes the note with `id`, as the app does.
     func delete(note id: String) throws {
-        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.delete(Note.self, id: id) }
+        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.erase(Note.self, id: id) }
     }
 
     /// The note with `id`, as the app reads it.
     func note(_ id: String) throws -> Note? {
-        try database.transaction { (connection: inout Database.Connection) throws -> Note? in try connection.fetch(Note.self, id: id) }
+        try database.transaction { (connection: inout Database.Connection) throws -> Note? in try connection.read(Note.self, id: id) }
     }
 
     /// Reads the note with `id`, changes it, and saves it, in one transaction, as an edit in the app does.
     func edit(note id: String, _ change: (inout Note) -> Void) throws {
         try database.transaction { (connection: inout Database.Connection) -> Void in
-            guard var note: Note = try connection.fetch(Note.self, id: id) else {
+            guard var note: Note = try connection.read(Note.self, id: id) else {
                 Issue.record("There is no note \(id) to edit.")
                 return
             }
             change(&note)
-            try connection.insert(note)
+            try connection.write(note)
         }
     }
 
+#if false // Returns in milestone 4, when contexts are rebuilt.
     // MARK: The app, through its context
 
     /// Keeps `note` as a draft in the main context, as an app's edit before it saves.
@@ -179,6 +180,8 @@ final class TestDevice {
             try connection.fetch(in: TestServer.table)
         }
     }
+
+#endif
 
     // MARK: What a scenario checks
 

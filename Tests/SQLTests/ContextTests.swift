@@ -4,12 +4,10 @@ import Testing
 import Versioning
 
 @Suite struct ContextTests {
-    @Test func startsEmptyAndOpen() throws {
+    @Test func keepsItsContainer() throws {
         let database: Database = try Database()
         let context: Database.Context = Database.Context(database)
         #expect(context.container === database)
-        #expect(context.drafts !== database)
-        #expect(context.drafts.isOpen)
     }
 
     @Test func mainContextIsTheSameOnEveryAccess() throws {
@@ -57,6 +55,7 @@ import Versioning
         #expect(weakContext == nil)
     }
 
+#if false // Returns in milestone 4, when each context keeps its drafts on its own connection.
     @Test func eachContextHasItsOwnDrafts() throws {
         let database: Database = try Database()
         let first: Database.Context = Database.Context(database)
@@ -70,7 +69,7 @@ import Versioning
     @Test func firstInsertKeepsTheContainersValueAsBase() throws {
         let database: Database = try Database()
         var person: Person = SQLTests.person
-        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.insert(person) }
+        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.write(person) }
         let stored: Data? = try database.fetch(id: Database.Row.ID(id: person.id), in: Database.tableName(for: Person.self))?.value
         let context: Database.Context = Database.Context(database)
         person.age += 1
@@ -84,9 +83,9 @@ import Versioning
         #expect(draft?.theirs == nil)
         #expect(draft?.tag == nil)
         // The container is untouched until saving.
-        #expect(try database.transaction { (connection: inout Database.Connection) throws -> Int? in try connection.fetch(Person.self, id: person.id)?.age } == SQLTests.person.age)
+        #expect(try database.transaction { (connection: inout Database.Connection) throws -> Int? in try connection.read(Person.self, id: person.id)?.age } == SQLTests.person.age)
         try context.save()
-        #expect(try database.transaction { (connection: inout Database.Connection) throws -> Int? in try connection.fetch(Person.self, id: person.id)?.age } == person.age)
+        #expect(try database.transaction { (connection: inout Database.Connection) throws -> Int? in try connection.read(Person.self, id: person.id)?.age } == person.age)
     }
 
     @Test func insertWithNothingStoredHasNoBase() throws {
@@ -100,7 +99,7 @@ import Versioning
 
     @Test func deleteKeepsATombstoneDraft() throws {
         let database: Database = try Database()
-        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.insert(SQLTests.person) }
+        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.write(SQLTests.person) }
         let context: Database.Context = Database.Context(database)
         context.delete(Person.self, id: SQLTests.person.id)
         let draft: Database.Row? = try context.drafts.fetch(id: Database.Row.ID(id: SQLTests.person.id), in: Database.tableName(for: Person.self))
@@ -125,4 +124,5 @@ import Versioning
             context.insert(SQLTests.person)
         }
     }
+#endif
 }

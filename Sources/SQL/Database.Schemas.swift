@@ -7,7 +7,7 @@ extension Database {
     ///
     /// The id is kept beside the schema because `JSONSchema.id` writes and hashes the whole schema on every access.
     /// The merge records the type's `Mergeable` values and `Identifiable` elements once, so each merge of its rows
-    /// follows them at no extra cost. `select` is the SQL that reads one row by id, built once so a typed fetch only
+    /// follows them at no extra cost. `select` is the SQL that reads one row by id, built once so a read only
     /// hashes it to find its kept statement.
     typealias Schema = (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type, merge: DefaultMerge<JSONRepresentation>, select: String)
 
@@ -39,14 +39,13 @@ extension Database.Connection {
     /// ``Database/Row/reconcile(as:using:)``. When nothing has changed since the last launch, that is one pass over
     /// the table that decodes and writes nothing.
     ///
-    /// A type is registered anyway the first time it is fetched, inserted, or deleted, so registering is never
-    /// required, and registering again does nothing. Register the types an app syncs at launch, before the first
-    /// download, so every download settles as it arrives.
+    /// Registering again does nothing. Register the types an app syncs at launch, before the first download, so every
+    /// download settles as it arrives.
     ///
-    /// A type whose schema cannot be inferred is a programmer error and traps, as it does when inserting. Stored enums
+    /// A type whose schema cannot be inferred is a programmer error and traps. Stored enums
     /// must be raw-value enums that conform to `CaseIterable`, and dictionaries must be keyed by `String`.
     /// - Throws: A database error, so the transaction rolls back and the types stay unregistered.
-    public mutating func register<each T: Codable & SendableMetatype>(_ types: repeat (each T).Type) throws {
+    mutating func register<each T: Codable & SendableMetatype>(_ types: repeat (each T).Type) throws {
         for type in repeat each types {
             _ = try schema(for: type)
         }

@@ -36,7 +36,7 @@ extension Database.Row {
     ///     let written: Database.Row? = try stored.merging(draft, using: schema)   // nil: nothing to write
     ///
     /// Ours is the draft's ``status``. Theirs is measured here against the version the app checked out, the draft's
-    /// `base`, or its `theirs` when it has none, as a typed insert hands it over, because this row's own ``status`` is measured against the server's version instead. Each pair has
+    /// `base`, or its `theirs` when it has none, as a write of the stored row hands it over, because this row's own ``status`` is measured against the server's version instead. Each pair has
     /// one outcome:
     ///
     /// | Ours | Theirs | Outcome |
@@ -171,7 +171,7 @@ extension Database.Row {
     ///     let person: Person? = settled.reconcile(as: Person.self, using: schema)
     ///     if settled != stored { try connection.insert(settled, into: schema.table) }
     ///
-    /// It only changes the row, never throws, and touches no database, so registering a type, a typed fetch, and a
+    /// It only changes the row, never throws, and touches no database, so registering a type, a read, and a
     /// download all settle a row the same way:
     /// 1. A merge the server left waiting, ``needsMerge``, is settled by the type's merge, this device winning each
     ///    conflict. A merge that fails is stamped on the row, which keeps this device's version.

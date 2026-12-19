@@ -47,7 +47,7 @@ import Versioning
 
     /// Writes `value` here, as the app does.
     func edit(_ value: Tally, in database: Database) throws {
-        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.insert(value) }
+        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.write(value) }
     }
 
     /// Forgets the types registered on `database`'s connection, as a new launch does, so a download stays as it is
@@ -58,7 +58,7 @@ import Versioning
 
     /// The typed fetch of tally 1.
     func fetch(in database: Database) throws -> Tally? {
-        try database.connection.withLock { (connection: inout Database.Connection) throws -> Tally? in try connection.fetch(Tally.self, id: 1) }
+        try database.connection.withLock { (connection: inout Database.Connection) throws -> Tally? in try connection.read(Tally.self, id: 1) }
     }
 
     /// The stored row of tally 1.
@@ -265,7 +265,7 @@ import Versioning
 
     @Test func aServerDeletionOfARowDeletedHereRemovesIt() throws {
         let database: Database = try synced()
-        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.delete(Tally.self, id: 1) }
+        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.erase(Tally.self, id: 1) }
         #expect(try stored(in: database)?.ours == Database.Row.tombstone)
         try download(nil, tag: 2, in: database)
         #expect(try stored(in: database) == nil)
@@ -301,13 +301,13 @@ import Versioning
 
     @Test func deletingAgainOverALocalMergeConflictDeletes() throws {
         let database: Database = try synced()
-        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.delete(Tally.self, id: 1) }
+        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.erase(Tally.self, id: 1) }
         var server: Tally = original
         server.title = "Server"
         try download(server, tag: 2, in: database)
         #expect(try stored(in: database)?.failure == .localMergeConflict)
         // The app deletes again: the deletion wins, and waits to upload over the server's version.
-        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.delete(Tally.self, id: 1) }
+        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.erase(Tally.self, id: 1) }
         let row: Database.Row = try #require(try stored(in: database))
         #expect(row.ours == Database.Row.tombstone && row.base == nil && row.failure == nil)
         #expect(try row.theirs == encoded(server) && row.tag == Data([2]))
@@ -378,7 +378,7 @@ import Versioning
 
     @Test func fetchStampsADeletionHereAgainstAnEditThere() throws {
         let database: Database = try synced()
-        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.delete(Tally.self, id: 1) }
+        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.erase(Tally.self, id: 1) }
         var server: Tally = original
         server.title = "Server"
         try download(server, tag: 2, in: database)
@@ -464,7 +464,7 @@ import Versioning
 
     @Test func pendingSkipsAFailedMerge() throws {
         let database: Database = try synced()
-        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.delete(Tally.self, id: 1) }
+        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.erase(Tally.self, id: 1) }
         var server: Tally = original
         server.title = "Server"
         try download(server, tag: 2, in: database)
@@ -504,7 +504,7 @@ import Versioning
 
     @Test func aConfirmedDeletionRemovesTheRow() throws {
         let database: Database = try synced()
-        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.delete(Tally.self, id: 1) }
+        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.erase(Tally.self, id: 1) }
         let sent: Database.Row = try #require(try pending(in: database).first?.row)
         #expect(try sent.json == nil)
         try database.transaction { (connection: inout Database.Connection) -> Void in
