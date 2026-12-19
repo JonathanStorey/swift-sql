@@ -113,7 +113,7 @@ final class TestDevice {
 
     /// Registers ``Note``, as an app does at launch.
     func register() throws {
-        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.register(Note.self) }
+        try database.register(Note.self)
     }
 
     // MARK: The app

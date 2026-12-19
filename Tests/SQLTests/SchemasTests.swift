@@ -60,17 +60,36 @@ struct Counter: Codable, Equatable, Identifiable {
         struct Shelf: Codable { var name: String }
         struct Bin: Codable { var count: Int }
         let database: Database = try Database()
-        try database.transaction { (connection: inout Database.Connection) -> Void in
-            try connection.register(Shelf.self, Bin.self)
-            // Registering again does nothing.
-            try connection.register(Shelf.self)
-        }
+        try database.register(Shelf.self, Bin.self)
+        // Registering again does nothing.
+        try database.register(Shelf.self)
         let kept: [ObjectIdentifier: Database.Schema] = registered(in: database)
         #expect(kept.count == 2)
         #expect(kept[ObjectIdentifier(Shelf.self)]?.table == Database.tableName(for: Shelf.self))
         #expect(kept[ObjectIdentifier(Bin.self)]?.table == Database.tableName(for: Bin.self))
         // Another database knows nothing of them.
         #expect(registered(in: try Database()).isEmpty)
+    }
+
+    @Test func registeringIsOptional() throws {
+        let database: Database = try Database()
+        let table: String = Database.tableName(for: Counter.self)
+        // Downloaded before anything registered Counter: stored as the server sent it.
+        let inbox: Database.Context = Database.Context(database)
+        try inbox.insert(json: #"{"id":1,"views":3}"#, id: .number("1"), tag: Data([1]), type: table)
+        try inbox.save()
+        #expect(registered(in: database).isEmpty)
+
+        // A context reads it settled in memory, and saving an edit registers the type.
+        let context: Database.Context = Database.Context(database)
+        #expect(try context.fetch(Counter.self, id: 1) == Counter(id: 1, views: Counter.Views(rawValue: 3)))
+        #expect(registered(in: database).isEmpty)
+        context.insert(Counter(id: 1, views: Counter.Views(rawValue: 4)))
+        try context.save()
+        #expect(registered(in: database)[ObjectIdentifier(Counter.self)] != nil)
+        let stored: Database.Row = try #require(try database.fetch(id: .number("1"), in: table))
+        #expect(try stored.decode(Counter.self).views.rawValue == 4)
+        #expect(stored.needsUpload)
     }
 
     @Test func firstUseRegisters() throws {
@@ -85,7 +104,7 @@ struct Counter: Codable, Equatable, Identifiable {
         let database: Database = try Database()
         #expect(throws: Abandon.self) {
             try database.transaction { (connection: inout Database.Connection) -> Void in
-                try connection.register(Person.self)
+                _ = try connection.schema(for: Person.self)
                 throw Abandon()
             }
         }
@@ -111,7 +130,7 @@ struct Counter: Codable, Equatable, Identifiable {
         let settled: Database.Row = Database.Row(id: .number("4"), schema: schema, modified: Date(timeIntervalSince1970: 1), theirs: try encoded(7), tag: Data([1]))
         for row: Database.Row in [unstamped, waiting, unreadable, settled] { try database.insert(row, into: table) }
 
-        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.register(Counter.self) }
+        try database.register(Counter.self)
 
         // Validated and stamped.
         #expect(try database.fetch(id: .number("1"), in: table)?.schema == schema)
