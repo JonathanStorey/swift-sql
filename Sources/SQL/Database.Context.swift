@@ -265,14 +265,16 @@ extension Database.Context {
                 rebased.withLock { (rebased: inout [String: Int]) -> Void in rebased[schema.table] = count }
             }
 
-            // The draft, decoded in place where SQLite holds it, with nothing copied out.
-            let drafted: T?? = try drafts.withRow(id: key, in: schema.table) { (statement: OpaquePointer) -> T? in
-                let size: Int = Int(sqlite3_column_bytes(statement, 3))
-                guard let bytes: UnsafeRawPointer = sqlite3_column_blob(statement, 3),
-                      !(size == 1 && bytes.load(as: UInt8.self) == 0) else { return nil }   // no value, or a tombstone
-                return try? JSONBDecoder().decode(type, from: UnsafeRawBufferPointer(start: bytes, count: size))
+            // The draft's value only, copied once out of SQLite. Decoding it in place would return a value from
+            // inside the drafts' lock, which Swift cannot prove safe to send out of it.
+            let drafted: Data?? = try drafts.withRow(id: key, in: schema.table) { (statement: OpaquePointer) -> Data? in
+                guard let bytes: UnsafeRawPointer = sqlite3_column_blob(statement, 3) else { return nil }
+                return Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, 3)))
             }
-            if let drafted { return drafted }
+            if let drafted {
+                guard let ours: Data = drafted, ours != Database.Row.tombstone else { return nil }
+                return try? JSONBDecoder().decode(type, from: ours)
+            }
             // No draft: the container's value, settled in memory, never written.
             var stored: Database.Row? = try self.stored(id: key, in: schema.table, drafts: &drafts)
             return stored?.reconcile(as: type, using: schema)
