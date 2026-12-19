@@ -4,6 +4,7 @@ import SQLite3
 import CSQLite
 #endif
 import Foundation
+import Synchronization
 @testable import SQL
 import Testing
 
