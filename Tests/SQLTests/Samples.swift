@@ -120,7 +120,7 @@ var everything: Everything {
     )
 }
 
-/// A rich model with the Swift and Foundation types apps commonly store: raw-value enums, a `RawRepresentable`
+/// A rich value with the Swift and Foundation types apps commonly store: raw-value enums, a `RawRepresentable`
 /// struct, nested structs and dictionaries, sets, and optionals.
 ///
 /// Stored enums are raw-value and `CaseIterable`, so their schema lists every case. Enums with associated values,

@@ -4,7 +4,7 @@ import Synchronization
 import Testing
 import Versioning
 
-/// Rows and models stored whole: every column, and the Swift and Foundation types apps commonly store.
+/// Rows and values stored whole: every column, and the Swift and Foundation types apps commonly store.
 @Suite struct InsertTests {
     @Test func failureIsStoredByName() throws {
         let database: Database = try Database()

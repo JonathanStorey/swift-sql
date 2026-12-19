@@ -26,28 +26,28 @@ import Versioning
     let table: String = Database.tableName(for: Tally.self)
     let key: Database.Row.ID = .number("1")
 
-    /// The JSON text a server would hand back for `model`: this app's own JSONB as text.
-    func json<T: Encodable>(_ model: T) throws -> String {
-        try JSONBDecoder().decode(JSONRepresentation.self, from: JSONBEncoder().encode(model)).description
+    /// The JSON text a server would hand back for `value`: this app's own JSONB as text.
+    func json<T: Encodable>(_ value: T) throws -> String {
+        try JSONBDecoder().decode(JSONRepresentation.self, from: JSONBEncoder().encode(value)).description
     }
 
-    /// The JSONB of `model`.
-    func encoded<T: Encodable>(_ model: T) throws -> Data { try JSONBEncoder().encode(model) }
+    /// The JSONB of `value`.
+    func encoded<T: Encodable>(_ value: T) throws -> Data { try JSONBEncoder().encode(value) }
 
-    /// Downloads `model` as the server's version with `tag`, or the server's deletion for nil.
-    func download(_ model: Tally?, tag: UInt8, in database: Database) throws {
+    /// Downloads `value` as the server's version with `tag`, or the server's deletion for nil.
+    func download(_ value: Tally?, tag: UInt8, in database: Database) throws {
         try database.transaction { (connection: inout Database.Connection) -> Void in
-            if let model {
-                try connection.insert(json: try json(model), id: .number(String(model.id)), tag: Data([tag]), type: table)
+            if let value {
+                try connection.insert(json: try json(value), id: .number(String(value.id)), tag: Data([tag]), type: table)
             } else {
                 try connection.delete(id: key, tag: Data([tag]), type: table)
             }
         }
     }
 
-    /// Writes `model` here, as the app does.
-    func edit(_ model: Tally, in database: Database) throws {
-        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.insert(model) }
+    /// Writes `value` here, as the app does.
+    func edit(_ value: Tally, in database: Database) throws {
+        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.insert(value) }
     }
 
     /// Forgets the types registered on `database`'s connection, as a new launch does, so a download stays as it is
@@ -524,7 +524,7 @@ import Versioning
         #expect(try stored(in: database)?.failure == .recordTooLarge)
         #expect(try database.fetch(id: .number("2"), in: table) == nil)
         #expect(try pending(in: database).isEmpty)
-        // Writing the model again clears it.
+        // Writing the value again clears it.
         var edited: Tally = original
         edited.title = "Smaller"
         try edit(edited, in: database)

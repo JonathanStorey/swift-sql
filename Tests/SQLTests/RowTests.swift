@@ -5,17 +5,17 @@ import Versioning
 
 @Suite struct RowTests {
     @Test func fromModel() throws {
-        let model: Person = SQLTests.person
+        let value: Person = SQLTests.person
         let before: Date = Date()
-        let row: Database.Row = try Database.Row(model)
+        let row: Database.Row = try Database.Row(value)
         #expect(row.id == .string("E621E1F8-C36C-495A-93FC-0C247A3E6E5F"))
         #expect(row.schema == nil)
         #expect(row.modified >= before && row.modified <= Date())
         #expect(row.failure == nil)
-        #expect(try row.ours == JSONBEncoder().encode(model))
+        #expect(try row.ours == JSONBEncoder().encode(value))
         #expect(row.theirs == nil && row.base == nil)
         #expect(row.tag == nil)
-        #expect(try row.decode(Person.self) == model)
+        #expect(try row.decode(Person.self) == value)
     }
 
     @Test func idIsTheJSONScalar() throws {

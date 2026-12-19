@@ -25,6 +25,13 @@ final class TestDevice {
         database = try Database()
     }
 
+    /// A new device whose database is the file at `url`, as an app's is, that syncs with `server`: only a file has
+    /// a reader, so only here do the database's subscript and a context's reads not wait on a transaction.
+    init(_ server: TestServer, at url: URL) throws {
+        self.server = server
+        database = try Database(at: url)
+    }
+
     // MARK: Syncing
 
     /// Pulls, then pushes, as a sync adapter does.
@@ -131,6 +138,45 @@ final class TestDevice {
             }
             change(&note)
             try connection.insert(note)
+        }
+    }
+
+    // MARK: The app, through its context
+
+    /// Keeps `note` as a draft in the main context, as an app's edit before it saves.
+    func draft(_ note: Note) {
+        database.mainContext.insert(note)
+    }
+
+    /// Keeps the deletion of the note with `id` as a draft in the main context.
+    func draftDeletion(of id: String) {
+        database.mainContext.delete(Note.self, id: id)
+    }
+
+    /// The note with `id` as the app reads it through the main context: its draft, or the database's.
+    func draft(note id: String) throws -> Note? {
+        try database.mainContext.fetch(Note.self, id: id)
+    }
+
+    /// Reads the note with `id` through the main context, changes it, and keeps it as a draft.
+    func draftEdit(note id: String, _ change: (inout Note) -> Void) throws {
+        guard var note: Note = try draft(note: id) else {
+            Issue.record("There is no note \(id) to edit.")
+            return
+        }
+        change(&note)
+        draft(note)
+    }
+
+    /// Saves the main context's drafts into the database.
+    func save() throws {
+        try database.mainContext.save()
+    }
+
+    /// Every draft row of notes in the main context.
+    func drafts() throws -> [Database.Row] {
+        try database.mainContext.drafts.connection.withLock { (connection: inout Database.Connection) throws -> [Database.Row] in
+            try connection.fetch(in: TestServer.table)
         }
     }
 

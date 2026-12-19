@@ -63,7 +63,7 @@ struct Benchmarks {
 
     /// Times typed inserts per row, best of ten runs of 1,000 rows each in one `transaction(_:)`, as a save or a
     /// server batch writes them, on a table that grows as a running app's does:
-    /// - new models, with nothing stored;
+    /// - new values, with nothing stored;
     /// - an edit of each, which reads the stored row, merges, and replaces it.
     @Test func batchPerson() throws {
         let database: Database = try Database()
@@ -96,7 +96,7 @@ struct Benchmarks {
         }
         print("""
             Batch Person, per row of \(count) in one transaction
-              New models           \(perRow(batchNew)) ns
+              New values           \(perRow(batchNew)) ns
               Edits                \(perRow(batchEdits)) ns
             """)
     }
@@ -146,6 +146,21 @@ struct Benchmarks {
         let decode: Double = try nanoseconds(20) {
             for value: Data in values { sink &+= try JSONBDecoder().decode(Person.self, from: value).age }
         } / Double(count)
+        // The subscript, each read on its own: in memory through the writer, on a file through the reader.
+        let subscripted: Double = try nanoseconds(20) {
+            for id: UUID in ids { sink &+= database[Person.self, id: id]?.age ?? 0 }
+        } / Double(count)
+        let path: String = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).sqlite").path(percentEncoded: false)
+        defer {
+            for suffix: String in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: path + suffix) }
+        }
+        let file: Database = try Database(at: URL(filePath: path))
+        try file.transaction { (connection: inout Database.Connection) -> Void in
+            for person: Person in people { try connection.insert(person) }
+        }
+        let read: Double = try nanoseconds(20) {
+            for id: UUID in ids { sink &+= file[Person.self, id: id]?.age ?? 0 }
+        } / Double(count)
         let schema: Double = try database.connection.withLock { (connection: inout Database.Connection) throws -> Double in
             try nanoseconds(100_000) { sink &+= try connection.schema(for: Person.self).table.utf8.count }
         }
@@ -167,6 +182,9 @@ struct Benchmarks {
               Typed fetch            \(Int(typed.rounded())) ns
               Row, then decode       \(Int(full.rounded())) ns
               Decode from Data       \(Int(decode.rounded())) ns
+            Subscript, per read on its own
+              In memory (writer)     \(Int(subscripted.rounded())) ns
+              File (reader)          \(Int(read.rounded())) ns
               Schema lookup          \(Int(schema.rounded())) ns
               Statement lookup       \(Int(statement.rounded())) ns, SQL kept \(Int(keptSQL.rounded())) ns
             """)
@@ -485,7 +503,7 @@ struct Benchmarks {
 
     /// Times what every operation pays around its own work:
     /// - an empty `transaction(_:)`, its BEGIN IMMEDIATE and COMMIT;
-    /// - turning a model's id into the row's key, `JSONRepresentation(id)`, for the common id types.
+    /// - turning a value's id into the row's key, `JSONRepresentation(id)`, for the common id types.
     @Test func overheads() throws {
         let iterations: Int = 100_000
         let database: Database = try Database()

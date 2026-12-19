@@ -64,4 +64,65 @@ import Versioning
         #expect(first.drafts !== second.drafts)
         #expect(first.drafts !== database.mainContext.drafts)
     }
+
+    // MARK: Drafts
+
+    @Test func firstInsertKeepsTheContainersValueAsBase() throws {
+        let database: Database = try Database()
+        var person: Person = SQLTests.person
+        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.insert(person) }
+        let stored: Data? = try database.fetch(id: Database.Row.ID(id: person.id), in: Database.tableName(for: Person.self))?.value
+        let context: Database.Context = Database.Context(database)
+        person.age += 1
+        context.insert(person)
+        person.age += 1
+        context.insert(person)
+        let draft: Database.Row? = try context.drafts.fetch(id: Database.Row.ID(id: person.id), in: Database.tableName(for: Person.self))
+        // The first touch keeps the container's value; later inserts change only the draft's own.
+        #expect(draft?.base == stored)
+        #expect(try draft?.ours == JSONBEncoder().encode(person))
+        #expect(draft?.theirs == nil)
+        #expect(draft?.tag == nil)
+        // The container is untouched until saving.
+        #expect(try database.transaction { (connection: inout Database.Connection) throws -> Int? in try connection.fetch(Person.self, id: person.id)?.age } == SQLTests.person.age)
+        try context.save()
+        #expect(try database.transaction { (connection: inout Database.Connection) throws -> Int? in try connection.fetch(Person.self, id: person.id)?.age } == person.age)
+    }
+
+    @Test func insertWithNothingStoredHasNoBase() throws {
+        let database: Database = try Database()
+        let context: Database.Context = Database.Context(database)
+        context.insert(SQLTests.person)
+        let draft: Database.Row? = try context.drafts.fetch(id: Database.Row.ID(id: SQLTests.person.id), in: Database.tableName(for: Person.self))
+        #expect(draft?.base == nil)
+        #expect(try context.fetch(Person.self, id: SQLTests.person.id) == SQLTests.person)
+    }
+
+    @Test func deleteKeepsATombstoneDraft() throws {
+        let database: Database = try Database()
+        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.insert(SQLTests.person) }
+        let context: Database.Context = Database.Context(database)
+        context.delete(Person.self, id: SQLTests.person.id)
+        let draft: Database.Row? = try context.drafts.fetch(id: Database.Row.ID(id: SQLTests.person.id), in: Database.tableName(for: Person.self))
+        #expect(draft?.ours == Database.Row.tombstone)
+        #expect(draft?.base != nil)
+        #expect(try context.fetch(Person.self, id: SQLTests.person.id) == nil)
+        try context.save()
+        // Never synced, so the container removes it rather than keep a tombstone.
+        #expect(try database.fetch(id: Database.Row.ID(id: SQLTests.person.id), in: Database.tableName(for: Person.self)) == nil)
+    }
+
+    @Test func savingNothingDoesNothing() throws {
+        let database: Database = try Database()
+        try Database.Context(database).save()
+    }
+
+    @Test func aClosedContainerTrapsOnFirstTouch() async {
+        await #expect(processExitsWith: .failure) {
+            let database: Database = try! Database()
+            let context: Database.Context = Database.Context(database)
+            try! database.close()
+            context.insert(SQLTests.person)
+        }
+    }
 }
