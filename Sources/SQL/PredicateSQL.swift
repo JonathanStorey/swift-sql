@@ -13,7 +13,8 @@ import Versioning
 ///     // query.condition: contains((document ->> '$.title'), ?) AND ((document ->> '$.rank') > ?)
 ///
 /// SQLite runs:
-/// - stored properties of the value or of a list's element, through optional chaining and `!`, an array's `first`,
+/// - stored properties of the value or of a list's element, through optional chaining and `!`, a raw-value enum's
+///   `rawValue`, an array's `first`,
 ///   its element at a constant index, as `$0.tags[0]`, a `[String: Value]`'s value for a constant key, as
 ///   `$0.scores["math"]` or `$0.scores["math", default: 0]`, and constants that encode as JSON.
 /// - `==` and `!=` on any values, text as `String`'s `==` says, and a list or object by its JSON, except sets and
@@ -695,6 +696,14 @@ extension PredicateExpressions.KeyPath: SQLExpression {
     }
 
     fileprivate func read(in query: inout PredicateSQL) -> PredicateSQL.Read? {
+        /// The key path to a raw-value enum's `rawValue`, opened on its type.
+        func rawValue<Raw: RawRepresentable>(of type: Raw.Type) -> AnyKeyPath { \Raw.rawValue }
+        // A raw-value enum is stored as its raw value, so its `rawValue` reads the enum's own JSON. Only a
+        // `CaseIterable` one: a stored type must list its cases, and the key path's own placeholder finds no path for
+        // it, since its schema lists the cases where the raw type's does not.
+        if let raw = Root.Output.self as? any (RawRepresentable & CaseIterable).Type, keyPath as AnyKeyPath == rawValue(of: raw) {
+            return query.read(root)
+        }
         // Of text or a collection, only an array's `first` is stored where its key path finds it.
         if let counted, keyPath as AnyKeyPath != counted.firstKeyPath { return nil }
         guard let root = query.read(root) else { return nil }

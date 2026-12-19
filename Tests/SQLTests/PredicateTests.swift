@@ -86,17 +86,25 @@ struct Item: Codable, Equatable, Identifiable, Sendable {
     /// Checks that SQLite selects, by `predicate`, exactly the items Swift's `evaluate` accepts: a value whose
     /// evaluation throws is not selected.
     static func check(_ predicate: Predicate<Item>, in database: Database, sourceLocation: SourceLocation = #_sourceLocation) throws {
+        try check(predicate, among: items, in: database, sourceLocation: sourceLocation)
+    }
+
+    /// Checks that SQLite selects, by `predicate`, exactly the `values`, all stored in `database`, that Swift's
+    /// `evaluate` accepts.
+    static func check<T: Codable & Identifiable>(
+        _ predicate: Predicate<T>, among values: [T], in database: Database, sourceLocation: SourceLocation = #_sourceLocation
+    ) throws where T.ID: Hashable {
         let query: PredicateSQL = try PredicateSQL(predicate, on: "document")
         let rows: [Database.Row] = try database.transaction { (connection: inout Database.Connection) throws -> [Database.Row] in
-            try connection.fetch(in: Database.tableName(for: Item.self), where: query)
+            try connection.fetch(in: Database.tableName(for: T.self), where: query)
         }
-        let selected: Set<Int> = Set(try rows.map { (row: Database.Row) throws -> Int in try JSONBDecoder().decode(Item.self, from: row.value!).id })
-        let expected: Set<Int> = Set(items.filter { (item: Item) -> Bool in (try? predicate.evaluate(item)) ?? false }.map(\.id))
+        let selected: Set<T.ID> = Set(try rows.map { (row: Database.Row) throws -> T.ID in try JSONBDecoder().decode(T.self, from: row.value!).id })
+        let expected: Set<T.ID> = Set(values.filter { (value: T) -> Bool in (try? predicate.evaluate(value)) ?? false }.map(\.id))
         #expect(selected == expected, "\(query.condition)", sourceLocation: sourceLocation)
     }
 
     /// Checks that SQLite refuses `predicate`, which it cannot run as Swift does.
-    static func refuses(_ predicate: Predicate<Item>, sourceLocation: SourceLocation = #_sourceLocation) {
+    static func refuses<T: Decodable>(_ predicate: Predicate<T>, sourceLocation: SourceLocation = #_sourceLocation) {
         #expect(throws: DatabaseError.self, sourceLocation: sourceLocation) { try PredicateSQL(predicate, on: "document") }
     }
 
@@ -307,14 +315,22 @@ struct Item: Codable, Equatable, Identifiable, Sendable {
 
     /// Checks that SQLite sorts ``items`` by `descriptor`, then by id, exactly as `sorted(using:)` does.
     static func check(_ descriptor: SortDescriptor<Item>, in database: Database, sourceLocation: SourceLocation = #_sourceLocation) throws {
+        try check(descriptor, among: items, in: database, sourceLocation: sourceLocation)
+    }
+
+    /// Checks that SQLite sorts `values`, stored in `database` under integer ids, by `descriptor`, then by id, exactly
+    /// as `sorted(using:)` does.
+    static func check<T: Codable & Identifiable>(
+        _ descriptor: SortDescriptor<T>, among values: [T], in database: Database, sourceLocation: SourceLocation = #_sourceLocation
+    ) throws where T.ID == Int {
         let term: String? = descriptor.sql(on: "document")
         try #require(term != nil, sourceLocation: sourceLocation)
-        let query: PredicateSQL = try PredicateSQL(#Predicate<Item> { _ in true }, on: "document")
+        let query: PredicateSQL = try PredicateSQL(#Predicate<T> { _ in true }, on: "document")
         let rows: [Database.Row] = try database.transaction { (connection: inout Database.Connection) throws -> [Database.Row] in
-            try connection.fetch(in: "Item", where: query, orderedBy: [term!, "id"])
+            try connection.fetch(in: Database.tableName(for: T.self), where: query, orderedBy: [term!, "id"])
         }
-        let sorted: [Int] = try rows.map { (row: Database.Row) throws -> Int in try JSONBDecoder().decode(Item.self, from: row.value!).id }
-        let expected: [Int] = items.sorted(using: [descriptor, SortDescriptor(\Item.id)]).map(\.id)
+        let sorted: [Int] = try rows.map { (row: Database.Row) throws -> Int in try JSONBDecoder().decode(T.self, from: row.value!).id }
+        let expected: [Int] = values.sorted(using: [descriptor, SortDescriptor(\T.id)]).map(\.id)
         #expect(sorted == expected, "\(term!)", sourceLocation: sourceLocation)
     }
 
