@@ -696,12 +696,17 @@ extension PredicateExpressions.KeyPath: SQLExpression {
     }
 
     fileprivate func read(in query: inout PredicateSQL) -> PredicateSQL.Read? {
-        /// The key path to a raw-value enum's `rawValue`, opened on its type.
-        func rawValue<Raw: RawRepresentable>(of type: Raw.Type) -> AnyKeyPath { \Raw.rawValue }
+        /// Whether the key path reads each case's raw value, opened on the enum's type. Tried on every case rather
+        /// than compared with `\Raw.rawValue`, which names the protocol's requirement where the predicate's key path
+        /// names the enum's own property, so the two are never equal.
+        func readsRawValue<Raw: RawRepresentable & CaseIterable>(of type: Raw.Type) -> Bool {
+            guard let keyPath = keyPath as AnyKeyPath as? KeyPath<Raw, Raw.RawValue> else { return false }
+            return Raw.allCases.allSatisfy { (value: Raw) -> Bool in "\(value[keyPath: keyPath])" == "\(value.rawValue)" }
+        }
         // A raw-value enum is stored as its raw value, so its `rawValue` reads the enum's own JSON. Only a
         // `CaseIterable` one: a stored type must list its cases, and the key path's own placeholder finds no path for
         // it, since its schema lists the cases where the raw type's does not.
-        if let raw = Root.Output.self as? any (RawRepresentable & CaseIterable).Type, keyPath as AnyKeyPath == rawValue(of: raw) {
+        if let raw = Root.Output.self as? any (RawRepresentable & CaseIterable).Type, readsRawValue(of: raw) {
             return query.read(root)
         }
         // Of text or a collection, only an array's `first` is stored where its key path finds it.
