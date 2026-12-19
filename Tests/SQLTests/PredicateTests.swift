@@ -96,7 +96,8 @@ struct Item: Codable, Equatable, Identifiable, Sendable {
     ) throws where T.ID: Hashable & Encodable {
         let selected: Set<T.ID> = Set(try Database.Context(database).fetch(T.self, where: predicate).map(\.id))
         let expected: Set<T.ID> = Set(values.filter { (value: T) -> Bool in (try? predicate.evaluate(value)) ?? false }.map(\.id))
-        #expect(selected == expected, "\(try PredicateSQL(predicate, on: "document").condition)", sourceLocation: sourceLocation)
+        let condition: String = try PredicateSQL(predicate, on: "document").condition
+        #expect(selected == expected, "\(condition)", sourceLocation: sourceLocation)
     }
 
     /// Checks that SQLite refuses `predicate`, which it cannot run as Swift does.
