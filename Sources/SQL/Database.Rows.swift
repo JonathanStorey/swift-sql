@@ -419,6 +419,51 @@ extension Database.Connection {
         return rows
     }
 
+    /// The rows of `table` whose value `predicate` selects, sorted by `order`, `ORDER BY` terms such as
+    /// `SortDescriptor.sql(on:)` writes, both on the JSONB `document`: a row's `ours`, or `theirs` while it has no
+    /// change of its own. A deletion is never selected. A missing table means none.
+    ///
+    ///     let query: PredicateSQL = try PredicateSQL(#Predicate<Note> { $0.rank > 2 }, on: "document")
+    ///     let rows: [Database.Row] = try connection.fetch(in: "Note", where: query, orderedBy: ["(document ->> '$.rank') DESC"])
+    ///
+    /// The name is not `value`, which `json_each` names a column of its own, so a list's subquery would read that
+    /// instead.
+    mutating func fetch(in table: String, where predicate: PredicateSQL, orderedBy order: [String] = []) throws -> [Database.Row] {
+        guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
+        let sorted: String = order.isEmpty ? "" : " ORDER BY " + order.joined(separator: ", ")
+        let sql: String = #"""
+            SELECT schema, modified, failure, ours, theirs, base, tag, id FROM (SELECT *, coalesce(ours, theirs) AS document FROM main."\#(table)")
+            WHERE document IS NOT NULL AND document != x'00' AND \#(predicate.condition)\#(sorted)
+            """#
+        let statement: OpaquePointer
+        do { statement = try self.statement(sql) }
+        catch let error as DatabaseError where error.message.hasPrefix("no such table") { return [] }
+        defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
+
+        // Each bind runs only while the ones before it succeeded, so the first error is the one thrown.
+        var code: Int32 = SQLITE_OK
+        for (offset, argument): (Int, any Sendable) in predicate.arguments.enumerated() where code == SQLITE_OK {
+            let index: Int32 = Int32(offset + 1)
+            switch argument {
+            case let integer as Int64: code = sqlite3_bind_int64(statement, index, integer)
+            case let number as Double: code = sqlite3_bind_double(statement, index, number)
+            case let text as String: code = sqlite3_bind_text(statement, index, text, Int32(text.utf8.count), transient)
+            case let jsonb as Data: code = bind(jsonb, to: statement, at: index)
+            default: code = sqlite3_bind_null(statement, index)
+            }
+        }
+        guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
+
+        var rows: [Database.Row] = []
+        var stepped: Int32 = sqlite3_step(statement)
+        while stepped == SQLITE_ROW {
+            rows.append(row(try rowID(statement, 7), from: statement))
+            stepped = sqlite3_step(statement)
+        }
+        guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
+        return rows
+    }
+
     /// Settles every row of `schema`'s table that may not be: stamped with another schema or none, waiting to merge,
     /// or with a failure. Each is reconciled by ``Database/Row/reconcile(as:using:)`` and written when that changed
     /// it. A partial index cannot name the schema, so this reads the whole table, but decodes only the rows it finds:
