@@ -82,12 +82,15 @@ struct Ticket: Codable, Equatable, Identifiable, Sendable {
         let open: Ticket.Status = .open
         let wanted: [Ticket.Status] = [.open, .closed]
         let priorities: [Ticket.Priority] = [.high, .medium]
+        let closed: Ticket.Status = .closed
+        let low: Ticket.Priority = .low
         // The comparisons SwiftData refuses or crashes on: an enum against a case, its raw value, and an optional one.
+        // `#Predicate` cannot name a case itself (a key path cannot refer to an enum case), so each is captured.
         try ValueTypePredicateTests.check(#Predicate<Ticket> { $0.status == open }, in: database)
-        try ValueTypePredicateTests.check(#Predicate<Ticket> { $0.status != Ticket.Status.closed }, in: database)
+        try ValueTypePredicateTests.check(#Predicate<Ticket> { $0.status != closed }, in: database)
         try ValueTypePredicateTests.check(#Predicate<Ticket> { $0.status.rawValue == "in_progress" }, in: database)
         try ValueTypePredicateTests.check(#Predicate<Ticket> { $0.status.rawValue.starts(with: "in") }, in: database)
-        try ValueTypePredicateTests.check(#Predicate<Ticket> { $0.priority == Ticket.Priority.low }, in: database)
+        try ValueTypePredicateTests.check(#Predicate<Ticket> { $0.priority == low }, in: database)
         try ValueTypePredicateTests.check(#Predicate<Ticket> { $0.priority.rawValue >= 2 }, in: database)
         try ValueTypePredicateTests.check(#Predicate<Ticket> { $0.previous == nil }, in: database)
         try ValueTypePredicateTests.check(#Predicate<Ticket> { $0.previous == open }, in: database)
@@ -100,11 +103,13 @@ struct Ticket: Codable, Equatable, Identifiable, Sendable {
     @Test func listsOfEnums() throws {
         let database: Database = try ValueTypePredicateTests.database()
         let closed: Ticket.Status = .closed
+        let inProgress: Ticket.Status = .inProgress
+        let pair: [Ticket.Status] = [.open, .closed]
         try ValueTypePredicateTests.check(#Predicate<Ticket> { $0.statuses.contains(closed) }, in: database)
-        try ValueTypePredicateTests.check(#Predicate<Ticket> { $0.statuses.contains { $0 == Ticket.Status.inProgress } }, in: database)
+        try ValueTypePredicateTests.check(#Predicate<Ticket> { $0.statuses.contains { $0 == inProgress } }, in: database)
         try ValueTypePredicateTests.check(#Predicate<Ticket> { $0.statuses.contains { $0.rawValue.starts(with: "c") } }, in: database)
         try ValueTypePredicateTests.check(#Predicate<Ticket> { $0.statuses.allSatisfy { $0 != closed } }, in: database)
-        try ValueTypePredicateTests.check(#Predicate<Ticket> { $0.statuses == [Ticket.Status.open, Ticket.Status.closed] }, in: database)
+        try ValueTypePredicateTests.check(#Predicate<Ticket> { $0.statuses == pair }, in: database)
         try ValueTypePredicateTests.check(#Predicate<Ticket> { $0.labels.contains(closed) }, in: database)
         try ValueTypePredicateTests.check(#Predicate<Ticket> { $0.labels.count == 2 }, in: database)
         try ValueTypePredicateTests.check(#Predicate<Ticket> { $0.statuses.first == closed }, in: database)
@@ -149,7 +154,8 @@ struct Ticket: Codable, Equatable, Identifiable, Sendable {
         // An enum's own `<`, which SQL cannot know, and a set of enums compared whole.
         let low: Ticket.Priority = .low
         PredicateTests.refuses(#Predicate<Ticket> { $0.priority > low })
-        PredicateTests.refuses(#Predicate<Ticket> { $0.labels == [Ticket.Status.open] })
+        let open: Set<Ticket.Status> = [.open]
+        PredicateTests.refuses(#Predicate<Ticket> { $0.labels == open })
     }
 
     @Test func sorting() throws {
