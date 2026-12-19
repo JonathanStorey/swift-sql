@@ -563,7 +563,7 @@ extension Database.Connection {
     /// table, has no arm, and nothing checks for its ids: with no drafts, the query reads the container alone, as fast
     /// as a query of one table. Only the rows returned are decoded, straight from SQLite's buffer, into values that
     /// share nothing with the connection, so they can leave its lock.
-    mutating func fetch<T: Decodable>(_ type: T.Type, in table: String, where predicate: PredicateSQL?, orderedBy order: [String], limit: Int?) throws -> sending [T] {
+    mutating func fetch<T: Decodable & SendableMetatype>(_ type: T.Type, in table: String, where predicate: PredicateSQL?, orderedBy order: [String], limit: Int?) throws -> sending [T] {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
         // Whether each source holds a row: one step of a kept statement each, and false for a table not made yet.
         var holds: [Bool] = []
