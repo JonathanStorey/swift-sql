@@ -3,7 +3,7 @@ import Foundation
 import Synchronization
 import Versioning
 
-/// A note, the model every scenario syncs: text that merges key by key, and a count of likes that merges by adding
+/// A note, the value every scenario syncs: text that merges key by key, and a count of likes that merges by adding
 /// both sides' changes, as a `Mergeable` type of its own.
 struct Note: Codable, Equatable, Identifiable, Sendable {
     /// A count that merges by adding each side's change since the base, so likes on two devices both count.

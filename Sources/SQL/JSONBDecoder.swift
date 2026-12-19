@@ -35,7 +35,7 @@ public struct JSONBDecoder {
 
     /// Decodes as ``decode(_:from:)`` does, and tells whether `type` read every key of every object in `data`.
     ///
-    ///     let (model, readsEveryKey) = try JSONBDecoder().decode(Person.self, checking: blob)
+    ///     let (person, readsEveryKey) = try JSONBDecoder().decode(Person.self, checking: blob)
     ///
     /// When it did not, the JSONB holds something the type would not write back, such as a field a newer version
     /// added. When it did, the type describes every field, whatever the key order or number spelling. Keys are

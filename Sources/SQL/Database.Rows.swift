@@ -129,7 +129,7 @@ extension Database.Connection {
         guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
     }
 
-    /// The model with `id`, decoded as `type` from its own table, or nil when there is none, it is deleted, or it
+    /// The value with `id`, decoded as `type` from its own table, or nil when there is none, it is deleted, or it
     /// does not decode. On a connection whose lock the caller holds, as inside ``Database/transaction(_:)``.
     ///
     ///     let person: Person? = try connection.fetch(Person.self, id: id)
@@ -146,10 +146,10 @@ extension Database.Connection {
     /// | Stored row | Returns | Writes |
     /// |---|---|---|
     /// | No table, no row, or a tombstone | nil | nothing |
-    /// | The app's schema | the model | nothing |
+    /// | The app's schema | the value | nothing |
     /// | Another schema or none, and it does not decode | nil | ``Database/Failure/schemaMismatch`` |
-    /// | Another schema or none, and the type reads every key | the model | the app's schema |
-    /// | Another schema or none, with a key the type does not read | the model | nothing; saving carries its fields |
+    /// | Another schema or none, and the type reads every key | the value | the app's schema |
+    /// | Another schema or none, with a key the type does not read | the value | nothing; saving carries its fields |
     ///
     /// A row whose server version moved on under an edit made here, ``Database/Row/needsMerge``, is merged first, and
     /// the merge is written. A merge that fails is stamped instead, and this device's version is returned, so the app
@@ -193,24 +193,36 @@ extension Database.Connection {
 
             if isSettled(statement, as: schema.id) {
                 // A deletion made here, or none on either side.
-                guard let bytes: UnsafeRawBufferPointer = value(statement) else { return nil }
-                if let model: T = try? JSONBDecoder().decode(type, from: bytes) { return model }
+                guard let bytes: UnsafeRawBufferPointer = document(in: statement) else { return nil }
+                if let decoded: T = try? JSONBDecoder().decode(type, from: bytes) { return decoded }
             }
             stored = row(key, from: statement)
         }
 
         // Anything else is reconciled, and written when that changed it, so the next read takes the fast path.
-        var settled: Database.Row = stored
-        let model: T? = settled.reconcile(as: type, using: schema)
-        if settled != stored {
-            // A merge of two deletions leaves nothing to keep.
-            if settled.ours == nil && settled.theirs == nil { _ = try remove(id: settled.id, from: schema.table) }
-            else { try insert(settled, into: schema.table) }
-        }
-        return model
+        return try settle(stored, as: type, using: schema).value
     }
 
-    /// Writes `model` to its type's table over the row with its id, keeping what the stored row knows that the app's
+    /// `stored`, a row of `schema`'s table, settled as `type` by ``Database/Row/reconcile(as:using:)`` and written
+    /// when that changed it, with its value decoded on the way: the slow path of ``fetch(_:id:)``, and how a context
+    /// reads the version a draft is based on. The row is nil when settling removed it, as a merge of two deletions
+    /// does, and the value is nil for a tombstone or a value that does not decode.
+    ///
+    ///     let settled: (row: Database.Row?, value: Person?) = try connection.settle(stored, as: Person.self, using: schema)
+    mutating func settle<T: Codable & SendableMetatype>(_ stored: Database.Row, as type: T.Type, using schema: Database.Schema) throws -> (row: Database.Row?, value: T?) {
+        var settled: Database.Row = stored
+        let value: T? = settled.reconcile(as: type, using: schema)
+        guard settled != stored else { return (row: settled, value: value) }
+        // A merge of two deletions leaves nothing to keep.
+        if settled.ours == nil && settled.theirs == nil {
+            _ = try remove(id: settled.id, from: schema.table)
+            return (row: nil, value: value)
+        }
+        try insert(settled, into: schema.table)
+        return (row: settled, value: value)
+    }
+
+    /// Writes `value` to its type's table over the row with its id, keeping what the stored row knows that the app's
     /// type does not. On a connection whose lock the caller holds, as inside ``Database/transaction(_:)``.
     ///
     ///     try connection.insert(person)
@@ -224,22 +236,22 @@ extension Database.Connection {
     ///
     /// A value equal to the stored one writes nothing. A tombstone is brought back, and any failure clears.
     ///
-    /// It replaces whatever is stored: without the version the app read, it cannot tell a stale model from a new one.
+    /// It replaces whatever is stored: without the version the app read, it cannot tell a stale value from a new one.
     /// A context will keep that version for each draft.
     ///
-    /// A type with no schema, or a model or id that cannot encode, is a programmer error and traps.
+    /// A type with no schema, or a value or id that cannot encode, is a programmer error and traps.
     /// - Throws: ``Database/Failure/schemaMismatch`` when the carried value does not decode as `T`, or a database
     ///   error, so a transaction rolls back.
-    public mutating func insert<T: Codable & Identifiable & SendableMetatype>(_ model: T) throws where T.ID: Encodable {
+    public mutating func insert<T: Codable & Identifiable & SendableMetatype>(_ value: T) throws where T.ID: Encodable {
         let schema: Database.Schema = try self.schema(for: T.self)
         let table: String = schema.table
         var incoming: Database.Row
         do {
             incoming = Database.Row(
-                id: try Database.Row.ID(id: model.id),
+                id: try Database.Row.ID(id: value.id),
                 schema: schema.id,
                 modified: Date(),
-                ours: try JSONBEncoder().encode(model)
+                ours: try JSONBEncoder().encode(value)
             )
         } catch {
             preconditionFailure("A \(T.self) or its id cannot be stored: \(error)")
@@ -254,7 +266,7 @@ extension Database.Connection {
                 stored = row(incoming.id, from: statement)
                 return nil
             }
-            let current: UnsafeRawBufferPointer? = value(statement)
+            let current: UnsafeRawBufferPointer? = document(in: statement)
             let theirs: UnsafeRawBufferPointer? = blob(in: statement, 4)
             return encoded.withUnsafeBytes { (encoded: UnsafeRawBufferPointer) -> (changed: Bool, inSync: Bool) in
                 (changed: current.map { !$0.elementsEqual(encoded) } ?? true, inSync: theirs.map { $0.elementsEqual(encoded) } ?? false)
@@ -269,7 +281,7 @@ extension Database.Connection {
         try merge(incoming, over: stored, into: table, using: schema)
     }
 
-    /// Deletes the model of `type` with `id` by leaving a tombstone, a row whose `ours` is ``Database/Row/tombstone``,
+    /// Deletes the value of `type` with `id` by leaving a tombstone, a row whose `ours` is ``Database/Row/tombstone``,
     /// so the deletion can sync. On a connection whose lock the caller
     /// holds, as inside ``Database/transaction(_:)``.
     ///
@@ -299,7 +311,7 @@ extension Database.Connection {
                 stored = row(tombstone.id, from: statement)
                 return nil
             }
-            return (deleted: value(statement) == nil,
+            return (deleted: document(in: statement) == nil,
                     removes: sqlite3_column_type(statement, 4) == SQLITE_NULL || sqlite3_column_type(statement, 6) == SQLITE_NULL)
         } ?? nil
         if let settled {
@@ -320,7 +332,7 @@ extension Database.Connection {
     ///
     ///     try connection.insert(json: text, id: .string(recordName), tag: systemFields, type: "Person")
     ///
-    /// `table` is a type's name as ``Database/tableName(for:)`` writes it, and `id` the model's id as JSON, the form
+    /// `table` is a type's name as ``Database/tableName(for:)`` writes it, and `id` the value's id as JSON, the form
     /// rows keep: `.number("42")` for an `Int`, `.string(…)` for a `UUID`. `tag` is the server's metadata for this
     /// version, such as an ETag or `CKRecord` system fields, sent back with the next upload. The JSON is converted to
     /// JSONB without a type, so no field is dropped, and with the same encoder as every other value, so equal values
@@ -445,7 +457,7 @@ extension Database.Connection {
     ///
     ///     try connection.insert(failure: .recordTooLarge, id: row.id, type: type)
     ///
-    /// Only `failure` is written. Inserting or deleting the model clears it, as does a new version from the server.
+    /// Only `failure` is written. Inserting or deleting the value clears it, as does a new version from the server.
     /// A missing row does nothing.
     /// - Throws: A ``DatabaseError`` for a table name that is empty, holds a double quote, or begins with `sqlite_` or `_`,
     ///   or a database error, so a transaction rolls back.
@@ -623,7 +635,7 @@ extension Database.Connection {
     /// Removes the row with `id` from `table` and returns it, or returns nil when there is none, as
     /// `Dictionary.removeValue(forKey:)` does. A missing table means no rows rather than an error.
     ///
-    /// This deletes the row itself. Deleting a model leaves a tombstone instead, a row whose `value` is nil, so the
+    /// This deletes the row itself. Deleting a value leaves a tombstone instead, a row whose `value` is nil, so the
     /// deletion can sync; removing is for rows that are finished with, such as saved drafts.
     mutating func remove(id: Database.Row.ID, from table: String) throws -> Database.Row? {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
@@ -885,9 +897,9 @@ private func blob(in statement: OpaquePointer, _ column: Int32) -> UnsafeRawBuff
     return UnsafeRawBufferPointer(start: sqlite3_column_blob(statement, column), count: count)
 }
 
-/// The current result row's value read in place, as ``Database/Row/value`` reads it: `ours` when this device has a
+/// The current result row's document read in place, as ``Database/Row/value`` reads it: `ours` when this device has a
 /// change, otherwise `theirs`, and nil for a deletion made here.
-private func value(_ statement: OpaquePointer) -> UnsafeRawBufferPointer? {
+private func document(in statement: OpaquePointer) -> UnsafeRawBufferPointer? {
     guard let ours: UnsafeRawBufferPointer = blob(in: statement, 3) else { return blob(in: statement, 4) }
     return ours.count == 1 && ours[0] == Database.Row.tombstone[0] ? nil : ours
 }

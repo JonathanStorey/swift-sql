@@ -63,7 +63,7 @@ struct Benchmarks {
 
     /// Times typed inserts per row, best of ten runs of 1,000 rows each in one `transaction(_:)`, as a save or a
     /// server batch writes them, on a table that grows as a running app's does:
-    /// - new models, with nothing stored;
+    /// - new values, with nothing stored;
     /// - an edit of each, which reads the stored row, merges, and replaces it.
     @Test func batchPerson() throws {
         let database: Database = try Database()
@@ -96,7 +96,7 @@ struct Benchmarks {
         }
         print("""
             Batch Person, per row of \(count) in one transaction
-              New models           \(perRow(batchNew)) ns
+              New values           \(perRow(batchNew)) ns
               Edits                \(perRow(batchEdits)) ns
             """)
     }
@@ -485,7 +485,7 @@ struct Benchmarks {
 
     /// Times what every operation pays around its own work:
     /// - an empty `transaction(_:)`, its BEGIN IMMEDIATE and COMMIT;
-    /// - turning a model's id into the row's key, `JSONRepresentation(id)`, for the common id types.
+    /// - turning a value's id into the row's key, `JSONRepresentation(id)`, for the common id types.
     @Test func overheads() throws {
         let iterations: Int = 100_000
         let database: Database = try Database()

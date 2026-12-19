@@ -2,7 +2,7 @@ public import Foundation
 public import Versioning
 
 extension Database {
-    /// One stored document and its sync state, independent of any model type.
+    /// One stored document and its sync state, independent of any Swift type.
     ///
     /// A row keeps up to three versions of its document, named as a three-way merge names them:
     /// - `theirs`, the server's version, which `tag` describes;
@@ -22,13 +22,14 @@ extension Database {
     /// whose ``value`` is nil is kept until its deletion has synced. A synced row holds one document, so most rows
     /// cost no more than a single value.
     ///
-    /// A context's drafts have the same shape: `ours` is the app's edit, and `theirs` the version the app checked out.
+    /// A context's drafts have the same shape: `ours` is the app's edit, and `base` the container's value it is based
+    /// on, nil when there was none; `theirs` and `tag` stay nil.
     public struct Row: Sendable, Hashable, Identifiable {
-        /// The model's id in its canonical JSON form: the scalar `JSONEncoder` writes (a number or a string), so
-        /// rows written from raw data and from a model produce the same key. Composite ids are objects or arrays.
+        /// The value's id in its canonical JSON form: the scalar `JSONEncoder` writes (a number or a string), so
+        /// rows written from raw data and from a value produce the same key. Composite ids are objects or arrays.
         public typealias ID = JSONRepresentation
 
-        /// What `ours` holds for a deletion made here: JSONB `null`, one byte no model encodes to, so a deletion is
+        /// What `ours` holds for a deletion made here: JSONB `null`, one byte no value encodes to, so a deletion is
         /// never mistaken for no change.
         public static let tombstone: Data = Data([0x00])
 
@@ -111,7 +112,7 @@ extension Database {
 
         /// Decodes the document as `type`.
         /// - Throws: `DecodingError.valueNotFound` for a deleted row, or the decoder's error.
-        public func decode<Model: Decodable>(_ type: Model.Type = Model.self) throws -> Model {
+        public func decode<T: Decodable>(_ type: T.Type = T.self) throws -> T {
             guard let value: Data = value else {
                 throw DecodingError.valueNotFound(type, .init(codingPath: [], debugDescription: "The row \(id) is deleted."))
             }
@@ -121,7 +122,7 @@ extension Database {
 }
 
 extension JSONRepresentation {
-    /// The key a row keeps for a model's `id`: the same JSON as ``init(_:)``, built directly for a `UUID`, the one
+    /// The key a row keeps for a value's `id`: the same JSON as ``init(_:)``, built directly for a `UUID`, the one
     /// common id type the encoder is slow for. `String` and `Int` ids are already nearly free through the encoder,
     /// and a cast for each would cost more than it saves.
     ///

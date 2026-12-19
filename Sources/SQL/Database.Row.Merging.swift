@@ -36,7 +36,7 @@ extension Database.Row {
     ///     let written: Database.Row? = try stored.merging(draft, using: schema)   // nil: nothing to write
     ///
     /// Ours is the draft's ``status``. Theirs is measured here against the version the app checked out, the draft's
-    /// `theirs`, because this row's own ``status`` is measured against the server's version instead. Each pair has
+    /// `base`, or its `theirs` when it has none, as a typed insert hands it over, because this row's own ``status`` is measured against the server's version instead. Each pair has
     /// one outcome:
     ///
     /// | Ours | Theirs | Outcome |
@@ -72,7 +72,7 @@ extension Database.Row {
 
         // Carry forward. When another version of the app wrote this row, the version the draft came from may hold
         // top-level properties the app's type does not know; the app dropped them when it decoded and encoded the
-        // model again. They are put back into the draft from that version, so a merge keeps them, and any change the
+        // value again. They are put back into the draft from that version, so a merge keeps them, and any change the
         // other version made to them since wins. Nested objects are not completed.
         var draft: Database.Row = draft
         var carried: Bool = false
@@ -163,7 +163,7 @@ extension Database.Row {
 }
 
 extension Database.Row {
-    /// Settles this row as the app's type, `entry`, returning its model, or nil for a tombstone or a value that does
+    /// Settles this row as the app's type, `entry`, returning its value, or nil for a tombstone or a value that does
     /// not decode.
     ///
     ///     var settled: Database.Row = stored
@@ -195,18 +195,18 @@ extension Database.Row {
         }
         guard let value: Data = value else { return nil }
         do {
-            let model: T
+            let decoded: T
             if schema == entry.id {
-                model = try JSONBDecoder().decode(type, from: value)
+                decoded = try JSONBDecoder().decode(type, from: value)
             } else {
                 // A row with fields the app lacks, such as a newer version's or the server's, stays unstamped, so
                 // saving carries them forward.
                 let checked: (value: T, readsEveryKey: Bool) = try JSONBDecoder().decode(type, checking: value)
-                model = checked.value
+                decoded = checked.value
                 if checked.readsEveryKey { schema = entry.id }
             }
             if merged, failure == .schemaMismatch { failure = nil }
-            return model
+            return decoded
         } catch {
             failure = .schemaMismatch
             return nil

@@ -22,7 +22,7 @@ public final class Database: Sendable {
     /// registered on it.
     ///
     /// Reached only through the database's lock, which hands it out `inout`: to the database's own functions and to
-    /// ``transaction(_:)``, where an app reads and writes models with ``fetch(_:id:)`` and ``insert(_:)``. Its methods
+    /// ``transaction(_:)``, where an app reads and writes values with ``fetch(_:id:)`` and ``insert(_:)``. Its methods
     /// compile and keep statements, so they are `mutating`. Its fields stay internal.
     public struct Connection {
         var handle: OpaquePointer?

@@ -160,7 +160,7 @@ import Versioning
         #expect(!database.isOpen)
     }
 
-    // MARK: Reading a model
+    // MARK: Reading a value
 
     /// A type whose table holds rows that do not decode as it.
     struct Titled: Codable, Identifiable {
@@ -259,7 +259,7 @@ import Versioning
         #expect(cleared?.schema == schema)
     }
 
-    // MARK: Writing a model
+    // MARK: Writing a value
 
     @Test func insertsAModel() throws {
         let database: Database = try Database()

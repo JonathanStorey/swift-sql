@@ -134,6 +134,45 @@ final class TestDevice {
         }
     }
 
+    // MARK: The app, through its context
+
+    /// Keeps `note` as a draft in the main context, as an app's edit before it saves.
+    func draft(_ note: Note) throws {
+        try database.mainContext.insert(note)
+    }
+
+    /// Keeps the deletion of the note with `id` as a draft in the main context.
+    func draftDeletion(of id: String) throws {
+        try database.mainContext.delete(Note.self, id: id)
+    }
+
+    /// The note with `id` as the app reads it through the main context: its draft, or the database's.
+    func draft(note id: String) throws -> Note? {
+        try database.mainContext.fetch(Note.self, id: id)
+    }
+
+    /// Reads the note with `id` through the main context, changes it, and keeps it as a draft.
+    func draftEdit(note id: String, _ change: (inout Note) -> Void) throws {
+        guard var note: Note = try draft(note: id) else {
+            Issue.record("There is no note \(id) to edit.")
+            return
+        }
+        change(&note)
+        try draft(note)
+    }
+
+    /// Saves the main context's drafts into the database.
+    func save() throws {
+        try database.mainContext.save()
+    }
+
+    /// Every draft row of notes in the main context.
+    func drafts() throws -> [Database.Row] {
+        try database.mainContext.drafts.connection.withLock { (connection: inout Database.Connection) throws -> [Database.Row] in
+            try connection.fetch(in: TestServer.table)
+        }
+    }
+
     // MARK: What a scenario checks
 
     /// The stored row of the note with `id`, settled or not.
