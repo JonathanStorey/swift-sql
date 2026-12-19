@@ -110,6 +110,52 @@ extension Database {
         }
     }
 
+    /// Merges `context`'s drafts and tokens into the database in one transaction, then clears them: the writer
+    /// behind ``Context/save()``. Saving nothing does nothing.
+    ///
+    /// Each server draft is applied by the receive rules: a confirmation, holding `ours`, by
+    /// ``Connection/insert(uploaded:tag:type:)``; a download or deletion, holding a `tag`, by
+    /// ``Connection/insert(json:id:tag:type:)``'s rules; then any refusal it carries by
+    /// ``Connection/insert(failure:id:type:)``. Each token is kept by ``Connection/insert(token:zone:)``.
+    ///
+    /// All or nothing: on any error nothing is written, the drafts stay, and the error is thrown.
+    func save(_ context: Context) throws {
+        // The context's lock first, then the database's, as every save takes them.
+        try context.drafts.connection.withLock { (drafts: inout Connection) throws -> Void in
+            let tables: [String] = try drafts.tables()
+            var received: [(table: String, rows: [Row])] = []
+            for table: String in tables { received.append((table: table, rows: try drafts.fetch(in: table))) }
+            let tokens: [String: Data?] = context.tokens.withLock { (tokens: inout [String: Data?]) -> [String: Data?] in tokens }
+            guard received.contains(where: { (entry: (table: String, rows: [Row])) -> Bool in !entry.rows.isEmpty }) || !tokens.isEmpty else { return }
+
+            try transaction { (connection: inout Connection) throws -> Void in
+                for (table, rows) in received {
+                    for draft: Row in rows {
+                        if let tag: Data = draft.tag {
+                            if draft.ours != nil {
+                                try connection.insert(uploaded: draft, tag: tag, type: table)
+                            } else {
+                                try connection.receive(draft.theirs, id: draft.id, tag: tag, in: table)
+                            }
+                        }
+                        if let failure: Failure = draft.failure {
+                            try connection.insert(failure: failure, id: draft.id, type: table)
+                        }
+                    }
+                }
+                for (zone, token) in tokens { try connection.insert(token: token, zone: zone) }
+            }
+
+            // Saved: the drafts are done with.
+            guard let handle: OpaquePointer = drafts.handle else { throw DatabaseError.closed }
+            for table: String in tables {
+                let cleared: Int32 = sqlite3_exec(handle, #"DELETE FROM "\#(table)""#, nil, nil, nil)
+                guard cleared == SQLITE_OK else { throw DatabaseError(code: cleared, handle: handle) }
+            }
+            context.tokens.withLock { (tokens: inout [String: Data?]) -> Void in tokens = [:] }
+        }
+    }
+
     /// The row with `id` in `table`, or nil when there is none.
     ///
     /// A table is created by the first write of its type, so a missing table means no rows rather than an error.
@@ -618,7 +664,7 @@ extension DatabaseError {
 
 /// Throws unless `table` is safe to write between double quotes in SQL and is not one SQLite or this database
 /// reserves (`sqlite_…` and `_…`), for a name that comes from outside the app, such as from a server.
-private func validate(_ table: String) throws {
+func validate(_ table: String) throws {
     guard !table.isEmpty, !table.contains("\""), !table.contains("\0"), !table.hasPrefix("_"),
           !table.lowercased().hasPrefix("sqlite_") else {
         throw DatabaseError(code: SQLITE_MISUSE, message: "\"\(table)\" is not a valid table name.")

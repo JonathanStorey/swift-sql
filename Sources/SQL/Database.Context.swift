@@ -9,12 +9,12 @@ extension Database {
     /// A context will keep the app's edits as drafts on its own connection, read the container's last commit under
     /// them, and merge them into the container when it saves. Its app drafts are being rebuilt on that design.
     ///
-    /// A sync adapter receives the server's changes through a context of its own: downloads, deletions, upload
-    /// confirmations, refusals and the change token wait in the context until ``save()`` applies them, in the order
-    /// they arrived, in one transaction.
+    /// A sync adapter receives the server's changes through a context of its own. Each download, deletion, upload
+    /// confirmation and refusal is written to the context's drafts as it arrives, and the change token is kept beside
+    /// them, until ``save()`` merges them all into the container in one transaction.
     ///
     ///     let context: Database.Context = Database.Context(database)
-    ///     for record in page { context.insert(json: record.json, id: record.id, tag: record.tag, type: record.type) }
+    ///     for record in page { try context.insert(json: record.json, id: record.id, tag: record.tag, type: record.type) }
     ///     context.insert(token: page.token)
     ///     try context.save()
     ///
@@ -28,11 +28,16 @@ extension Database {
         unowned let container: Database
         /// The container, held strongly, for a context made with ``init(_:)``; nil for the main context.
         private let owner: Database?
-        /// A change waiting for ``save()``: the step that applies it, run inside the save's transaction.
-        typealias Change = @Sendable (inout Connection) throws -> Void
-
-        /// The server's changes waiting for ``save()``, in the order they arrived.
-        private let received: Mutex<[Change]> = Mutex([])
+        /// The changes waiting for ``save()``: one row per record, in one table per type, in a private database in
+        /// memory, so a draft is written the moment it arrives and ``Database/save(_:)`` reads them straight from it.
+        ///
+        /// A server's change is a row with no base. A download holds the server's version in `theirs`, with its `tag`;
+        /// a deletion holds only the `tag`. An upload confirmation holds what was sent in `ours`, or ``Row/tombstone``
+        /// for a deletion, with the new `tag`. A refusal holds the `failure`. A later change to the same record
+        /// replaces an earlier one, except a refusal, which is stamped on whatever waits.
+        let drafts: Database
+        /// The change tokens waiting for ``save()``, keyed by zone, `""` for none; a nil token forgets that zone's.
+        let tokens: Mutex<[String: Data?]> = Mutex([:])
 
         /// A new, empty context for `container`, separate from its ``Database/mainContext``, as
         /// `ModelContext(container)` is: it keeps `container` alive for as long as the context lives.
@@ -51,6 +56,12 @@ extension Database {
         private init(_ container: Database, owner: Database?) {
             self.container = container
             self.owner = owner
+            do {
+                drafts = try Database()
+            } catch {
+                // A database in memory fails to open only when memory runs out.
+                preconditionFailure("A context could not open its drafts: \(error)")
+            }
         }
     }
 
@@ -76,19 +87,13 @@ extension Database {
 extension Database.Context {
     // MARK: Saving
 
-    /// Applies every change waiting in the context to its container in one transaction, then forgets them. Saving a
-    /// context with nothing waiting does nothing.
+    /// Merges every draft and token waiting in the context into its container in one transaction, then clears them.
+    /// Saving a context with nothing waiting does nothing.
     ///
-    /// The save is all or nothing: if any change fails, such as a download that is not JSON, nothing is written, the
-    /// error is thrown, and every change still waits, so the caller can retry or drop the context.
+    /// The save is all or nothing: if any draft fails, nothing is written, the error is thrown, and every draft still
+    /// waits, so the caller can retry or drop the context.
     public func save() throws {
-        try received.withLock { (received: inout [Change]) throws -> Void in
-            guard !received.isEmpty else { return }
-            try container.transaction { (connection: inout Database.Connection) throws -> Void in
-                for apply: Change in received { try apply(&connection) }
-            }
-            received.removeAll()
-        }
+        try container.save(self)
     }
 
     // MARK: Receiving from a server
@@ -96,41 +101,48 @@ extension Database.Context {
     /// Receives the server's version of the record with `id` in `type`'s table, as JSON, with the server's `tag`,
     /// such as an ETag or `CKRecord` system fields. On save it is stored by the rules of
     /// ``Database/Connection/insert(json:id:tag:type:)``.
-    func insert(json: String, id: Database.Row.ID, tag: Data, type: String) {
-        received.withLock { (received: inout [Change]) -> Void in
-            received.append { (connection: inout Database.Connection) throws -> Void in try connection.insert(json: json, id: id, tag: tag, type: type) }
-        }
+    /// - Throws: `DecodingError` when `json` is not JSON, or a ``DatabaseError`` for a table name that is empty,
+    ///   holds a double quote, or begins with `sqlite_` or `_`.
+    func insert(json: String, id: Database.Row.ID, tag: Data, type: String) throws {
+        try validate(type)
+        let draft: Database.Row = Database.Row(id: id, schema: nil, modified: Date(), theirs: try JSONBEncoder().encode(parsing: json), tag: tag)
+        try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in try drafts.insert(draft, into: type) }
     }
 
     /// Receives the server's deletion of the record with `id` in `type`'s table, with the server's `tag`. On save it
     /// is stored by the rules of ``Database/Connection/delete(id:tag:type:)``.
-    func delete(id: Database.Row.ID, tag: Data, type: String) {
-        received.withLock { (received: inout [Change]) -> Void in
-            received.append { (connection: inout Database.Connection) throws -> Void in try connection.delete(id: id, tag: tag, type: type) }
-        }
+    /// - Throws: A ``DatabaseError`` for a table name that is empty, holds a double quote, or begins with `sqlite_` or `_`.
+    func delete(id: Database.Row.ID, tag: Data, type: String) throws {
+        try validate(type)
+        let draft: Database.Row = Database.Row(id: id, schema: nil, modified: Date(), tag: tag)
+        try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in try drafts.insert(draft, into: type) }
     }
 
     /// Receives the server's answer that it saved `row`, as uploaded, under `tag`. On save it is stored by the rules
     /// of ``Database/Connection/insert(uploaded:tag:type:)``.
-    func insert(uploaded row: Database.Row, tag: Data, type: String) {
-        received.withLock { (received: inout [Change]) -> Void in
-            received.append { (connection: inout Database.Connection) throws -> Void in try connection.insert(uploaded: row, tag: tag, type: type) }
-        }
+    /// - Throws: A ``DatabaseError`` for a table name that is empty, holds a double quote, or begins with `sqlite_` or `_`.
+    func insert(uploaded row: Database.Row, tag: Data, type: String) throws {
+        try validate(type)
+        let draft: Database.Row = Database.Row(id: row.id, schema: nil, modified: Date(), ours: row.value ?? Database.Row.tombstone, tag: tag)
+        try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in try drafts.insert(draft, into: type) }
     }
 
-    /// Receives the server's refusal of the row with `id`, as `failure`. On save it is stamped by the rules of
-    /// ``Database/Connection/insert(failure:id:type:)``.
-    func insert(failure: Database.Failure, id: Database.Row.ID, type: String) {
-        received.withLock { (received: inout [Change]) -> Void in
-            received.append { (connection: inout Database.Connection) throws -> Void in try connection.insert(failure: failure, id: id, type: type) }
+    /// Receives the server's refusal of the row with `id`, as `failure`, stamped on any change to it already waiting.
+    /// On save it is stamped by the rules of ``Database/Connection/insert(failure:id:type:)``.
+    /// - Throws: A ``DatabaseError`` for a table name that is empty, holds a double quote, or begins with `sqlite_` or `_`.
+    func insert(failure: Database.Failure, id: Database.Row.ID, type: String) throws {
+        try validate(type)
+        try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in
+            var draft: Database.Row = try drafts.fetch(id: id, in: type) ?? Database.Row(id: id, schema: nil, modified: Date())
+            draft.failure = failure
+            try drafts.insert(draft, into: type)
         }
     }
 
     /// Receives `token`, the server's bookmark in its feed of changes for `zone`, or its loss when nil. On save it
     /// is kept by ``Database/Connection/insert(token:zone:)``, in the same transaction as the changes it ends.
     func insert(token: Data?, zone: String? = nil) {
-        received.withLock { (received: inout [Change]) -> Void in
-            received.append { (connection: inout Database.Connection) throws -> Void in try connection.insert(token: token, zone: zone) }
-        }
+        // `.some`, so a nil token is kept as a forgetting rather than removing the key.
+        tokens.withLock { (tokens: inout [String: Data?]) -> Void in tokens[zone ?? ""] = .some(token) }
     }
 }

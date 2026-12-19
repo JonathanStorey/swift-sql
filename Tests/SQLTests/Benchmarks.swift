@@ -240,7 +240,7 @@ struct Benchmarks {
         let received: Double = try nanoseconds(1) {
             let database: Database = try Database()
             let context: Database.Context = Database.Context(database)
-            for index: Int in 0..<count { context.insert(json: texts[index], id: ids[index], tag: Data([1]), type: "Person") }
+            for index: Int in 0..<count { try context.insert(json: texts[index], id: ids[index], tag: Data([1]), type: "Person") }
             try context.save()
         } / Double(count)
 
