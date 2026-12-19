@@ -35,7 +35,8 @@ import Versioning
         // A missing table is not kept, so the table can be created later.
         #expect(try database.fetch(id: first.id, in: "Order") == nil)
         let kept: Int = database.connection.withLock { connection in connection.statements.count }
-        #expect(kept == 2)
+        // The upsert and the select, and the transaction's BEGIN and COMMIT around each insert.
+        #expect(kept == 4)
         // SQLite refuses to close with unfinalized statements; close finalizes them first.
         try database.close()
         #expect(!database.isOpen)
