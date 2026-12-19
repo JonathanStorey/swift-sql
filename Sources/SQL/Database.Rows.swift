@@ -113,10 +113,37 @@ extension Database {
     /// Merges `context`'s drafts and tokens into the database in one transaction, then clears them: the writer
     /// behind ``Context/save()``. Saving nothing does nothing.
     ///
-    /// Each server draft is applied by the receive rules: a confirmation, holding `ours`, by
-    /// ``Connection/insert(uploaded:tag:type:)``; a download or deletion, holding a `tag`, by
-    /// ``Connection/insert(json:id:tag:type:)``'s rules; then any refusal it carries by
-    /// ``Connection/insert(failure:id:type:)``. Each token is kept by ``Connection/insert(token:zone:)``.
+    /// Each draft is a server's change to one record, and the stored row is read once, changed by its rule, and
+    /// written once:
+    ///
+    /// | Draft | Rule |
+    /// |---|---|
+    /// | A download, `theirs` with a `tag` | It becomes `theirs`, never merging, as the type may not be known. |
+    /// | A deletion, a `tag` alone | `theirs` becomes nil, the same way. |
+    /// | A confirmation, the sent value in `ours` with a `tag` | What was sent becomes `theirs`. |
+    /// | A refusal, a `failure` | Stamped on the stored row, after any of the above. |
+    ///
+    /// A download or deletion over the stored row:
+    ///
+    /// | Stored row | Outcome |
+    /// |---|---|
+    /// | None, or in sync | The server's version, in sync; its schema unknown if the value changed. |
+    /// | Edited here to this same value | In sync. |
+    /// | Edited here | `theirs` moves on, and the version the edit was made from becomes `base`, or ``Row/tombstone`` for a row created here. |
+    /// | Already waiting to merge | Only `theirs` moves; `base` clears if the server went back to it. |
+    ///
+    /// A new server version clears any failure, as each was judged against the version before. A type registered on
+    /// this connection settles as it downloads: merged, validated and stamped in the same write. Any other waits as
+    /// it is until its type is registered, and an edit here waits in `ours` with the version it was made from in
+    /// `base`.
+    ///
+    /// A confirmation clears `base` and any failure, and `ours` too unless the app changed the row again while the
+    /// upload ran: then the new change waits to upload over what was sent. A confirmed deletion removes the row. A
+    /// confirmation or refusal of a row removed since does nothing. A row left with neither `ours` nor `theirs` is
+    /// removed.
+    ///
+    /// Each token is kept in this database's own `_tokens` table, which no type's table can be named, in the same
+    /// transaction as the changes it ends; a nil token forgets its zone's.
     ///
     /// All or nothing: on any error nothing is written, the drafts stay, and the error is thrown.
     func save(_ context: Context) throws {
@@ -130,20 +157,95 @@ extension Database {
 
             try transaction { (connection: inout Connection) throws -> Void in
                 for (table, rows) in received {
+                    // A type registered on this connection settles as it downloads.
+                    let schema: Schema? = connection.schemas.values.first { (schema: Schema) -> Bool in schema.table == table }
                     for draft: Row in rows {
-                        if let tag: Data = draft.tag {
-                            if draft.ours != nil {
-                                try connection.insert(uploaded: draft, tag: tag, type: table)
-                            } else {
-                                try connection.receive(draft.theirs, id: draft.id, tag: tag, in: table)
+                        let stored: Row? = try connection.fetch(id: draft.id, in: table)
+                        var written: Row? = stored
+
+                        if let tag: Data = draft.tag, draft.ours != nil {
+                            // A confirmation: what was sent, or nil for a deletion, is the server's version now.
+                            if var confirmed: Row = stored {
+                                let sent: Data? = draft.value
+                                if confirmed.value == sent { confirmed.ours = nil }
+                                confirmed.theirs = sent
+                                confirmed.base = nil
+                                confirmed.tag = tag
+                                confirmed.failure = nil
+                                written = confirmed
+                            }
+                        } else if let tag: Data = draft.tag {
+                            // A download, or a deletion when `theirs` is nil. Never merges.
+                            let theirs: Data? = draft.theirs
+                            if let stored {
+                                var updated: Row = stored
+                                updated.theirs = theirs
+                                updated.tag = tag
+                                if theirs != stored.theirs { updated.failure = nil }
+                                if stored.ours == nil || stored.value == theirs {
+                                    // In sync, or this device made the same change: the server's version is the value.
+                                    updated.ours = nil
+                                    updated.base = nil
+                                    if updated.value != stored.value { updated.schema = nil }
+                                } else if let base: Data = stored.base {
+                                    // Already waiting to merge from `base`: only the server's side moves, unless it
+                                    // went back to `base`.
+                                    if theirs == (base == Row.tombstone ? nil : base) { updated.base = nil }
+                                } else if theirs != stored.theirs {
+                                    // An edit made from the previous server version, or from nothing, which is now
+                                    // the merge's ancestor.
+                                    updated.base = stored.theirs ?? Row.tombstone
+                                }
+                                // A row still settled, such as the same version again under a new tag, needs no
+                                // decoding.
+                                if let schema, updated.schema != schema.id || updated.failure != nil || updated.base != nil {
+                                    updated.reconcile(as: schema.type, using: schema)
+                                }
+                                written = updated
+                            } else if let theirs {
+                                // Nothing here: the server's version as it is. A deletion of nothing writes nothing.
+                                var new: Row = Row(id: draft.id, schema: nil, modified: Date(), theirs: theirs, tag: tag)
+                                if let schema { new.reconcile(as: schema.type, using: schema) }
+                                written = new
                             }
                         }
-                        if let failure: Failure = draft.failure {
-                            try connection.insert(failure: failure, id: draft.id, type: table)
+                        // A refusal, stamped on whatever the draft left, so the row stops uploading until the app
+                        // resolves it.
+                        if let failure: Failure = draft.failure { written?.failure = failure }
+
+                        guard let row: Row = written, row != stored else { continue }
+                        if row.ours == nil && row.theirs == nil {
+                            if stored != nil { _ = try connection.remove(id: row.id, from: table) }
+                        } else {
+                            try connection.insert(row, into: table)
                         }
                     }
                 }
-                for (zone, token) in tokens { try connection.insert(token: token, zone: zone) }
+
+                // The tokens, with the changes they end. A nil zone is stored as "", as SQLite would let many NULLs
+                // share a primary key.
+                guard let handle: OpaquePointer = connection.handle else { throw DatabaseError.closed }
+                for (zone, token) in tokens {
+                    let sql: String = token == nil
+                        ? #"DELETE FROM "_tokens" WHERE zone = ?1"#
+                        : #"INSERT INTO "_tokens" (zone, token) VALUES (?1, ?2) ON CONFLICT (zone) DO UPDATE SET token = excluded.token"#
+                    let statement: OpaquePointer
+                    do { statement = try connection.statement(sql) }
+                    catch let error as DatabaseError where error.message.hasPrefix("no such table") {
+                        // Nothing to forget yet.
+                        guard token != nil else { continue }
+                        let create: String = #"CREATE TABLE "_tokens" (zone TEXT PRIMARY KEY NOT NULL, token BLOB NOT NULL) STRICT"#
+                        let created: Int32 = sqlite3_exec(handle, create, nil, nil, nil)
+                        guard created == SQLITE_OK else { throw DatabaseError(code: created, handle: handle) }
+                        statement = try connection.statement(sql)
+                    }
+                    defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
+                    var code: Int32 = sqlite3_bind_text(statement, 1, zone, -1, transient)
+                    if code == SQLITE_OK, let token { code = bind(token, to: statement, at: 2) }
+                    guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
+                    let stepped: Int32 = sqlite3_step(statement)
+                    guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
+                }
             }
 
             // Saved: the drafts are done with.
@@ -192,259 +294,6 @@ extension Database.Connection {
         if stepped == SQLITE_DONE { return nil }
         guard stepped == SQLITE_ROW else { throw DatabaseError(code: stepped, handle: handle) }
         return try body(statement)
-    }
-
-    // MARK: Syncing with a server
-
-    /// Writes the server's version of a record, as JSON text, to `table` as the row with `id`, for a type this app
-    /// may not even have, such as one a newer version added. On a connection whose lock the caller holds, as inside
-    /// ``Database/transaction(_:)``, so a whole batch of changes commits with the server's cursor for it.
-    ///
-    ///     try connection.insert(json: text, id: .string(recordName), tag: systemFields, type: "Person")
-    ///
-    /// `table` is a type's name as ``Database/tableName(for:)`` writes it, and `id` the value's id as JSON, the form
-    /// rows keep: `.number("42")` for an `Int`, `.string(…)` for a `UUID`. `tag` is the server's metadata for this
-    /// version, such as an ETag or `CKRecord` system fields, sent back with the next upload. The JSON is converted to
-    /// JSONB without a type, so no field is dropped, and with the same encoder as every other value, so equal values
-    /// have equal bytes.
-    ///
-    /// It never merges, as the row's type may not be known yet: it becomes `theirs`, and an edit made here waits in
-    /// `ours` with the version it was made from in `base`, for registering the type, or ``fetchPending(type:limit:)``,
-    /// to merge them.
-    ///
-    /// | Stored row | Outcome |
-    /// |---|---|
-    /// | None, or in sync | The server's version, in sync; its schema unknown if the value changed. |
-    /// | Edited here to this same value | In sync. |
-    /// | Edited here | `theirs` moves on, and the version the edit was made from becomes `base`, or ``Database/Row/tombstone`` for a row created here. |
-    /// | Already waiting to merge | Only `theirs` moves; `base` clears if the server went back to it. |
-    ///
-    /// A new server version clears any failure, as each was judged against the version before.
-    /// - Throws: `DecodingError` when `json` is not JSON, a ``DatabaseError`` for a table name that is empty, holds a
-    ///   double quote, or begins with `sqlite_` or `_`, or a database error, so a transaction rolls back.
-    mutating func insert(json: String, id: Database.Row.ID, tag: Data, type table: String) throws {
-        try validate(table)
-        let theirs: Data = try JSONBEncoder().encode(parsing: json)
-        try receive(theirs, id: id, tag: tag, in: table)
-    }
-
-    /// Records that the server deleted the record with `id` from `table`, as ``insert(json:id:tag:type:)`` records a
-    /// new version: `theirs` becomes nil, with the server's `tag` for the deletion.
-    ///
-    ///     try connection.delete(id: .string(recordName), tag: systemFields, type: "Person")
-    ///
-    /// A row with no edit here, or one deleted here too, is removed. An edit made here is kept, waiting to merge,
-    /// and the merge stamps ``Database/Failure/deletedOnServer`` so the app can choose to restore it or let it go.
-    /// - Throws: A ``DatabaseError`` for a table name that is empty, holds a double quote, or begins with `sqlite_` or `_`,
-    ///   or a database error, so a transaction rolls back.
-    mutating func delete(id: Database.Row.ID, tag: Data, type table: String) throws {
-        try validate(table)
-        try receive(nil, id: id, tag: tag, in: table)
-    }
-
-    /// The rows waiting to upload, oldest change first, with the table each belongs to. On a connection whose lock
-    /// the caller holds, as inside ``Database/transaction(_:)``.
-    ///
-    ///     let pending: [(type: String, row: Database.Row)] = try connection.fetchPending(limit: 400)
-    ///     for (type, row) in pending {
-    ///         // Upload `try row.json`, or a deletion when it is nil, with `row.tag` as the precondition.
-    ///     }
-    ///
-    /// A row whose `theirs` is nil has no version on the server: it was created here, or restored here after the
-    /// server deleted it. Upload it as a new record. Its `tag`, if any, describes the server's deletion, not a
-    /// version to update.
-    ///
-    /// `type` is a table name, as ``Database/tableName(for:)`` writes it, to fetch from one type; nil fetches from
-    /// every type. `limit` caps the rows read from each table, and the whole result; nil, or a negative limit, reads
-    /// them all.
-    ///
-    /// It only reads. A row waiting to merge, ``Database/Row/needsMerge``, is skipped: its type is not registered on
-    /// this connection yet, as a registered type's rows merge as they download, and it uploads once the type is
-    /// registered, with ``register(_:)`` or by its first use. A row with a failure is skipped too, until the app
-    /// resolves it.
-    /// - Throws: A ``DatabaseError`` for a table name that is empty, holds a double quote, or begins with `sqlite_` or `_`,
-    ///   or a database error.
-    mutating func fetchPending(type: String? = nil, limit: Int? = nil) throws -> [(type: String, row: Database.Row)] {
-        guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
-        // One table, or every table this database has created.
-        let tables: [String]
-        if let type {
-            try validate(type)
-            tables = [type]
-        } else {
-            tables = try self.tables()
-        }
-
-        // The partial index on `modified` holds exactly the rows with `ours`, already in order.
-        var found: [(type: String, row: Database.Row)] = []
-        for table: String in tables {
-            let sql: String = #"SELECT schema, modified, failure, ours, theirs, base, tag, id FROM "\#(table)" WHERE ours IS NOT NULL AND failure IS NULL AND base IS NULL ORDER BY modified LIMIT ?1"#
-            let statement: OpaquePointer
-            do { statement = try self.statement(sql) }
-            catch let error as DatabaseError where error.message.hasPrefix("no such table") { continue }
-            defer { sqlite3_reset(statement) }
-            // A negative limit is no limit.
-            let bound: Int32 = sqlite3_bind_int64(statement, 1, Int64(limit ?? -1))
-            guard bound == SQLITE_OK else { throw DatabaseError(code: bound, handle: handle) }
-            var stepped: Int32 = sqlite3_step(statement)
-            while stepped == SQLITE_ROW {
-                found.append((type: table, row: row(try rowID(statement, 7), from: statement)))
-                stepped = sqlite3_step(statement)
-            }
-            guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
-        }
-        if tables.count > 1 { found.sort { $0.row.modified < $1.row.modified } }
-        if let limit, limit >= 0, found.count > limit { found.removeLast(found.count - limit) }
-        return found
-    }
-
-    /// Records that the server accepted `row`, as ``fetchPending(type:limit:)`` returned it, and gave its new version
-    /// `tag`. On a connection whose lock the caller holds, as inside ``Database/transaction(_:)``.
-    ///
-    ///     try connection.insert(uploaded: row, tag: systemFields, type: type)
-    ///
-    /// What was sent becomes `theirs`, with `tag`, and `base` and any failure clear. `ours` clears too, so the row is
-    /// in sync, unless the app changed it again while the upload ran: then the new change waits to upload over what
-    /// was sent. An uploaded deletion removes the row. A row removed since does nothing.
-    /// - Throws: A ``DatabaseError`` for a table name that is empty, holds a double quote, or begins with `sqlite_` or `_`,
-    ///   or a database error, so a transaction rolls back.
-    mutating func insert(uploaded row: Database.Row, tag: Data, type table: String) throws {
-        try validate(table)
-        guard var stored: Database.Row = try fetch(id: row.id, in: table) else { return }
-        let sent: Data? = row.value
-        if stored.value == sent { stored.ours = nil }
-        stored.theirs = sent
-        stored.base = nil
-        stored.tag = tag
-        stored.failure = nil
-        if stored.ours == nil && stored.theirs == nil { _ = try remove(id: stored.id, from: table) }
-        else { try insert(stored, into: table) }
-    }
-
-    /// Stamps `failure` on the row with `id` in `table`, such as the server's reason for refusing an upload, so the
-    /// row stops uploading until the app resolves it. On a connection whose lock the caller holds, as inside
-    /// ``Database/transaction(_:)``.
-    ///
-    ///     try connection.insert(failure: .recordTooLarge, id: row.id, type: type)
-    ///
-    /// Only `failure` is written. Inserting or deleting the value clears it, as does a new version from the server.
-    /// A missing row does nothing.
-    /// - Throws: A ``DatabaseError`` for a table name that is empty, holds a double quote, or begins with `sqlite_` or `_`,
-    ///   or a database error, so a transaction rolls back.
-    mutating func insert(failure: Database.Failure, id: Database.Row.ID, type table: String) throws {
-        try validate(table)
-        guard var stored: Database.Row = try fetch(id: id, in: table), stored.failure != failure else { return }
-        stored.failure = failure
-        try insert(stored, into: table)
-    }
-
-    /// Keeps `token`, the server's bookmark in its feed of changes for `zone`, or forgets it when `token` is nil. On
-    /// a connection whose lock the caller holds, as inside ``Database/transaction(_:)``, so the token commits with
-    /// the batch of changes it ends.
-    ///
-    ///     try database.transaction { (connection: inout Database.Connection) in
-    ///         for record in changed { try connection.insert(json: record.json, id: record.id, tag: record.tag, type: record.type) }
-    ///         try connection.insert(token: newToken, zone: "Notes")
-    ///     }
-    ///
-    /// A server hands back one token per batch rather than one per record: a `CKServerChangeToken` per CloudKit zone,
-    /// or a REST server's "changes since" cursor. `zone` names whose feed it is; nil is a feed of the whole database,
-    /// such as CloudKit's database token or a single REST feed, and is the same as `""`. Forgetting a token, as when
-    /// CloudKit answers `changeTokenExpired`, makes the next fetch start from the beginning.
-    ///
-    /// Tokens live in this database's own `_tokens` table, which no type's table can be named, beside the rows.
-    /// - Throws: A database error, so a transaction rolls back.
-    mutating func insert(token: Data?, zone: String? = nil) throws {
-        guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
-        guard let token else {
-            let statement: OpaquePointer
-            do { statement = try self.statement(#"DELETE FROM "_tokens" WHERE zone = ?1"#) }
-            catch let error as DatabaseError where error.message.hasPrefix("no such table") { return }
-            defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
-            let bound: Int32 = sqlite3_bind_text(statement, 1, zone ?? "", -1, transient)
-            guard bound == SQLITE_OK else { throw DatabaseError(code: bound, handle: handle) }
-            let stepped: Int32 = sqlite3_step(statement)
-            guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
-            return
-        }
-        let sql: String = #"INSERT INTO "_tokens" (zone, token) VALUES (?1, ?2) ON CONFLICT (zone) DO UPDATE SET token = excluded.token"#
-        let statement: OpaquePointer
-        do { statement = try self.statement(sql) }
-        catch let error as DatabaseError where error.message.hasPrefix("no such table") {
-            // A nil zone is stored as "", as SQLite would let many NULLs share a primary key.
-            let create: String = #"CREATE TABLE "_tokens" (zone TEXT PRIMARY KEY NOT NULL, token BLOB NOT NULL) STRICT"#
-            let created: Int32 = sqlite3_exec(handle, create, nil, nil, nil)
-            guard created == SQLITE_OK else { throw DatabaseError(code: created, handle: handle) }
-            statement = try self.statement(sql)
-        }
-        defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
-        let codes: [Int32] = [
-            sqlite3_bind_text(statement, 1, zone ?? "", -1, transient),
-            bind(token, to: statement, at: 2),
-        ]
-        if let failed: Int32 = codes.first(where: { $0 != SQLITE_OK }) { throw DatabaseError(code: failed, handle: handle) }
-        let stepped: Int32 = sqlite3_step(statement)
-        guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
-    }
-
-    /// The token kept for `zone` by ``insert(token:zone:)``, or nil when there is none, so a fetch of changes starts
-    /// from the beginning. On a connection whose lock the caller holds, as inside ``Database/transaction(_:)``.
-    ///
-    ///     let token: Data? = try connection.fetchToken(zone: "Notes")
-    ///
-    /// - Throws: A database error.
-    mutating func fetchToken(zone: String? = nil) throws -> Data? {
-        guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
-        let statement: OpaquePointer
-        do { statement = try self.statement(#"SELECT token FROM "_tokens" WHERE zone = ?1"#) }
-        catch let error as DatabaseError where error.message.hasPrefix("no such table") { return nil }
-        defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
-        let bound: Int32 = sqlite3_bind_text(statement, 1, zone ?? "", -1, transient)
-        guard bound == SQLITE_OK else { throw DatabaseError(code: bound, handle: handle) }
-        let stepped: Int32 = sqlite3_step(statement)
-        if stepped == SQLITE_DONE { return nil }
-        guard stepped == SQLITE_ROW else { throw DatabaseError(code: stepped, handle: handle) }
-        return blob(statement, 0)
-    }
-
-    /// Writes `theirs`, the server's version with `tag`, or nil for its deletion, under the row with `id` in `table`,
-    /// by the rules of ``insert(json:id:tag:type:)``. Never merges.
-    fileprivate mutating func receive(_ theirs: Data?, id: Database.Row.ID, tag: Data, in table: String) throws {
-        // A type registered on this connection settles as it downloads: merged, validated, and stamped in this one
-        // write. Any other waits as it is until its type is registered.
-        let schema: Database.Schema? = schemas.values.first { (schema: Database.Schema) -> Bool in schema.table == table }
-        guard let stored: Database.Row = try fetch(id: id, in: table) else {
-            // Nothing here: the server's version as it is, or nothing at all for a deletion.
-            guard let theirs else { return }
-            var new: Database.Row = Database.Row(id: id, schema: nil, modified: Date(), theirs: theirs, tag: tag)
-            if let schema { new.reconcile(as: schema.type, using: schema) }
-            try insert(new, into: table)
-            return
-        }
-        var written: Database.Row = stored
-        written.theirs = theirs
-        written.tag = tag
-        if theirs != stored.theirs { written.failure = nil }
-
-        if stored.ours == nil || stored.value == theirs {
-            // In sync, or this device made the same change: the server's version is the value.
-            written.ours = nil
-            written.base = nil
-            if written.value != stored.value { written.schema = nil }
-        } else if let base: Data = stored.base {
-            // Already waiting to merge from `base`: only the server's side moves, unless it went back to `base`.
-            if theirs == (base == Database.Row.tombstone ? nil : base) { written.base = nil }
-        } else if theirs != stored.theirs {
-            // An edit made from the previous server version, or from nothing, which is now the merge's ancestor.
-            written.base = stored.theirs ?? Database.Row.tombstone
-        }
-
-        // A row still settled, such as the same version again under a new tag, needs no decoding.
-        if let schema, written.schema != schema.id || written.failure != nil || written.base != nil {
-            written.reconcile(as: schema.type, using: schema)
-        }
-        if written.ours == nil && written.theirs == nil { _ = try remove(id: id, from: table) }
-        else if written != stored { try insert(written, into: table) }
     }
 
     /// Writes every field of `row` to `table`, replacing the row with the same id: an upsert, as a context's drafts
@@ -660,6 +509,87 @@ extension DatabaseError {
 
     /// The error for using a database after ``Database/close()``.
     static let closed: DatabaseError = DatabaseError(code: SQLITE_MISUSE, message: "The database is closed.")
+}
+
+extension Database.Context {
+    // MARK: Reading for a server
+
+    /// The rows waiting to upload, oldest change first, with the table each belongs to, read from the container's
+    /// last commit.
+    ///
+    ///     let pending: [(type: String, row: Database.Row)] = try context.fetchPending(limit: 400)
+    ///     for (type, row) in pending {
+    ///         // Upload `try row.json`, or a deletion when it is nil, with `row.tag` as the precondition.
+    ///     }
+    ///
+    /// A row whose `theirs` is nil has no version on the server: it was created here, or restored here after the
+    /// server deleted it. Upload it as a new record. Its `tag`, if any, describes the server's deletion, not a
+    /// version to update.
+    ///
+    /// `type` is a table name, as ``Database/tableName(for:)`` writes it, to fetch from one type; nil fetches from
+    /// every type. `limit` caps the rows read from each table, and the whole result; nil, or a negative limit, reads
+    /// them all.
+    ///
+    /// It only reads. A row waiting to merge, ``Database/Row/needsMerge``, is skipped: its type is not registered
+    /// yet, as a registered type's rows merge as they download, and it uploads once the type is registered. A row
+    /// with a failure is skipped too, until the app resolves it.
+    /// - Throws: A ``DatabaseError`` for a table name that is empty, holds a double quote, or begins with `sqlite_` or `_`,
+    ///   or a database error.
+    func fetchPending(type: String? = nil, limit: Int? = nil) throws -> [(type: String, row: Database.Row)] {
+        if let type { try validate(type) }
+        return try container.transaction { (connection: inout Database.Connection) throws -> [(type: String, row: Database.Row)] in
+            guard let handle: OpaquePointer = connection.handle else { throw DatabaseError.closed }
+            // One table, or every table this database has created.
+            let tables: [String] = try type.map { (type: String) -> [String] in [type] } ?? connection.tables()
+
+            // The partial index on `modified` holds exactly the rows with `ours`, already in order.
+            var found: [(type: String, row: Database.Row)] = []
+            for table: String in tables {
+                let sql: String = #"SELECT schema, modified, failure, ours, theirs, base, tag, id FROM "\#(table)" WHERE ours IS NOT NULL AND failure IS NULL AND base IS NULL ORDER BY modified LIMIT ?1"#
+                let statement: OpaquePointer
+                do { statement = try connection.statement(sql) }
+                catch let error as DatabaseError where error.message.hasPrefix("no such table") { continue }
+                defer { sqlite3_reset(statement) }
+                // A negative limit is no limit.
+                let bound: Int32 = sqlite3_bind_int64(statement, 1, Int64(limit ?? -1))
+                guard bound == SQLITE_OK else { throw DatabaseError(code: bound, handle: handle) }
+                var stepped: Int32 = sqlite3_step(statement)
+                while stepped == SQLITE_ROW {
+                    found.append((type: table, row: row(try rowID(statement, 7), from: statement)))
+                    stepped = sqlite3_step(statement)
+                }
+                guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
+            }
+            if tables.count > 1 { found.sort { $0.row.modified < $1.row.modified } }
+            if let limit, limit >= 0, found.count > limit { found.removeLast(found.count - limit) }
+            return found
+        }
+    }
+
+    /// The token last saved for `zone`, or nil when there is none, so a fetch of changes starts from the beginning.
+    /// Read from the container's last commit; a token waiting in this context is not saved yet.
+    ///
+    ///     let token: Data? = try context.fetchToken(zone: "Notes")
+    ///
+    /// A server hands back one token per batch rather than one per record: a `CKServerChangeToken` per CloudKit zone,
+    /// or a REST server's "changes since" cursor. `zone` names whose feed it is; nil is a feed of the whole database,
+    /// and is the same as `""`.
+    /// - Throws: A database error.
+    func fetchToken(zone: String? = nil) throws -> Data? {
+        try container.transaction { (connection: inout Database.Connection) throws -> Data? in
+            guard let handle: OpaquePointer = connection.handle else { throw DatabaseError.closed }
+            let statement: OpaquePointer
+            do { statement = try connection.statement(#"SELECT token FROM "_tokens" WHERE zone = ?1"#) }
+            catch let error as DatabaseError where error.message.hasPrefix("no such table") { return nil }
+            defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
+            let bound: Int32 = sqlite3_bind_text(statement, 1, zone ?? "", -1, transient)
+            guard bound == SQLITE_OK else { throw DatabaseError(code: bound, handle: handle) }
+            let stepped: Int32 = sqlite3_step(statement)
+            if stepped == SQLITE_DONE { return nil }
+            guard stepped == SQLITE_ROW else { throw DatabaseError(code: stepped, handle: handle) }
+            return blob(statement, 0)
+        }
+    }
 }
 
 /// Throws unless `table` is safe to write between double quotes in SQL and is not one SQLite or this database

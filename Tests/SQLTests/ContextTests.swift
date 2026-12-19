@@ -73,7 +73,7 @@ import Versioning
         let stored: Database.Row = try #require(try database.fetch(id: .string("n1"), in: "Note"))
         #expect(stored.tag == Data([1]))
         #expect(stored.theirs == draft.theirs)
-        #expect(try database.transaction { (connection: inout Database.Connection) throws -> Data? in try connection.fetchToken() } == Data([9]))
+        #expect(try context.fetchToken() == Data([9]))
         #expect(database.changeCounts.withLock { (counts: inout [String: Int]) -> Int? in counts["Note"] } == 1)
 
         // Saved drafts are cleared: saving again writes nothing.
@@ -84,10 +84,9 @@ import Versioning
 
     @Test func aLaterChangeToARecordReplacesTheDraft() throws {
         let database: Database = try Database()
-        try database.transaction { (connection: inout Database.Connection) -> Void in
-            try connection.insert(json: #"{"id":"n2","title":"Old","body":"","likes":0}"#, id: .string("n2"), tag: Data([1]), type: "Note")
-        }
         let context: Database.Context = Database.Context(database)
+        try context.insert(json: #"{"id":"n2","title":"Old","body":"","likes":0}"#, id: .string("n2"), tag: Data([1]), type: "Note")
+        try context.save()
         try context.insert(json: #"{"id":"n1","title":"First","body":"","likes":0}"#, id: .string("n1"), tag: Data([1]), type: "Note")
         try context.insert(json: #"{"id":"n1","title":"Second","body":"","likes":0}"#, id: .string("n1"), tag: Data([2]), type: "Note")
         try context.delete(id: .string("n2"), tag: Data([3]), type: "Note")

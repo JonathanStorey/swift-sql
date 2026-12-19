@@ -206,8 +206,7 @@ struct Benchmarks {
     /// Times a server batch of 1,000 Person records as JSON text, per row:
     /// - converting the text to JSONB in one pass, `encode(parsing:)`, against the tree route it replaces,
     ///   `JSONRepresentation(parsing:)` then encoding the tree;
-    /// - downloading new ids with `insert(json:id:tag:type:)`, all in one transaction, and the same through a server
-    ///   context's save;
+    /// - downloading new ids: received by a server context, written to its drafts, then saved in one transaction;
     /// - listing them with `fetchPending(type:)` after each was edited here, so every row waits to upload.
     @Test func syncPerson() throws {
         let count: Int = 1_000
@@ -229,41 +228,45 @@ struct Benchmarks {
             for text: String in texts { sink &+= try JSONBEncoder().encode(try JSONRepresentation(parsing: text)).count }
         } / Double(count)
 
-        // A new database for each run, so every row downloads as new.
-        let download: Double = try nanoseconds(1) {
-            let database: Database = try Database()
-            try database.transaction { (connection: inout Database.Connection) -> Void in
-                for index: Int in 0..<count { try connection.insert(json: texts[index], id: ids[index], tag: Data([1]), type: "Person") }
-            }
-        } / Double(count)
-        // The same, received by a server context and saved, as a sync adapter does.
-        let received: Double = try nanoseconds(1) {
+        // A new database for each run, so every row downloads as new: received by a server context, then saved.
+        let clock: ContinuousClock = ContinuousClock()
+        /// Nanoseconds per row in `duration`.
+        func perRow(_ duration: Duration) -> Double {
+            let components: (seconds: Int64, attoseconds: Int64) = duration.components
+            return (Double(components.seconds) * 1e9 + Double(components.attoseconds) / 1e9) / Double(count)
+        }
+        var received: Double = .infinity
+        var saved: Double = .infinity
+        for _ in 0..<5 {
             let database: Database = try Database()
             let context: Database.Context = Database.Context(database)
-            for index: Int in 0..<count { try context.insert(json: texts[index], id: ids[index], tag: Data([1]), type: "Person") }
-            try context.save()
-        } / Double(count)
+            let receiving: Duration = try clock.measure {
+                for index: Int in 0..<count { try context.insert(json: texts[index], id: ids[index], tag: Data([1]), type: "Person") }
+            }
+            let saving: Duration = try clock.measure { try context.save() }
+            if perRow(receiving) + perRow(saving) < received + saved { (received, saved) = (perRow(receiving), perRow(saving)) }
+        }
 
         let database: Database = try Database()
+        let context: Database.Context = Database.Context(database)
+        for index: Int in 0..<count { try context.insert(json: texts[index], id: ids[index], tag: Data([1]), type: "Person") }
+        try context.save()
         try database.transaction { (connection: inout Database.Connection) -> Void in
-            for index: Int in 0..<count { try connection.insert(json: texts[index], id: ids[index], tag: Data([1]), type: "Person") }
             for var person: Person in people {
                 person.age += 1
                 try connection.write(person)
             }
         }
         let pending: Double = try nanoseconds(20) {
-            sink &+= try database.transaction { (connection: inout Database.Connection) throws -> Int in
-                try connection.fetchPending(type: "Person").count
-            }
+            sink &+= try context.fetchPending(type: "Person").count
         } / Double(count)
 
         print("""
             Sync Person, per row of \(count)
               JSON to JSONB, one pass  \(Int(transcode.rounded())) ns
               JSON to JSONB, by tree   \(Int(tree.rounded())) ns
-              Download new ids         \(Int(download.rounded())) ns
-              Download, server context \(Int(received.rounded())) ns
+              Download, received       \(Int(received.rounded())) ns
+              Download, saved          \(Int(saved.rounded())) ns
               Fetch pending            \(Int(pending.rounded())) ns
             """)
         #expect(sink > 0)
@@ -433,6 +436,8 @@ struct Benchmarks {
         }
         let keys: [Database.Row.ID] = try people.prefix(1_000).map { (person: Person) throws -> Database.Row.ID in try Database.Row.ID(id: person.id) }
         let downloads: Database = try Database()
+        // One server context, saved after each download, as a sync adapter saves each batch.
+        let context: Database.Context = Database.Context(downloads)
         var next: Int = 0
         /// Downloads the next of the thousand records again, with a new tag: the version stored, or when `changing`,
         /// the other one.
@@ -442,9 +447,8 @@ struct Benchmarks {
             // is a new value, and an even number of passes ends where it began.
             let version: Int = changing ? (next / keys.count + 1) % 2 : 0
             next += 1
-            try downloads.transaction { (connection: inout Database.Connection) -> Void in
-                try connection.insert(json: versions[version][index], id: keys[index], tag: Data([UInt8(truncatingIfNeeded: next)]), type: table)
-            }
+            try context.insert(json: versions[version][index], id: keys[index], tag: Data([UInt8(truncatingIfNeeded: next)]), type: table)
+            try context.save()
         }
         // Every id stored once first, so each run updates rows that are there; whole passes keep versions in step.
         for _ in 0..<keys.count { try download(changing: false) }

@@ -99,8 +99,13 @@ extension Database.Context {
     // MARK: Receiving from a server
 
     /// Receives the server's version of the record with `id` in `type`'s table, as JSON, with the server's `tag`,
-    /// such as an ETag or `CKRecord` system fields. On save it is stored by the rules of
-    /// ``Database/Connection/insert(json:id:tag:type:)``.
+    /// such as an ETag or `CKRecord` system fields, sent back with the next upload. It is written to the drafts now,
+    /// as JSONB converted without a type so no field is dropped, and saved by the receive rules: it never merges.
+    ///
+    ///     try context.insert(json: text, id: .string(recordName), tag: systemFields, type: "Person")
+    ///
+    /// `type` is a type's name as ``Database/tableName(for:)`` writes it, and `id` the value's id as JSON, the form
+    /// rows keep: `.number("42")` for an `Int`, `.string(…)` for a `UUID`.
     /// - Throws: `DecodingError` when `json` is not JSON, or a ``DatabaseError`` for a table name that is empty,
     ///   holds a double quote, or begins with `sqlite_` or `_`.
     func insert(json: String, id: Database.Row.ID, tag: Data, type: String) throws {
@@ -110,7 +115,8 @@ extension Database.Context {
     }
 
     /// Receives the server's deletion of the record with `id` in `type`'s table, with the server's `tag`. On save it
-    /// is stored by the rules of ``Database/Connection/delete(id:tag:type:)``.
+    /// is saved by the receive rules: a row with no edit here, or one deleted here too, is removed, and an edit made
+    /// here waits to merge, which stamps ``Database/Failure/deletedOnServer`` so the app can restore it or let it go.
     /// - Throws: A ``DatabaseError`` for a table name that is empty, holds a double quote, or begins with `sqlite_` or `_`.
     func delete(id: Database.Row.ID, tag: Data, type: String) throws {
         try validate(type)
@@ -118,8 +124,9 @@ extension Database.Context {
         try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in try drafts.insert(draft, into: type) }
     }
 
-    /// Receives the server's answer that it saved `row`, as uploaded, under `tag`. On save it is stored by the rules
-    /// of ``Database/Connection/insert(uploaded:tag:type:)``.
+    /// Receives the server's answer that it saved `row`, as ``fetchPending(type:limit:)`` returned it, under `tag`.
+    /// On save what was sent becomes the server's version, in sync unless the app changed the row again while the
+    /// upload ran.
     /// - Throws: A ``DatabaseError`` for a table name that is empty, holds a double quote, or begins with `sqlite_` or `_`.
     func insert(uploaded row: Database.Row, tag: Data, type: String) throws {
         try validate(type)
@@ -128,7 +135,7 @@ extension Database.Context {
     }
 
     /// Receives the server's refusal of the row with `id`, as `failure`, stamped on any change to it already waiting.
-    /// On save it is stamped by the rules of ``Database/Connection/insert(failure:id:type:)``.
+    /// On save the stored row is stamped, so it stops uploading until the app resolves it; a missing row is left alone.
     /// - Throws: A ``DatabaseError`` for a table name that is empty, holds a double quote, or begins with `sqlite_` or `_`.
     func insert(failure: Database.Failure, id: Database.Row.ID, type: String) throws {
         try validate(type)
@@ -139,8 +146,9 @@ extension Database.Context {
         }
     }
 
-    /// Receives `token`, the server's bookmark in its feed of changes for `zone`, or its loss when nil. On save it
-    /// is kept by ``Database/Connection/insert(token:zone:)``, in the same transaction as the changes it ends.
+    /// Receives `token`, the server's bookmark in its feed of changes for `zone`, or its loss when nil, as when
+    /// CloudKit answers `changeTokenExpired`. On save it is kept in the same transaction as the changes it ends; nil
+    /// `zone` is a feed of the whole database, the same as `""`.
     func insert(token: Data?, zone: String? = nil) {
         // `.some`, so a nil token is kept as a forgetting rather than removing the key.
         tokens.withLock { (tokens: inout [String: Data?]) -> Void in tokens[zone ?? ""] = .some(token) }

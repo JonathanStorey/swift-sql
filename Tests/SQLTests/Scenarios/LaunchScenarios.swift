@@ -49,7 +49,7 @@ extension Scenarios {
                 #expect(throws: (any Error).self) { try phone.pull() }
                 // Nothing of the page was kept, its token included, so the next pull asks for all of it again.
                 #expect(try phone.rows().isEmpty)
-                #expect(try phone.database.transaction { (connection: inout Database.Connection) throws -> Data? in try connection.fetchToken() } == nil)
+                #expect(try Database.Context(phone.database).fetchToken() == nil)
                 server.write(#"{"id":"n2","title":"Fixed","body":"","likes":0}"#, id: "n2")
                 try phone.pull()
                 #expect(try phone.note("n1")?.title == "Fine")

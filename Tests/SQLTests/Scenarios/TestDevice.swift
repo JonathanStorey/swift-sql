@@ -43,12 +43,9 @@ final class TestDevice {
     /// Downloads every change since this device's token, and the new token, into a server context of its own, saved
     /// as one page. A record that is not JSON throws as it arrives, so the context and its page are dropped whole.
     func pull() throws {
-        let token: Int = try database.transaction { (connection: inout Database.Connection) throws -> Int in
-            guard let token: Data = try connection.fetchToken() else { return 0 }
-            return TestServer.version(token)
-        }
-        let page: (changes: [(key: TestServer.Key, record: TestServer.Record)], token: Int) = server.changes(since: token)
         let context: Database.Context = Database.Context(database)
+        let token: Int = try context.fetchToken().map { (token: Data) -> Int in TestServer.version(token) } ?? 0
+        let page: (changes: [(key: TestServer.Key, record: TestServer.Record)], token: Int) = server.changes(since: token)
         for change: (key: TestServer.Key, record: TestServer.Record) in page.changes {
             let tag: Data = TestServer.tag(change.record.version)
             if let json: String = change.record.json {
@@ -93,9 +90,7 @@ final class TestDevice {
 
     /// The rows waiting to upload, oldest change first.
     func pending() throws -> [(type: String, row: Database.Row)] {
-        try database.transaction { (connection: inout Database.Connection) throws -> [(type: String, row: Database.Row)] in
-            try connection.fetchPending()
-        }
+        try Database.Context(database).fetchPending()
     }
 
     /// Forgets the change token, so the next pull receives every change again, as after a token the server expired.
