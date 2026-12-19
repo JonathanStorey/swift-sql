@@ -540,7 +540,7 @@ extension Database.Connection {
     }
 
     /// Writes `draft`, a change made here, over `stored`, the row with its id in `table` as just fetched: the write
-    /// Database/save(_:) makes for each draft.
+    /// ``Database/save(_:)`` makes for each draft.
     ///
     ///     try connection.merge(draft, over: try connection.fetch(id: draft.id, in: table), into: table, using: schema)
     ///
