@@ -75,23 +75,21 @@ public final class Database: Sendable {
             sqlite3_close(handle)
             throw DatabaseError(code: tuned, message: "\(message) (\(path))")
         }
-        connection = Mutex(Connection(handle: handle))
-
-        // The reader opens after the writer, which created the file and turned on its write-ahead log.
+        // The reader opens after the writer, which created the file and turned on its write-ahead log, and before
+        // the writer's handle is handed to its lock, after which this init may no longer touch it.
         readsFromWriter = path == ":memory:"
-        guard !readsFromWriter else {
-            reader = Mutex(Connection(handle: nil, isReader: true))
-            return
-        }
         var readHandle: OpaquePointer? = nil
-        let readFlags: Int32 = SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_EXRESCODE
-        let opened: Int32 = sqlite3_open_v2(path, &readHandle, readFlags, nil)
-        guard opened == SQLITE_OK else {
-            let message: String = readHandle.map { (handle: OpaquePointer) -> String in String(cString: sqlite3_errmsg(handle)) } ?? String(cString: sqlite3_errstr(opened))
-            sqlite3_close(readHandle)
-            sqlite3_close(handle)
-            throw DatabaseError(code: opened, message: "\(message) (\(path))")
+        if !readsFromWriter {
+            let readFlags: Int32 = SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_EXRESCODE
+            let opened: Int32 = sqlite3_open_v2(path, &readHandle, readFlags, nil)
+            guard opened == SQLITE_OK else {
+                let message: String = readHandle.map { (handle: OpaquePointer) -> String in String(cString: sqlite3_errmsg(handle)) } ?? String(cString: sqlite3_errstr(opened))
+                sqlite3_close(readHandle)
+                sqlite3_close(handle)
+                throw DatabaseError(code: opened, message: "\(message) (\(path))")
+            }
         }
+        connection = Mutex(Connection(handle: handle))
         reader = Mutex(Connection(handle: readHandle, isReader: true))
     }
 
