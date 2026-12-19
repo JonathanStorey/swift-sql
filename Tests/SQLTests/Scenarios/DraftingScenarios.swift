@@ -11,7 +11,7 @@ extension Scenarios {
                 let phone: TestDevice = try TestDevice(server)
                 let mac: TestDevice = try TestDevice(server)
                 let note: Note = Note(id: "n1", title: "Groceries")
-                try phone.draft(note)
+                phone.draft(note)
                 try phone.sync()
                 #expect(server.saves == 0)
                 #expect(try phone.note("n1") == nil)
@@ -28,8 +28,8 @@ extension Scenarios {
             try Scenarios.play {
                 let server: TestServer = TestServer()
                 let phone: TestDevice = try TestDevice(server)
-                try phone.draft(Note(id: "n1", title: "Mistake"))
-                try phone.draftDeletion(of: "n1")
+                phone.draft(Note(id: "n1", title: "Mistake"))
+                phone.draftDeletion(of: "n1")
                 try phone.save()
                 try phone.sync()
                 #expect(server.saves == 0)
@@ -76,13 +76,13 @@ extension Scenarios {
                     return
                 }
                 held.title = "First"
-                try phone.draft(held)
+                phone.draft(held)
                 try mac.edit(note: "n1") { $0.body = "Mac's body" }
                 try mac.sync()
                 try phone.pull()
                 // The app saves the struct it held, body unchanged since it read it: the server's body survives.
                 held.title = "Second"
-                try phone.draft(held)
+                phone.draft(held)
                 try phone.save()
                 try phone.sync()
                 #expect(try server.note("n1") == Note(id: "n1", title: "Second", body: "Mac's body"))
@@ -92,20 +92,21 @@ extension Scenarios {
         @Test func likesDraftedOnTwoDevicesAddUp() throws {
             try Scenarios.play {
                 let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try Editing.synced(Note(id: "n1", title: "Title", likes: 3))
+                // The same change on both devices, one like each, still adds up.
                 try phone.draftEdit(note: "n1") { $0.likes.rawValue += 1 }
-                try mac.edit(note: "n1") { $0.likes.rawValue += 2 }
+                try mac.edit(note: "n1") { $0.likes.rawValue += 1 }
                 try mac.sync()
                 try phone.pull()
                 try phone.save()
                 try phone.sync()
-                #expect(try server.note("n1")?.likes.rawValue == 6)
+                #expect(try server.note("n1")?.likes.rawValue == 5)
             }
         }
 
         @Test func aDraftedDeletionOfANoteEditedElsewhereFailsToSave() throws {
             try Scenarios.play {
                 let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try Editing.synced()
-                try phone.draftDeletion(of: "n1")
+                phone.draftDeletion(of: "n1")
                 try mac.edit(note: "n1") { $0.title = "Mac's title" }
                 try mac.sync()
                 try phone.pull()
@@ -116,7 +117,7 @@ extension Scenarios {
                     Issue.record("The phone lost the note.")
                     return
                 }
-                try phone.draft(kept)
+                phone.draft(kept)
                 try phone.save()
                 #expect(try phone.drafts().isEmpty)
                 try phone.sync()
@@ -142,7 +143,7 @@ extension Scenarios {
             try Scenarios.play(iterations: 10) {
                 let server: TestServer = TestServer()
                 let phone: TestDevice = try TestDevice(server)
-                for index: Int in 0..<100 { try phone.draft(Note(id: "n\(index)", title: "Note \(index)")) }
+                for index: Int in 0..<100 { phone.draft(Note(id: "n\(index)", title: "Note \(index)")) }
                 try phone.save()
                 #expect(try phone.drafts().isEmpty)
                 try phone.sync()

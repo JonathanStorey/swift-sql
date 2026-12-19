@@ -74,9 +74,9 @@ import Versioning
         let stored: Data? = try database.fetch(id: Database.Row.ID(id: person.id), in: Database.tableName(for: Person.self))?.value
         let context: Database.Context = Database.Context(database)
         person.age += 1
-        try context.insert(person)
+        context.insert(person)
         person.age += 1
-        try context.insert(person)
+        context.insert(person)
         let draft: Database.Row? = try context.drafts.fetch(id: Database.Row.ID(id: person.id), in: Database.tableName(for: Person.self))
         // The first touch keeps the container's value; later inserts change only the draft's own.
         #expect(draft?.base == stored)
@@ -92,7 +92,7 @@ import Versioning
     @Test func insertWithNothingStoredHasNoBase() throws {
         let database: Database = try Database()
         let context: Database.Context = Database.Context(database)
-        try context.insert(SQLTests.person)
+        context.insert(SQLTests.person)
         let draft: Database.Row? = try context.drafts.fetch(id: Database.Row.ID(id: SQLTests.person.id), in: Database.tableName(for: Person.self))
         #expect(draft?.base == nil)
         #expect(try context.fetch(Person.self, id: SQLTests.person.id) == SQLTests.person)
@@ -102,7 +102,7 @@ import Versioning
         let database: Database = try Database()
         try database.transaction { (connection: inout Database.Connection) -> Void in try connection.insert(SQLTests.person) }
         let context: Database.Context = Database.Context(database)
-        try context.delete(Person.self, id: SQLTests.person.id)
+        context.delete(Person.self, id: SQLTests.person.id)
         let draft: Database.Row? = try context.drafts.fetch(id: Database.Row.ID(id: SQLTests.person.id), in: Database.tableName(for: Person.self))
         #expect(draft?.ours == Database.Row.tombstone)
         #expect(draft?.base != nil)
@@ -115,5 +115,17 @@ import Versioning
     @Test func savingNothingDoesNothing() throws {
         let database: Database = try Database()
         try Database.Context(database).save()
+    }
+
+    @Test func aContainerErrorWaitsForSave() throws {
+        let database: Database = try Database()
+        let context: Database.Context = Database.Context(database)
+        try database.close()
+        // Inserting cannot throw: the closed container's error waits for the save.
+        context.insert(SQLTests.person)
+        let draft: Database.Row? = try context.drafts.fetch(id: Database.Row.ID(id: SQLTests.person.id), in: Database.tableName(for: Person.self))
+        #expect(draft?.base == nil)
+        #expect(throws: DatabaseError.self) { try context.save() }
+        #expect(try context.drafts.fetch(id: Database.Row.ID(id: SQLTests.person.id), in: Database.tableName(for: Person.self)) != nil)
     }
 }

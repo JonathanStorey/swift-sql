@@ -46,8 +46,8 @@ extension Database.Row {
     /// | deleted | deleted | Nothing to write, unless a merge with the server failed: then the tombstone. |
     /// | updated | deleted | Restore: the draft as it is, so an edit is not lost to a delete. |
     /// | deleted | updated | ``Database/Failure/localMergeConflict``, so a delete does not lose an edit. |
-    /// | updated | updated | Three-way merge from the base, the draft winning each conflict; nothing if equal. |
-    /// | inserted | inserted | Two-way merge, as both created the id; the draft wins; nothing if equal. |
+    /// | updated | updated | Three-way merge from the base, the draft winning each conflict; nothing if it equals this row. |
+    /// | inserted | inserted | Two-way merge, as both created the id; the draft wins; nothing if it equals this row. |
     ///
     /// Every other pair cannot happen: an inserted side had no ancestor, and an updated or deleted side had one.
     ///
@@ -118,7 +118,8 @@ extension Database.Row {
             guard let ours: Data = draft.value, let stored: Data = self.value else {
                 preconditionFailure("An inserted or updated row has a value.")
             }
-            if ours == stored { return nil }
+            // Merged even when the two are equal: both sides making the same change to a `Mergeable` value, such as
+            // adding one like each, adds up. A draft is never an echo of the row it saves over.
             // Merged as JSON by the type's own rules, so `Mergeable` values, identified arrays, sets and optionals
             // merge as their types do. Favoring ours settles every conflict with the draft's side instead of throwing.
             let mine: JSONRepresentation = try decoder.decode(JSONRepresentation.self, from: ours)

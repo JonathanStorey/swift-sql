@@ -35,6 +35,9 @@ extension Database {
         private let owner: Database?
         /// The drafts: a private in-memory database with a table for each type stored here.
         let drafts: Database
+        /// The first error reading the container while inserting or deleting, which cannot throw, as SwiftData's
+        /// cannot: the next ``save()`` throws it.
+        private let pending: Mutex<(any Error)?> = Mutex(nil)
 
         /// A new, empty context for `container`, separate from its ``Database/mainContext``, as
         /// `ModelContext(container)` is: it keeps `container` alive for as long as the context lives.
@@ -84,15 +87,17 @@ extension Database {
 extension Database.Context {
     /// Keeps `value` as a draft, to merge into the container on ``save()``, replacing any draft with its id.
     ///
-    ///     try context.insert(note)
+    ///     context.insert(note)
     ///
-    /// The first insert or delete of an id here reads the container's value for it, settled as the app's type, and
-    /// keeps it as the draft's `base`, so saving knows what the app changed. Later ones change only the draft's
-    /// value, and clear any failure a save stamped on it.
+    /// The first insert or delete of an id here reads the container's value for it, settled as the app's type in
+    /// memory, and keeps it as the draft's `base`, so saving knows what the app changed. Later ones change only the
+    /// draft's value, and clear any failure a save stamped on it.
     ///
-    /// A type with no schema, or a value or id that cannot encode, is a programmer error and traps.
-    /// - Throws: A database error reading the container, such as an I/O error or a closed database.
-    public func insert<T: Codable & Identifiable & SendableMetatype>(_ value: T) throws where T.ID: Encodable {
+    /// It never throws, as SwiftData's does not: it writes only the drafts, in memory. A disk error reading the
+    /// container is kept for the next ``save()`` to throw, and the draft is kept with no `base`, so saving merges it
+    /// two ways, the draft winning each conflict. A type with no schema, or a value or id that cannot encode, is a
+    /// programmer error and traps.
+    public func insert<T: Codable & Identifiable & SendableMetatype>(_ value: T) where T.ID: Encodable {
         let id: Database.Row.ID
         let ours: Data
         do {
@@ -101,69 +106,91 @@ extension Database.Context {
         } catch {
             preconditionFailure("A \(T.self) or its id cannot be stored: \(error)")
         }
-        try drafts.connection.withLock { (drafts: inout Database.Connection) -> Void in
-            // Registering on the drafts settles nothing: a type registers before its first draft is written, and the
-            // drafts never run a transaction, whose rollback would forget it.
-            let schema: Database.Schema = try drafts.schema(for: T.self)
-            var draft: Database.Row
-            if let kept: Database.Row = try drafts.fetch(id: id, in: schema.table) {
-                draft = kept
-            } else {
-                // The first touch: the container's value, settled, so a merge waiting there is made first and the draft
-                // starts from what the app would read. Its bytes, not a decoded copy, keep fields the type lacks.
-                let base: Data? = try container.transaction { (connection: inout Database.Connection) throws -> Data? in
-                    let schema: Database.Schema = try connection.schema(for: T.self)
-                    guard let stored: Database.Row = try connection.fetch(id: id, in: schema.table) else { return nil }
-                    if stored.schema == schema.id && stored.failure == nil && stored.base == nil { return stored.value }
-                    return try connection.settle(stored, as: T.self, using: schema).row?.value
+        drafts.connection.withLock { (drafts: inout Database.Connection) -> Void in
+            do {
+                // Registering on the drafts settles nothing: a type registers before its first draft is written, and
+                // the drafts never run a transaction, whose rollback would forget it.
+                let schema: Database.Schema = try drafts.schema(for: T.self)
+                var draft: Database.Row
+                if let kept: Database.Row = try drafts.fetch(id: id, in: schema.table) {
+                    draft = kept
+                } else {
+                    // The first touch: the container's value, settled in memory, so a merge waiting there is made first
+                    // and the draft starts from what the app would read. Its bytes, not a decoded copy, keep fields the
+                    // type lacks. Nothing is written to the container.
+                    var base: Data? = nil
+                    do {
+                        base = try container.transaction { (connection: inout Database.Connection) throws -> Data? in
+                            let schema: Database.Schema = try connection.schema(for: T.self)
+                            guard var stored: Database.Row = try connection.fetch(id: id, in: schema.table) else { return nil }
+                            if stored.schema != schema.id || stored.failure != nil || stored.base != nil {
+                                stored.reconcile(as: T.self, using: schema)
+                            }
+                            return stored.value
+                        }
+                    } catch {
+                        pending.withLock { (pending: inout (any Error)?) -> Void in pending = pending ?? error }
+                    }
+                    draft = Database.Row(id: id, schema: schema.id, modified: Date(), base: base)
                 }
-                draft = Database.Row(id: id, schema: schema.id, modified: Date(), base: base)
+                draft.schema = schema.id
+                draft.modified = Date()
+                draft.failure = nil
+                draft.ours = ours
+                try drafts.insert(draft, into: schema.table)
+            } catch {
+                // The drafts live in memory: only running out of it fails them.
+                preconditionFailure("A context's drafts could not be written: \(error)")
             }
-            draft.schema = schema.id
-            draft.modified = Date()
-            draft.failure = nil
-            draft.ours = ours
-            try drafts.insert(draft, into: schema.table)
         }
     }
 
     /// Keeps the deletion of the value of `type` with `id` as a draft, a ``Database/Row/tombstone``, to merge into the
     /// container on ``save()``, as ``insert(_:)`` keeps a value.
     ///
-    ///     try context.delete(Note.self, id: note.id)
+    ///     context.delete(Note.self, id: note.id)
     ///
     /// Deleting what the container does not have saves as nothing, as does deleting a value inserted here and never
-    /// saved.
-    ///
-    /// A type with no schema, or an id that cannot encode, is a programmer error and traps.
-    /// - Throws: A database error reading the container, such as an I/O error or a closed database.
-    public func delete<T: Codable & Identifiable & SendableMetatype>(_ type: T.Type, id: T.ID) throws where T.ID: Encodable {
+    /// saved. It never throws, as ``insert(_:)`` does not. An id that cannot encode, or a type with no schema, is a
+    /// programmer error and traps.
+    public func delete<T: Codable & Identifiable & SendableMetatype>(_ type: T.Type, id: T.ID) where T.ID: Encodable {
         let key: Database.Row.ID
         do {
             key = try Database.Row.ID(id: id)
         } catch {
             preconditionFailure("The id of \(type) cannot be stored: \(error)")
         }
-        try drafts.connection.withLock { (drafts: inout Database.Connection) -> Void in
-            // As in `insert(_:)`.
-            let schema: Database.Schema = try drafts.schema(for: type)
-            var draft: Database.Row
-            if let kept: Database.Row = try drafts.fetch(id: key, in: schema.table) {
-                draft = kept
-            } else {
-                let base: Data? = try container.transaction { (connection: inout Database.Connection) throws -> Data? in
-                    let schema: Database.Schema = try connection.schema(for: type)
-                    guard let stored: Database.Row = try connection.fetch(id: key, in: schema.table) else { return nil }
-                    if stored.schema == schema.id && stored.failure == nil && stored.base == nil { return stored.value }
-                    return try connection.settle(stored, as: type, using: schema).row?.value
+        drafts.connection.withLock { (drafts: inout Database.Connection) -> Void in
+            do {
+                // As in `insert(_:)`.
+                let schema: Database.Schema = try drafts.schema(for: type)
+                var draft: Database.Row
+                if let kept: Database.Row = try drafts.fetch(id: key, in: schema.table) {
+                    draft = kept
+                } else {
+                    var base: Data? = nil
+                    do {
+                        base = try container.transaction { (connection: inout Database.Connection) throws -> Data? in
+                            let schema: Database.Schema = try connection.schema(for: type)
+                            guard var stored: Database.Row = try connection.fetch(id: key, in: schema.table) else { return nil }
+                            if stored.schema != schema.id || stored.failure != nil || stored.base != nil {
+                                stored.reconcile(as: type, using: schema)
+                            }
+                            return stored.value
+                        }
+                    } catch {
+                        pending.withLock { (pending: inout (any Error)?) -> Void in pending = pending ?? error }
+                    }
+                    draft = Database.Row(id: key, schema: schema.id, modified: Date(), base: base)
                 }
-                draft = Database.Row(id: key, schema: schema.id, modified: Date(), base: base)
+                draft.schema = schema.id
+                draft.modified = Date()
+                draft.failure = nil
+                draft.ours = Database.Row.tombstone
+                try drafts.insert(draft, into: schema.table)
+            } catch {
+                preconditionFailure("A context's drafts could not be written: \(error)")
             }
-            draft.schema = schema.id
-            draft.modified = Date()
-            draft.failure = nil
-            draft.ours = Database.Row.tombstone
-            try drafts.insert(draft, into: schema.table)
         }
     }
 
@@ -238,8 +265,15 @@ extension Database.Context {
     /// It saves every draft or none. A draft whose merge fails, such as a deletion here of a value the container
     /// changed since, rolls the whole save back; that draft is stamped with the failure and every draft is kept, for
     /// the app to resolve by inserting or deleting again.
-    /// - Throws: The ``Database/Failure`` of the draft that failed, or a database error.
+    /// A disk error that an insert or delete kept is thrown first, once, and the drafts are kept for the next save.
+    /// - Throws: An error kept by an insert or delete, the ``Database/Failure`` of the draft that failed, or a
+    ///   database error.
     public func save() throws {
+        let kept: (any Error)? = pending.withLock { (pending: inout (any Error)?) -> (any Error)? in
+            defer { pending = nil }
+            return pending
+        }
+        if let kept { throw kept }
         try drafts.connection.withLock { (drafts: inout Database.Connection) -> Void in
             // Every draft, by type. Only a type registered here has drafts, as each registers before its first draft.
             var pending: [(schema: Database.Schema, rows: [Database.Row])] = []

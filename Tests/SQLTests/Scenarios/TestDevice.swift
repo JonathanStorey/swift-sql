@@ -137,13 +137,13 @@ final class TestDevice {
     // MARK: The app, through its context
 
     /// Keeps `note` as a draft in the main context, as an app's edit before it saves.
-    func draft(_ note: Note) throws {
-        try database.mainContext.insert(note)
+    func draft(_ note: Note) {
+        database.mainContext.insert(note)
     }
 
     /// Keeps the deletion of the note with `id` as a draft in the main context.
-    func draftDeletion(of id: String) throws {
-        try database.mainContext.delete(Note.self, id: id)
+    func draftDeletion(of id: String) {
+        database.mainContext.delete(Note.self, id: id)
     }
 
     /// The note with `id` as the app reads it through the main context: its draft, or the database's.
@@ -158,7 +158,7 @@ final class TestDevice {
             return
         }
         change(&note)
-        try draft(note)
+        draft(note)
     }
 
     /// Saves the main context's drafts into the database.
