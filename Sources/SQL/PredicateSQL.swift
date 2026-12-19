@@ -41,7 +41,7 @@ struct PredicateSQL {
     private(set) var condition: String = ""
     /// The constants `condition` binds, in order: an `Int64`, a `Double`, a `String`, or the JSONB `Data` of a list or
     /// an object.
-    private(set) var arguments: [any Sendable] = []
+    fileprivate(set) var arguments: [any Sendable] = []
     /// The predicate's input type, such as `Note`, which each error names.
     private let input: Any.Type
     /// Where each variable's value is.
