@@ -624,9 +624,14 @@ extension Database.Connection {
         let decoder: JSONBDecoder = JSONBDecoder()
         var stepped: Int32 = sqlite3_step(statement)
         while stepped == SQLITE_ROW {
-            // Decoded in place, from SQLite's buffer, which the next step frees.
-            if let bytes: UnsafeRawPointer = sqlite3_column_blob(statement, 0),
-               let value: T = try? decoder.decode(type, from: UnsafeRawBufferPointer(start: bytes, count: Int(sqlite3_column_bytes(statement, 0)))) {
+            // Decoded in place, from SQLite's buffer, which the next step frees. A decoded value copies all it reads,
+            // so none points into the buffer; the buffer's address is taken as a number for that reason, so the
+            // compiler does not tie the values to the connection, whose statement owns the buffer, and lets them leave
+            // its lock. Copying each document into a `Data` first would do the same at a copy per value.
+            let address: Int = Int(bitPattern: sqlite3_column_blob(statement, 0))
+            let count: Int = Int(sqlite3_column_bytes(statement, 0))
+            if let bytes: UnsafeRawPointer = UnsafeRawPointer(bitPattern: address),
+               let value: T = try? decoder.decode(type, from: UnsafeRawBufferPointer(start: bytes, count: count)) {
                 values.append(value)
             }
             stepped = sqlite3_step(statement)
