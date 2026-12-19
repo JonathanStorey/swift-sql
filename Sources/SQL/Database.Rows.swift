@@ -82,40 +82,16 @@ extension Database {
         }
     }
 
-    /// Saves `drafts`, the app's edits grouped by type, in one transaction: the one way an app's changes reach the
-    /// database.
-    ///
-    ///     let draft: Database.Row = Database.Row(id: id, schema: nil, modified: Date(), ours: try JSONBEncoder().encode(note), theirs: checkout)
-    ///     try database.save([(type: Note.self, rows: [draft])])
-    ///
-    /// Each draft holds the app's value, or ``Row/tombstone`` for a deletion, in `ours`, and in `theirs` the value it
-    /// was made from, nil when there was none. Each type is registered first, so its table is settled, and each draft
-    /// is stamped with its type's schema, since the app encoded it from that type. Each is then merged over its stored
-    /// row by ``Connection/merge(_:over:into:using:)``, so an edit made from an older value keeps what changed since.
-    ///
-    /// The save is all or nothing: a ``Failure`` on any draft, such as a delete of a row edited since, or a database
-    /// error rolls the whole save back and is thrown. A draft that changes nothing writes nothing, and a save that
-    /// writes nothing moves no change count.
-    func save(_ drafts: [(type: any (Codable & SendableMetatype).Type, rows: [Row])]) throws {
-        guard !drafts.isEmpty else { return }
-        try transaction { (connection: inout Connection) -> Void in
-            for (type, rows) in drafts {
-                let schema: Schema = try connection.schema(for: type)
-                for var draft: Row in rows {
-                    draft.schema = schema.id
-                    let stored: Row? = try connection.fetch(id: draft.id, in: schema.table)
-                    try connection.merge(draft, over: stored, into: schema.table, using: schema)
-                }
-            }
-        }
-    }
-
     /// Merges `context`'s drafts and tokens into the database in one transaction, then clears them: the writer
     /// behind ``Context/save()``. Saving nothing does nothing.
     ///
-    /// Each draft has the shape of any row and is the server's latest word on one record: its version in `theirs`,
-    /// nil for a deletion, with its `tag`, and any refusal in `failure`; or, for an upload's confirmation, what was
-    /// sent in `ours`, with the new `tag`. `base` stays nil. A draft of a
+    /// An app's draft, `ours` with no `tag`, is the app's edit, made from `base`: its type is registered first, then
+    /// it is merged over the stored row by ``Connection/merge(_:over:into:using:)``, as every app write is. A
+    /// ``Failure`` rolls the whole save back, is stamped on that draft, and is thrown.
+    ///
+    /// Every other draft is the server's latest word on one record: its version in `theirs`, nil for a deletion,
+    /// with its `tag`, and any refusal in `failure`; or, for an upload's confirmation, what was sent in `ours`, with
+    /// the new `tag`. Its `base` stays nil. A draft of a
     /// type registered on the database merges here, by the type's own rules, through ``Row/reconcile(as:using:)``. A
     /// draft of any other type is stored as the server sent it, with an edit made here waiting in `ours` and the
     /// version it was made from in `base`, and the same reconcile merges it when its type is registered. Server data
@@ -147,97 +123,125 @@ extension Database {
             let tokens: [String: Data?] = context.tokens.withLock { (tokens: inout [String: Data?]) -> [String: Data?] in tokens }
             guard !received.isEmpty || !tokens.isEmpty else { return }
 
-            try transaction { (connection: inout Connection) throws -> Void in
-                for (table, waiting) in received {
-                    // A type registered on this connection merges now. Any other is stored as the server sent it, and
-                    // merges when its type is registered.
-                    let schema: Schema? = connection.schemas.values.first { (schema: Schema) -> Bool in schema.table == table }
-                    for draft: Row in waiting {
-                        let stored: Row? = try connection.fetch(id: draft.id, in: table)
-                        var written: Row? = stored
-                        if let tag: Data = draft.tag, draft.ours != nil {
-                            // A confirmation: what was sent, `ours`, is the server's version now. A change the app
-                            // made while the upload ran was made from it, so it stays, waiting to upload, with
-                            // nothing to merge.
-                            if var row: Row = stored {
-                                let sent: Data? = draft.value
-                                if row.value == sent { row.ours = nil }
-                                row.theirs = sent
-                                row.base = nil
-                                row.tag = tag
-                                row.failure = nil
-                                written = row
+            // The app's draft that failed to merge, to stamp once the save has rolled back.
+            var failed: (table: String, id: Row.ID)? = nil
+            do {
+                try transaction { (connection: inout Connection) throws -> Void in
+                    for (table, waiting) in received {
+                        // The app's drafts register their type here first, as the app encoded them from it: the type the
+                        // drafts met on insert. A draft of the app has `ours` and no `tag`; every server draft has a tag
+                        // but a refusal, which has no `ours`.
+                        if waiting.contains(where: { (draft: Row) -> Bool in draft.tag == nil && draft.ours != nil }),
+                           let type: any (Codable & SendableMetatype).Type = drafts.schemas.values.first(where: { (schema: Schema) -> Bool in schema.table == table })?.type {
+                            _ = try connection.schema(for: type)
+                        }
+                        // A type registered on this connection merges now. Any other is stored as the server sent it, and
+                        // merges when its type is registered.
+                        let schema: Schema? = connection.schemas.values.first { (schema: Schema) -> Bool in schema.table == table }
+                        for draft: Row in waiting {
+                            let stored: Row? = try connection.fetch(id: draft.id, in: table)
+                            if draft.tag == nil, draft.ours != nil {
+                                // The app's edit, merged over the stored row from the version it was made from, `base`.
+                                guard let schema else { preconditionFailure("The app's drafts register their type before saving.") }
+                                var edit: Row = draft
+                                edit.schema = schema.id
+                                failed = (table: table, id: draft.id)
+                                try connection.merge(edit, over: stored, into: table, using: schema)
+                                failed = nil
+                                continue
                             }
-                        } else if let tag: Data = draft.tag {
-                            let theirs: Data? = draft.theirs
-                            if var row: Row = stored {
-                                if theirs != row.theirs { row.failure = nil }
-                                if row.ours == nil || row.value == theirs {
-                                    // Nothing waiting here, or this device made the same change: the server's
-                                    // version is the value.
-                                    row.ours = nil
+                            var written: Row? = stored
+                            if let tag: Data = draft.tag, draft.ours != nil {
+                                // A confirmation: what was sent, `ours`, is the server's version now. A change the app
+                                // made while the upload ran was made from it, so it stays, waiting to upload, with
+                                // nothing to merge.
+                                if var row: Row = stored {
+                                    let sent: Data? = draft.value
+                                    if row.value == sent { row.ours = nil }
+                                    row.theirs = sent
                                     row.base = nil
-                                } else if let base: Data = row.base {
-                                    // Already waiting to merge from `base`: only the server's side moves, unless it
-                                    // went back to `base`.
-                                    if theirs == (base == Row.tombstone ? nil : base) { row.base = nil }
-                                } else if theirs != row.theirs {
-                                    // An edit waits here, made from the server version before this one, or from
-                                    // nothing: the merge's ancestor.
-                                    row.base = row.theirs ?? Row.tombstone
+                                    row.tag = tag
+                                    row.failure = nil
+                                    written = row
                                 }
-                                row.theirs = theirs
-                                row.tag = tag
-                                if row.value != stored?.value { row.schema = nil }
-                                // A row still settled, such as the same version again under a new tag, needs no
-                                // decoding.
-                                if let schema, row.schema != schema.id || row.failure != nil || row.base != nil {
-                                    row.reconcile(as: schema.type, using: schema)
+                            } else if let tag: Data = draft.tag {
+                                let theirs: Data? = draft.theirs
+                                if var row: Row = stored {
+                                    if theirs != row.theirs { row.failure = nil }
+                                    if row.ours == nil || row.value == theirs {
+                                        // Nothing waiting here, or this device made the same change: the server's
+                                        // version is the value.
+                                        row.ours = nil
+                                        row.base = nil
+                                    } else if let base: Data = row.base {
+                                        // Already waiting to merge from `base`: only the server's side moves, unless it
+                                        // went back to `base`.
+                                        if theirs == (base == Row.tombstone ? nil : base) { row.base = nil }
+                                    } else if theirs != row.theirs {
+                                        // An edit waits here, made from the server version before this one, or from
+                                        // nothing: the merge's ancestor.
+                                        row.base = row.theirs ?? Row.tombstone
+                                    }
+                                    row.theirs = theirs
+                                    row.tag = tag
+                                    if row.value != stored?.value { row.schema = nil }
+                                    // A row still settled, such as the same version again under a new tag, needs no
+                                    // decoding.
+                                    if let schema, row.schema != schema.id || row.failure != nil || row.base != nil {
+                                        row.reconcile(as: schema.type, using: schema)
+                                    }
+                                    written = row
+                                } else if let theirs {
+                                    var new: Row = Row(id: draft.id, schema: nil, modified: Date(), theirs: theirs, tag: tag)
+                                    if let schema { new.reconcile(as: schema.type, using: schema) }
+                                    written = new
                                 }
-                                written = row
-                            } else if let theirs {
-                                var new: Row = Row(id: draft.id, schema: nil, modified: Date(), theirs: theirs, tag: tag)
-                                if let schema { new.reconcile(as: schema.type, using: schema) }
-                                written = new
+                            }
+                            // A refusal, stamped on whatever the draft left, so the row stops uploading until the app
+                            // resolves it.
+                            if let failure: Failure = draft.failure { written?.failure = failure }
+
+                            guard let row: Row = written, row != stored else { continue }
+                            if row.ours == nil && row.theirs == nil {
+                                if stored != nil { _ = try connection.remove(id: row.id, from: table) }
+                            } else {
+                                try connection.insert(row, into: table)
                             }
                         }
-                        // A refusal, stamped on whatever the draft left, so the row stops uploading until the app
-                        // resolves it.
-                        if let failure: Failure = draft.failure { written?.failure = failure }
+                    }
 
-                        guard let row: Row = written, row != stored else { continue }
-                        if row.ours == nil && row.theirs == nil {
-                            if stored != nil { _ = try connection.remove(id: row.id, from: table) }
-                        } else {
-                            try connection.insert(row, into: table)
+                    // The tokens, with the changes they end. A nil zone is stored as "", as SQLite would let many NULLs
+                    // share a primary key.
+                    guard let handle: OpaquePointer = connection.handle else { throw DatabaseError.closed }
+                    for (zone, token) in tokens {
+                        let sql: String = token == nil
+                            ? #"DELETE FROM "_tokens" WHERE zone = ?1"#
+                            : #"INSERT INTO "_tokens" (zone, token) VALUES (?1, ?2) ON CONFLICT (zone) DO UPDATE SET token = excluded.token"#
+                        let statement: OpaquePointer
+                        do { statement = try connection.statement(sql) }
+                        catch let error as DatabaseError where error.message.hasPrefix("no such table") {
+                            // Nothing to forget yet.
+                            guard token != nil else { continue }
+                            let create: String = #"CREATE TABLE "_tokens" (zone TEXT PRIMARY KEY NOT NULL, token BLOB NOT NULL) STRICT"#
+                            let created: Int32 = sqlite3_exec(handle, create, nil, nil, nil)
+                            guard created == SQLITE_OK else { throw DatabaseError(code: created, handle: handle) }
+                            statement = try connection.statement(sql)
                         }
+                        defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
+                        var code: Int32 = sqlite3_bind_text(statement, 1, zone, -1, transient)
+                        if code == SQLITE_OK, let token { code = bind(token, to: statement, at: 2) }
+                        guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
+                        let stepped: Int32 = sqlite3_step(statement)
+                        guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
                     }
                 }
-
-                // The tokens, with the changes they end. A nil zone is stored as "", as SQLite would let many NULLs
-                // share a primary key.
-                guard let handle: OpaquePointer = connection.handle else { throw DatabaseError.closed }
-                for (zone, token) in tokens {
-                    let sql: String = token == nil
-                        ? #"DELETE FROM "_tokens" WHERE zone = ?1"#
-                        : #"INSERT INTO "_tokens" (zone, token) VALUES (?1, ?2) ON CONFLICT (zone) DO UPDATE SET token = excluded.token"#
-                    let statement: OpaquePointer
-                    do { statement = try connection.statement(sql) }
-                    catch let error as DatabaseError where error.message.hasPrefix("no such table") {
-                        // Nothing to forget yet.
-                        guard token != nil else { continue }
-                        let create: String = #"CREATE TABLE "_tokens" (zone TEXT PRIMARY KEY NOT NULL, token BLOB NOT NULL) STRICT"#
-                        let created: Int32 = sqlite3_exec(handle, create, nil, nil, nil)
-                        guard created == SQLITE_OK else { throw DatabaseError(code: created, handle: handle) }
-                        statement = try connection.statement(sql)
-                    }
-                    defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
-                    var code: Int32 = sqlite3_bind_text(statement, 1, zone, -1, transient)
-                    if code == SQLITE_OK, let token { code = bind(token, to: statement, at: 2) }
-                    guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
-                    let stepped: Int32 = sqlite3_step(statement)
-                    guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
+            } catch let failure as Failure {
+                // Rolled back, every draft kept; the app's draft that failed says why.
+                if let failed, var draft: Row = try drafts.fetch(id: failed.id, in: failed.table) {
+                    draft.failure = failure
+                    try drafts.insert(draft, into: failed.table)
                 }
+                throw failure
             }
 
             // Saved: the drafts are done with.
@@ -257,8 +261,11 @@ extension Database {
 extension Database.Connection {
     /// The row with `id` in `table`, or nil when there is none, on a connection whose lock the caller holds, as
     /// inside ``Database/transaction(_:)``. A missing table means no rows rather than an error.
-    mutating func fetch(id: Database.Row.ID, in table: String) throws -> Database.Row? {
-        try withRow(id: id, in: table) { (statement: OpaquePointer) -> Database.Row in row(id, from: statement) }
+    ///
+    /// `database` names where `table` is: `"main"`, this connection's own database, or one attached to it, as a
+    /// context reads its container through `"container"`.
+    mutating func fetch(id: Database.Row.ID, in table: String, of database: String = "main") throws -> Database.Row? {
+        try withRow(id: id, in: table, of: database) { (statement: OpaquePointer) -> Database.Row in row(id, from: statement) }
     }
 
     /// Runs `body` on the row with `id` in `table` while SQLite still holds it, so its columns can be read in place,
@@ -267,9 +274,9 @@ extension Database.Connection {
     /// `body` gets the statement on its one result row, columns in order: schema, modified, failure, ours, theirs,
     /// base, tag. The statement is reset when `body` returns, so nothing read in place may outlive it, and nothing
     /// may be written until then.
-    mutating func withRow<R>(id: Database.Row.ID, in table: String, _ body: (OpaquePointer) throws -> R) throws -> R? {
+    mutating func withRow<R>(id: Database.Row.ID, in table: String, of database: String = "main", _ body: (OpaquePointer) throws -> R) throws -> R? {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
-        let sql: String = #"SELECT schema, modified, failure, ours, theirs, base, tag FROM "\#(table)" WHERE id = ?1"#
+        let sql: String = #"SELECT schema, modified, failure, ours, theirs, base, tag FROM \#(database)."\#(table)" WHERE id = ?1"#
         let statement: OpaquePointer
         do { statement = try self.statement(sql) }
         catch let error as DatabaseError where error.message.hasPrefix("no such table") { return nil }
@@ -289,7 +296,7 @@ extension Database.Connection {
     mutating func insert(_ row: Database.Row, into table: String) throws {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
         let sql: String = #"""
-            INSERT INTO "\#(table)" (id, schema, modified, failure, ours, theirs, base, tag)
+            INSERT INTO main."\#(table)" (id, schema, modified, failure, ours, theirs, base, tag)
             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
             ON CONFLICT (id) DO UPDATE SET schema = excluded.schema, modified = excluded.modified,
                 failure = excluded.failure, ours = excluded.ours, theirs = excluded.theirs, base = excluded.base,
@@ -301,11 +308,11 @@ extension Database.Connection {
             // One STRICT table per type. `id` is ANY so it keeps the JSON scalar's own type: an integer id stays
             // an integer. The partial index finds the rows waiting to upload without scanning the others.
             let create: String = #"""
-                CREATE TABLE "\#(table)" (
+                CREATE TABLE main."\#(table)" (
                     id ANY PRIMARY KEY NOT NULL, schema BLOB, modified INTEGER NOT NULL,
                     failure TEXT, ours BLOB, theirs BLOB, base BLOB, tag BLOB
                 ) STRICT;
-                CREATE INDEX "\#(table).pending" ON "\#(table)" (modified) WHERE ours IS NOT NULL;
+                CREATE INDEX main."\#(table).pending" ON "\#(table)" (modified) WHERE ours IS NOT NULL;
                 """#
             let created: Int32 = sqlite3_exec(handle, create, nil, nil, nil)
             guard created == SQLITE_OK else { throw DatabaseError(code: created, handle: handle) }
@@ -347,7 +354,7 @@ extension Database.Connection {
     /// deletion can sync; removing is for rows that are finished with, such as saved drafts.
     mutating func remove(id: Database.Row.ID, from table: String) throws -> Database.Row? {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
-        let sql: String = #"DELETE FROM "\#(table)" WHERE id = ?1 RETURNING schema, modified, failure, ours, theirs, base, tag"#
+        let sql: String = #"DELETE FROM main."\#(table)" WHERE id = ?1 RETURNING schema, modified, failure, ours, theirs, base, tag"#
         let statement: OpaquePointer
         do { statement = try self.statement(sql) }
         catch let error as DatabaseError where error.message.hasPrefix("no such table") { return nil }
@@ -371,7 +378,7 @@ extension Database.Connection {
     /// Saving reads a context's drafts table by table with it.
     mutating func fetch(in table: String) throws -> [Database.Row] {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
-        let sql: String = #"SELECT schema, modified, failure, ours, theirs, base, tag, id FROM "\#(table)""#
+        let sql: String = #"SELECT schema, modified, failure, ours, theirs, base, tag, id FROM main."\#(table)""#
         let statement: OpaquePointer
         do { statement = try self.statement(sql) }
         catch let error as DatabaseError where error.message.hasPrefix("no such table") { return [] }
@@ -393,7 +400,7 @@ extension Database.Connection {
     /// none, unless the type or its rows changed since the last launch.
     mutating func reconcile(_ schema: Database.Schema) throws {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
-        let sql: String = #"SELECT schema, modified, failure, ours, theirs, base, tag, id FROM "\#(schema.table)" WHERE schema IS NOT ?1 OR base IS NOT NULL OR failure IS NOT NULL"#
+        let sql: String = #"SELECT schema, modified, failure, ours, theirs, base, tag, id FROM main."\#(schema.table)" WHERE schema IS NOT ?1 OR base IS NOT NULL OR failure IS NOT NULL"#
         // Read first, then write, so no write happens while the statement is stepping.
         var unsettled: [Database.Row] = []
         do {
@@ -427,7 +434,7 @@ extension Database.Connection {
     ///
     ///     try connection.merge(draft, over: try connection.fetch(id: draft.id, in: table), into: table, using: schema)
     ///
-    /// The draft is merged with `stored` by ``Database/Row/merging(_:using:)``, measured against `draft.theirs`, the
+    /// The draft is merged with `stored` by ``Database/Row/merging(_:using:)``, measured against `draft.base`, the
     /// version it checked out; written as it is when nothing is stored; or left alone when there is nothing to write.
     /// A tombstone the server never saw, or one it already has, removes the row instead, as there is nothing to tell
     /// it.
@@ -460,7 +467,7 @@ extension Database.Connection {
     mutating func removeAll() throws {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
         for table: String in try tables() {
-            let cleared: Int32 = sqlite3_exec(handle, #"DELETE FROM "\#(table)""#, nil, nil, nil)
+            let cleared: Int32 = sqlite3_exec(handle, #"DELETE FROM main."\#(table)""#, nil, nil, nil)
             guard cleared == SQLITE_OK else { throw DatabaseError(code: cleared, handle: handle) }
         }
     }

@@ -10,18 +10,28 @@ extension Database {
     /// A scratchpad of uncommitted changes to a database, as SwiftData's `ModelContext` is to its container.
     ///
     ///     let context: Database.Context = database.mainContext
-    ///
-    /// A context will keep the app's edits as drafts on its own connection, read the container's last commit under
-    /// them, and merge them into the container when it saves. Its app drafts are being rebuilt on that design.
-    ///
-    /// A sync adapter receives the server's changes through a context of its own. Each download, deletion, upload
-    /// confirmation and refusal is written to the context's drafts as it arrives, and the change token is kept beside
-    /// them, until ``save()`` merges them all into the container in one transaction.
-    ///
-    ///     let context: Database.Context = Database.Context(database)
-    ///     for record in page { try context.insert(json: record.json, id: record.id, tag: record.tag, type: record.type) }
-    ///     context.insert(token: page.token)
+    ///     context.insert(note)
+    ///     let read: Note? = try context.fetch(Note.self, id: note.id)
     ///     try context.save()
+    ///
+    /// A context keeps its changes as drafts, rows of the same shape as the database's, one table per type, in a
+    /// private database in memory, until ``save()`` merges them all into the container in one transaction. The
+    /// container's last commit is read under them through its file, attached read-only to the drafts, so a context
+    /// never writes the container before it saves and never waits on its writer to read.
+    ///
+    /// An app's draft holds its value in `ours`, or ``Database/Row/tombstone`` for a deletion, and in `base` the
+    /// container's value it was made from, read when the app first inserted or deleted that id here; nil when the
+    /// container had none. A sync adapter receives the server's changes through a context of its own: each
+    /// download, deletion, upload confirmation and refusal is written to the drafts as it arrives, with the
+    /// server's `tag`, and the change token is kept beside them.
+    ///
+    ///     let inbox: Database.Context = Database.Context(database)
+    ///     for record in page { try inbox.insert(json: record.json, id: record.id, tag: record.tag, type: record.type) }
+    ///     inbox.insert(token: page.token)
+    ///     try inbox.save()
+    ///
+    /// Keep the app's changes and the server's in separate contexts: both are kept by id, so a server's change to
+    /// a record replaces an app's draft of it in the same context.
     ///
     /// Like `ModelContext`, a context made with ``init(_:)`` keeps its database alive, while the
     /// ``Database/mainContext`` does not: keep the database itself for as long as its main context is used.
@@ -34,14 +44,22 @@ extension Database {
         /// The container, held strongly, for a context made with ``init(_:)``; nil for the main context.
         private let owner: Database?
         /// The changes waiting for ``save()``: rows of the same shape as the database's, one table per type, in a
-        /// private database in memory, written the moment they arrive and read by ``Database/save(_:)``.
+        /// private database in memory, written the moment they arrive and read by ``Database/save(_:)``. The
+        /// container's file is attached to it read-only, as `container`.
         ///
-        /// A server's change holds its version in `theirs`, nil for a deletion, with its `tag`, and any refusal in
-        /// `failure`. An upload's confirmation holds what was sent in `ours` instead, with the new `tag`. `base` stays
-        /// nil. A later change to a record replaces the earlier one, and a refusal is stamped on whatever waits.
+        /// An app's draft holds its value in `ours` and the container's value it was made from in `base`, with no
+        /// `tag`. A server's change holds its version in `theirs`, nil for a deletion, with its `tag`, and any refusal
+        /// in `failure`. An upload's confirmation holds what was sent in `ours` instead, with the new `tag`. A later
+        /// change to a record replaces the earlier one, and a refusal is stamped on whatever waits.
+        ///
+        /// Its connection's `schemas` keep each type the app touched here, inferred once and never registered, so
+        /// saving knows the type of each table of app drafts.
         let drafts: Database
         /// The change tokens waiting for ``save()``, keyed by zone, `""` for none; a nil token forgets that zone's.
         let tokens: Mutex<[String: Data?]> = Mutex([:])
+        /// Whether the container's file is attached to the drafts, read-only, as `container`. False for a container
+        /// in memory, which has no file to attach, so its rows are read under its own lock instead.
+        let attached: Bool
 
         /// A new, empty context for `container`, separate from its ``Database/mainContext``, as
         /// `ModelContext(container)` is: it keeps `container` alive for as long as the context lives.
@@ -57,20 +75,36 @@ extension Database {
         }
 
         /// A context for `container`, holding it strongly through `owner` when the context is not its main one.
+        ///
+        /// Takes the container's lock once, to learn its file, so a context cannot be made inside the container's
+        /// ``Database/transaction(_:)``.
         private init(_ container: Database, owner: Database?) {
             self.container = container
             self.owner = owner
+            let drafts: Database
             do {
                 drafts = try Database()
             } catch {
                 // A database in memory fails to open only when memory runs out.
                 preconditionFailure("A context could not open its drafts: \(error)")
             }
-            // Drafts live only as long as the context, so they need no journal to roll back to: each write is one
-            // statement, and a save or rollback clears them whole.
-            drafts.connection.withLock { (drafts: inout Connection) -> Void in
-                _ = sqlite3_exec(drafts.handle, "PRAGMA journal_mode=OFF", nil, nil, nil)
+            // The container's file, or "" for a database in memory.
+            let file: String = container.connection.withLock { (connection: inout Connection) -> String in
+                guard let handle: OpaquePointer = connection.handle, let name: UnsafePointer<CChar> = sqlite3_db_filename(handle, "main") else { return "" }
+                return String(cString: name)
             }
+            attached = drafts.connection.withLock { (drafts: inout Connection) -> Bool in
+                // Drafts live only as long as the context, so they need no journal to roll back to: each write is one
+                // statement, and a save or rollback clears them whole. Only `main`: the container keeps its own.
+                _ = sqlite3_exec(drafts.handle, "PRAGMA main.journal_mode=OFF", nil, nil, nil)
+                // The container, read-only: each read sees its last commit, in a snapshot of the write-ahead log, so
+                // it never waits on the container's writer, and the drafts cannot write it by mistake. Every
+                // statement on the drafts names `main.` or `container.` for that reason.
+                guard !file.isEmpty, let path: String = file.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else { return false }
+                let uri: String = "file:\(path)?mode=ro".replacingOccurrences(of: "'", with: "''")
+                return sqlite3_exec(drafts.handle, "ATTACH DATABASE '\(uri)' AS container", nil, nil, nil) == SQLITE_OK
+            }
+            self.drafts = drafts
         }
     }
 
@@ -99,8 +133,17 @@ extension Database.Context {
     /// Merges every draft and token waiting in the context into its container in one transaction, then clears them.
     /// Saving a context with nothing waiting does nothing.
     ///
+    ///     try context.save()
+    ///
+    /// An app's draft is merged over the container's row from its `base`, the draft winning each conflict, so an edit
+    /// made here and a change that reached the container since, such as a download, both survive; a draft that
+    /// changes nothing writes nothing. Its type is registered on the container first. The server's changes merge as
+    /// ``Database/save(_:)`` describes.
+    ///
     /// The save is all or nothing: if any draft fails, nothing is written, the error is thrown, and every draft still
-    /// waits, so the caller can retry or drop the context.
+    /// waits, so the caller can retry or drop the context. An app's draft whose merge fails, such as a deletion here
+    /// of a value changed since, is stamped with the ``Database/Failure``, for the app to resolve by inserting or
+    /// deleting again.
     public func save() throws {
         try container.save(self)
     }
@@ -115,6 +158,152 @@ extension Database.Context {
             preconditionFailure("A context could not clear its drafts: \(error)")
         }
         tokens.withLock { (tokens: inout [String: Data?]) -> Void in tokens = [:] }
+    }
+
+    // MARK: The app's changes
+
+    /// Keeps `value` as a draft, to merge into the container on ``save()``, replacing any draft with its id.
+    ///
+    ///     context.insert(note)
+    ///
+    /// The first insert or delete of an id here reads the container's value for it and keeps it as the draft's
+    /// `base`, so saving knows what the app changed. That read only reads, from the container's last commit through
+    /// its file attached read-only, so it never writes and never waits on a sync's transaction on another thread; a
+    /// merge the server left waiting there is settled in memory first, so the draft starts from what ``fetch(_:id:)``
+    /// shows. Later inserts change only the draft's value. Over a failure a save stamped on the draft, an insert is
+    /// the app's answer to it: the draft is made from the container's value again, so the app's choice saves.
+    ///
+    /// It never throws, as SwiftData's does not: it writes only the drafts, in memory. A value or id that cannot
+    /// encode, a type with no schema, or a closed or failing container is a programmer error and traps.
+    public func insert<T: Codable & Identifiable & SendableMetatype>(_ value: T) where T.ID: Encodable {
+        let id: Database.Row.ID
+        let ours: Data
+        do {
+            id = try Database.Row.ID(id: value.id)
+            ours = try JSONBEncoder().encode(value)
+        } catch {
+            preconditionFailure("A \(T.self) or its id cannot be stored: \(error)")
+        }
+        insert(ours: ours, id: id, as: T.self)
+    }
+
+    /// Keeps the deletion of the value of `type` with `id` as a draft, a ``Database/Row/tombstone``, to merge into the
+    /// container on ``save()``, as ``insert(_:)`` keeps a value.
+    ///
+    ///     context.delete(Note.self, id: note.id)
+    ///
+    /// Deleting what the container does not have saves as nothing, as does deleting a value inserted here and never
+    /// saved. It never throws, as ``insert(_:)`` does not, and traps as it does.
+    public func delete<T: Codable & Identifiable & SendableMetatype>(_ type: T.Type, id: T.ID) where T.ID: Encodable {
+        let key: Database.Row.ID
+        do {
+            key = try Database.Row.ID(id: id)
+        } catch {
+            preconditionFailure("The id of \(type) cannot be stored: \(error)")
+        }
+        insert(ours: Database.Row.tombstone, id: key, as: type)
+    }
+
+    /// The value of `type` with `id` as the app sees it through this context: its draft when it has one, otherwise
+    /// the container's, or nil when there is none, it is deleted, or it does not decode.
+    ///
+    ///     let note: Note? = try context.fetch(Note.self, id: id)
+    ///
+    /// The container's row is read as ``insert(_:)`` reads it, from its last commit without waiting or writing, and
+    /// settled as `type` in memory.
+    ///
+    /// A draft whose container value moved since its `base`, such as by a download, is rebased first: the draft is
+    /// merged with the container's value from `base`, as ``save()`` will merge it, the draft winning each conflict;
+    /// the merge becomes the draft, and the container's value its new `base`. So the app reads its own edits over
+    /// the newest values, and a struct it read before still saves as the changes it made. A merge that fails, such as
+    /// a deletion here of a value edited there, is stamped on the draft, which keeps its value; ``save()`` meets the
+    /// same failure until the app inserts or deletes again, which settles it as the app chooses.
+    ///
+    /// A type with no schema, or an id that cannot encode, is a programmer error and traps.
+    /// - Throws: A database error reading the container or writing the draft, or an error decoding a version being
+    ///   merged.
+    public func fetch<T: Codable & Identifiable & SendableMetatype>(_ type: T.Type, id: T.ID) throws -> T? where T.ID: Encodable {
+        let key: Database.Row.ID
+        do {
+            key = try Database.Row.ID(id: id)
+        } catch {
+            preconditionFailure("The id of \(type) cannot be stored: \(error)")
+        }
+        return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> T? in
+            // Registering on the drafts settles nothing: a type registers before its first draft is written, and the
+            // drafts never run a transaction, whose rollback would forget it.
+            let schema: Database.Schema = try drafts.schema(for: type)
+            var stored: Database.Row? = try self.stored(id: key, in: schema.table, drafts: &drafts)
+            guard var draft: Database.Row = try drafts.fetch(id: key, in: schema.table) else {
+                // No draft: the container's value, settled in memory, never written.
+                return stored?.reconcile(as: type, using: schema)
+            }
+
+            // Rebase the draft when the container moved under it. Merging a draft over a row is exactly what saving
+            // does; with no row, the container's value is gone, and an empty row stands for it.
+            if stored?.needsMerge == true { stored?.reconcile(as: type, using: schema) }
+            let current: Data? = stored?.value
+            if current != draft.base {
+                do {
+                    let under: Database.Row = stored ?? Database.Row(id: key, schema: nil, modified: draft.modified)
+                    // Nil is nothing to write: the draft changes nothing the container does not already hold.
+                    let merged: Database.Row? = try under.merging(draft, using: schema)
+                    draft.ours = (merged != nil ? merged?.value : current) ?? Database.Row.tombstone
+                    draft.base = current
+                    draft.failure = nil
+                } catch let failure as Database.Failure {
+                    draft.failure = failure
+                }
+                try drafts.insert(draft, into: schema.table)
+            }
+            guard let value: Data = draft.value else { return nil }
+            return try? JSONBDecoder().decode(type, from: value)
+        }
+    }
+
+    /// Keeps `ours`, a value of `type` or a ``Database/Row/tombstone``, as the draft for `id`: the one write behind
+    /// ``insert(_:)`` and ``delete(_:id:)``. The first touch of `id` keeps the container's value as `base`.
+    private func insert<T: Codable & SendableMetatype>(ours: Data, id: Database.Row.ID, as type: T.Type) {
+        drafts.connection.withLock { (drafts: inout Database.Connection) -> Void in
+            do {
+                // As in `fetch(_:id:)`.
+                let schema: Database.Schema = try drafts.schema(for: type)
+                var draft: Database.Row
+                if let kept: Database.Row = try drafts.fetch(id: id, in: schema.table), kept.failure == nil {
+                    draft = kept
+                } else {
+                    // The first touch, or the app's answer to a failed save: made from the value it now sees, so it
+                    // is the app's choice that saves, as deleting again over a conflict must. The container's bytes, not a decoded copy, so fields the type lacks are kept;
+                    // settled in memory only when a merge waits there, as a registered type's rows never do.
+                    var stored: Database.Row? = try self.stored(id: id, in: schema.table, drafts: &drafts)
+                    if stored?.needsMerge == true { stored?.reconcile(as: type, using: schema) }
+                    draft = Database.Row(id: id, schema: schema.id, modified: Date(), base: stored?.value)
+                }
+                draft.schema = schema.id
+                draft.modified = Date()
+                draft.failure = nil
+                draft.ours = ours
+                try drafts.insert(draft, into: schema.table)
+            } catch {
+                // The drafts live in memory, and the container is read without a lock to wait on: only a closed or
+                // failing database, or running out of memory, fails them.
+                preconditionFailure("A context could not keep a draft: \(error)")
+            }
+        }
+    }
+
+    /// The container's row with `id` in `table`, as its last commit left it, or nil when there is none, read on
+    /// `drafts`, the context's connection, whose lock the caller holds.
+    ///
+    /// Read through the container's file, attached read-only to the drafts, so it never writes and never waits on
+    /// the container's writer: a sync's transaction on another thread goes on while the app reads. A container in
+    /// memory has no file to attach, so its row is read under its own lock instead, taken after the drafts', as
+    /// saving takes them.
+    private func stored(id: Database.Row.ID, in table: String, drafts: inout Database.Connection) throws -> Database.Row? {
+        if attached { return try drafts.fetch(id: id, in: table, of: "container") }
+        return try container.connection.withLock { (connection: inout Database.Connection) throws -> Database.Row? in
+            try connection.fetch(id: id, in: table)
+        }
     }
 
     // MARK: Receiving from a server
