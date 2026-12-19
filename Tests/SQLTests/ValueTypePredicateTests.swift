@@ -93,6 +93,13 @@ struct Ticket: Codable, Equatable, Identifiable, Sendable {
         try ValueTypePredicateTests.check(#Predicate<Ticket> { $0.previous != open }, in: database)
         try ValueTypePredicateTests.check(#Predicate<Ticket> { $0.previous?.rawValue == "closed" }, in: database)
         try ValueTypePredicateTests.check(#Predicate<Ticket> { wanted.contains($0.status) }, in: database)
+        // An integer raw-value enum whose first case, 1, is also `id`'s placeholder number.
+        let low: Ticket.Priority = .low
+        let priorities: [Ticket.Priority] = [.high, .medium]
+        try ValueTypePredicateTests.check(#Predicate<Ticket> { $0.priority == low }, in: database)
+        try ValueTypePredicateTests.check(#Predicate<Ticket> { $0.priority != low }, in: database)
+        try ValueTypePredicateTests.check(#Predicate<Ticket> { $0.priority.rawValue >= 2 }, in: database)
+        try ValueTypePredicateTests.check(#Predicate<Ticket> { priorities.contains($0.priority) }, in: database)
     }
 
     @Test func listsOfEnums() throws {
@@ -148,14 +155,7 @@ struct Ticket: Codable, Equatable, Identifiable, Sendable {
     @Test func refusals() {
         // An enum's own `<`, which SQL cannot know, and a set of enums compared whole.
         let low: Ticket.Priority = .low
-        let priorities: [Ticket.Priority] = [.high, .medium]
         PredicateTests.refuses(#Predicate<Ticket> { $0.priority > low })
-        // KNOWN GAP, refused rather than answered wrong: swift-versioning's `Path(keyPath:)` finds no path for an
-        // integer raw-value enum whose raw value equals another property's unique placeholder number (`low` is 1, as
-        // `id`'s placeholder is), so nothing reading `priority` translates until that lookup is fixed.
-        PredicateTests.refuses(#Predicate<Ticket> { $0.priority == low })
-        PredicateTests.refuses(#Predicate<Ticket> { $0.priority.rawValue >= 2 })
-        PredicateTests.refuses(#Predicate<Ticket> { priorities.contains($0.priority) })
         let open: Set<Ticket.Status> = [.open]
         PredicateTests.refuses(#Predicate<Ticket> { $0.labels == open })
     }

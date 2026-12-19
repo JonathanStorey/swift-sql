@@ -20,7 +20,7 @@ let package = Package(
         .library(name: "SQL", targets: ["SQL"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/JonathanStorey/swift-versioning", from: "0.7.0"),
+        .package(url: "https://github.com/JonathanStorey/swift-versioning", revision: "09105d31d3649a9a1ba6ab36fa3a2c88d6ccc223"),
     ],
     targets: [
         .target(
