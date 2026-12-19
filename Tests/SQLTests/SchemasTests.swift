@@ -76,7 +76,7 @@ struct Counter: Codable, Equatable, Identifiable {
     @Test func firstUseRegisters() throws {
         let database: Database = try Database()
         #expect(registered(in: database).isEmpty)
-        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.insert(SQLTests.person) }
+        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.write(SQLTests.person) }
         #expect(registered(in: database)[ObjectIdentifier(Person.self)]?.id == (try Database.schema(for: Person.self).id))
     }
 

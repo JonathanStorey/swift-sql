@@ -94,7 +94,7 @@ extension Database {
         public var needsUpload: Bool { ours != nil }
 
         /// Whether the server moved on under this device's change, so `ours` must merge with `theirs` before it
-        /// uploads. A typed fetch, or fetching the rows to upload, makes the merge once the row's type is known.
+        /// uploads. Registering the row's type, or fetching the rows to upload once it is, makes the merge.
         public var needsMerge: Bool { base != nil }
 
         /// The document as compact JSON text, as a server stores it, or nil when deleted.

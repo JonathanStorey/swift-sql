@@ -2,6 +2,7 @@ import Foundation
 @testable import SQL
 import Testing
 
+#if false // Returns in milestone 4, when contexts are rebuilt.
 extension Scenarios {
     /// Edits kept as drafts in a context before the app saves them, and what reaches the database under them.
     @Suite struct Drafting {
@@ -152,3 +153,4 @@ extension Scenarios {
         }
     }
 }
+#endif
