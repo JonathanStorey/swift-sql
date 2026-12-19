@@ -59,19 +59,19 @@ struct Item: Codable, Equatable, Identifiable, Sendable {
     static let items: [Item] = [
         Item(id: 1, title: "Plan", subtitle: nil, rank: 3, score: 1.5, price: Decimal(string: "9.99")!, due: day, isDone: false,
              kind: .task, owner: owners[0], tags: ["a", "b"], labels: ["a"], counts: ["x": 1], scores: [3, 9],
-             stops: [Stop(city: "Oslo", minutes: 10), Stop(city: "b", minutes: 3)], address: Address(city: "Oslo", zip: nil)),
+             stops: [Item.Stop(city: "Oslo", minutes: 10), Item.Stop(city: "b", minutes: 3)], address: Item.Address(city: "Oslo", zip: nil)),
         Item(id: 2, title: "cafe\u{301}", subtitle: "none", rank: -1, score: 2.0, price: big, due: nil, isDone: true,
              kind: .note, owner: owners[1], tags: [], labels: [], counts: [:], scores: [],
              stops: [], address: nil),
         Item(id: 3, title: "café", subtitle: "", rank: 0, score: -0.5, price: bigger, due: day.addingTimeInterval(-60), isDone: false,
              kind: .note, owner: owners[2], tags: ["b", "Oslo"], labels: ["b", "c"], counts: ["x": 2, "y": 0], scores: [12],
-             stops: [Stop(city: "Bergen", minutes: 7)], address: Address(city: "Bergen", zip: "5003")),
+             stops: [Item.Stop(city: "Bergen", minutes: 7)], address: Item.Address(city: "Bergen", zip: "5003")),
         Item(id: 4, title: "a\r\nb", subtitle: "Plan", rank: 2, score: 0.25, price: 10, due: day.addingTimeInterval(60), isDone: true,
              kind: .task, owner: owners[0], tags: ["a"], labels: ["a", "b"], counts: ["y": 5], scores: [1, 2, 3],
-             stops: [Stop(city: "Oslo", minutes: 20)], address: Address(city: "Oslo", zip: "0150")),
+             stops: [Item.Stop(city: "Oslo", minutes: 20)], address: Item.Address(city: "Oslo", zip: "0150")),
         Item(id: 5, title: "Zebra", subtitle: "Émile", rank: 5, score: 3.75, price: Decimal(string: "-2.5")!, due: nil, isDone: false,
              kind: .task, owner: owners[1], tags: ["b"], labels: [], counts: [:], scores: [7, 7],
-             stops: [Stop(city: "b", minutes: 1), Stop(city: "Oslo", minutes: 2)], address: Address(city: "Tromsø", zip: nil)),
+             stops: [Item.Stop(city: "b", minutes: 1), Item.Stop(city: "Oslo", minutes: 2)], address: Item.Address(city: "Tromsø", zip: nil)),
     ]
 
     /// A database holding ``items``, and the table they are in.
