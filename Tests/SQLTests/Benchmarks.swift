@@ -412,6 +412,71 @@ struct Benchmarks {
         #expect(sink > 0)
     }
 
+    // MARK: Filtering and sorting
+
+    /// Times 10,000 Person rows, per row scanned, against the Swift route a query replaces, decoding every row:
+    /// - translating `age > 50 && lastName.starts(with: "L")`, a tenth of the rows, to SQL, once per fetch;
+    /// - SQLite running it on the stored JSONB and decoding only what it selects, against decoding every row and
+    ///   calling `Predicate.evaluate`;
+    /// - SQLite sorting by `lastName` with the `SWIFT` collation, ASCII names, against `sorted(using:)` after decoding.
+    @Test func filterPerson() throws {
+        let count: Int = 10_000
+        let database: Database = try Database()
+        try database.transaction { (connection: inout Database.Connection) -> Void in
+            for index: Int in 0..<count {
+                var person: Person = SQLTests.person
+                person.id = UUID()
+                person.age = index % 100
+                person.lastName = index % 5 == 0 ? "Lovelace \(index)" : "Hopper \(index)"
+                try connection.write(person)
+            }
+        }
+        let predicate: Predicate<Person> = #Predicate<Person> { $0.age > 50 && $0.lastName.starts(with: "L") }
+        let query: PredicateSQL = try PredicateSQL(predicate, on: "document")
+        let all: PredicateSQL = try PredicateSQL(#Predicate<Person> { _ in true }, on: "document")
+        let byName: SortDescriptor<Person> = SortDescriptor(\Person.lastName)
+        let order: [String] = [byName.sql(on: "document")!]
+        var sink: Int = 0
+
+        let translate: Double = try nanoseconds(10_000) { sink &+= try PredicateSQL(predicate, on: "document").arguments.count }
+        let filterSQL: Double = try nanoseconds(1) {
+            let rows: [Database.Row] = try database.transaction { (connection: inout Database.Connection) throws -> [Database.Row] in
+                try connection.fetch(in: "Person", where: query)
+            }
+            for row: Database.Row in rows { sink &+= try JSONBDecoder().decode(Person.self, from: row.value!).age }
+        } / Double(count)
+        let filterSwift: Double = try nanoseconds(1) {
+            let rows: [Database.Row] = try database.transaction { (connection: inout Database.Connection) throws -> [Database.Row] in
+                try connection.fetch(in: "Person", where: all)
+            }
+            for row: Database.Row in rows {
+                let person: Person = try JSONBDecoder().decode(Person.self, from: row.value!)
+                if try predicate.evaluate(person) { sink &+= person.age }
+            }
+        } / Double(count)
+        let sortSQL: Double = try nanoseconds(1) {
+            let rows: [Database.Row] = try database.transaction { (connection: inout Database.Connection) throws -> [Database.Row] in
+                try connection.fetch(in: "Person", where: all, orderedBy: order)
+            }
+            for row: Database.Row in rows { sink &+= try JSONBDecoder().decode(Person.self, from: row.value!).age }
+        } / Double(count)
+        let sortSwift: Double = try nanoseconds(1) {
+            let rows: [Database.Row] = try database.transaction { (connection: inout Database.Connection) throws -> [Database.Row] in
+                try connection.fetch(in: "Person", where: all)
+            }
+            let people: [Person] = try rows.map { (row: Database.Row) throws -> Person in try JSONBDecoder().decode(Person.self, from: row.value!) }
+            sink &+= people.sorted(using: byName).count
+        } / Double(count)
+
+        print("""
+            Filter Person, \(count) rows, best of 5, per row scanned
+              Translate the predicate     \(Int(translate.rounded())) ns per fetch
+              Filter in SQLite, decode    \(Int(filterSQL.rounded())) ns  (Swift: decode all, evaluate \(Int(filterSwift.rounded())) ns)
+              Sort in SQLite, decode      \(Int(sortSQL.rounded())) ns  (Swift: decode all, sorted \(Int(sortSwift.rounded())) ns)
+            """)
+        #expect(sink > 0)
+    }
+
     // MARK: Overheads
 
     /// Times what every operation pays around its own work:
