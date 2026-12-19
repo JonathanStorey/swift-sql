@@ -116,12 +116,12 @@ final class TestDevice {
 
     /// Saves `note`, as the app does.
     func insert(_ note: Note) throws {
-        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.write(note) }
+        try save(try JSONBEncoder().encode(note), id: note.id)
     }
 
     /// Deletes the note with `id`, as the app does.
     func delete(note id: String) throws {
-        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.erase(Note.self, id: id) }
+        try save(Database.Row.tombstone, id: id)
     }
 
     /// The note with `id`, as the app reads it.
@@ -129,16 +129,23 @@ final class TestDevice {
         try database.transaction { (connection: inout Database.Connection) throws -> Note? in try connection.read(Note.self, id: id) }
     }
 
-    /// Reads the note with `id`, changes it, and saves it, in one transaction, as an edit in the app does.
+    /// Reads the note with `id`, changes it, and saves it, as an edit in the app does.
     func edit(note id: String, _ change: (inout Note) -> Void) throws {
-        try database.transaction { (connection: inout Database.Connection) -> Void in
-            guard var note: Note = try connection.read(Note.self, id: id) else {
-                Issue.record("There is no note \(id) to edit.")
-                return
-            }
-            change(&note)
-            try connection.write(note)
+        guard var note: Note = try self.note(id) else {
+            Issue.record("There is no note \(id) to edit.")
+            return
         }
+        change(&note)
+        try insert(note)
+    }
+
+    /// Saves `ours`, a note's JSONB or a tombstone, through the writer, made from the value stored now: what a context
+    /// does when the app's value is fresh.
+    private func save(_ ours: Data, id: String) throws {
+        let key: Database.Row.ID = try Database.Row.ID(id: id)
+        let checkout: Data? = try database.fetch(id: key, in: "Note")?.value
+        let draft: Database.Row = Database.Row(id: key, schema: nil, modified: Date(), ours: ours, theirs: checkout)
+        try database.save([(type: Note.self, rows: [draft])])
     }
 
 #if false // Returns in milestone 4, when contexts are rebuilt.
