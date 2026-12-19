@@ -40,24 +40,25 @@ final class TestDevice {
         try push()
     }
 
-    /// Downloads every change since this device's token, and the new token, in one transaction, as one page.
+    /// Downloads every change since this device's token, and the new token, through a server context of its own,
+    /// saved as one page.
     func pull() throws {
         let token: Int = try database.transaction { (connection: inout Database.Connection) throws -> Int in
             guard let token: Data = try connection.fetchToken() else { return 0 }
             return TestServer.version(token)
         }
         let page: (changes: [(key: TestServer.Key, record: TestServer.Record)], token: Int) = server.changes(since: token)
-        try database.transaction { (connection: inout Database.Connection) -> Void in
-            for change: (key: TestServer.Key, record: TestServer.Record) in page.changes {
-                let tag: Data = TestServer.tag(change.record.version)
-                if let json: String = change.record.json {
-                    try connection.insert(json: json, id: change.key.id, tag: tag, type: change.key.type)
-                } else {
-                    try connection.delete(id: change.key.id, tag: tag, type: change.key.type)
-                }
+        let context: Database.Context = Database.Context(database)
+        for change: (key: TestServer.Key, record: TestServer.Record) in page.changes {
+            let tag: Data = TestServer.tag(change.record.version)
+            if let json: String = change.record.json {
+                context.insert(json: json, id: change.key.id, tag: tag, type: change.key.type)
+            } else {
+                context.delete(id: change.key.id, tag: tag, type: change.key.type)
             }
-            try connection.insert(token: TestServer.tag(page.token))
         }
+        context.insert(token: TestServer.tag(page.token))
+        try context.save()
     }
 
     /// Sends every pending row, then records the server's answers.
@@ -79,15 +80,15 @@ final class TestDevice {
     /// Records the server's answers to `uploads`: a saved row is in sync, a refused one is stamped, and one that met
     /// a conflict waits for the next pull to bring the server's version to merge with.
     func confirm(_ uploads: [Upload]) throws {
-        try database.transaction { (connection: inout Database.Connection) -> Void in
-            for upload: Upload in uploads {
-                switch upload.response {
-                case .saved(let tag): try connection.insert(uploaded: upload.row, tag: tag, type: upload.type)
-                case .refused(let failure): try connection.insert(failure: failure, id: upload.row.id, type: upload.type)
-                case .conflict: break
-                }
+        let context: Database.Context = Database.Context(database)
+        for upload: Upload in uploads {
+            switch upload.response {
+            case .saved(let tag): context.insert(uploaded: upload.row, tag: tag, type: upload.type)
+            case .refused(let failure): context.insert(failure: failure, id: upload.row.id, type: upload.type)
+            case .conflict: break
             }
         }
+        try context.save()
     }
 
     /// The rows waiting to upload, oldest change first.
@@ -99,7 +100,9 @@ final class TestDevice {
 
     /// Forgets the change token, so the next pull receives every change again, as after a token the server expired.
     func forgetToken() throws {
-        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.insert(token: nil) }
+        let context: Database.Context = Database.Context(database)
+        context.insert(token: nil)
+        try context.save()
     }
 
     /// Forgets every registered type, as a new launch of the app does.

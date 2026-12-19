@@ -206,7 +206,8 @@ struct Benchmarks {
     /// Times a server batch of 1,000 Person records as JSON text, per row:
     /// - converting the text to JSONB in one pass, `encode(parsing:)`, against the tree route it replaces,
     ///   `JSONRepresentation(parsing:)` then encoding the tree;
-    /// - downloading new ids with `insert(json:id:tag:type:)`, all in one transaction;
+    /// - downloading new ids with `insert(json:id:tag:type:)`, all in one transaction, and the same through a server
+    ///   context's save;
     /// - listing them with `fetchPending(type:)` after each was edited here, so every row waits to upload.
     @Test func syncPerson() throws {
         let count: Int = 1_000
@@ -235,6 +236,13 @@ struct Benchmarks {
                 for index: Int in 0..<count { try connection.insert(json: texts[index], id: ids[index], tag: Data([1]), type: "Person") }
             }
         } / Double(count)
+        // The same, received by a server context and saved, as a sync adapter does.
+        let received: Double = try nanoseconds(1) {
+            let database: Database = try Database()
+            let context: Database.Context = Database.Context(database)
+            for index: Int in 0..<count { context.insert(json: texts[index], id: ids[index], tag: Data([1]), type: "Person") }
+            try context.save()
+        } / Double(count)
 
         let database: Database = try Database()
         try database.transaction { (connection: inout Database.Connection) -> Void in
@@ -255,6 +263,7 @@ struct Benchmarks {
               JSON to JSONB, one pass  \(Int(transcode.rounded())) ns
               JSON to JSONB, by tree   \(Int(tree.rounded())) ns
               Download new ids         \(Int(download.rounded())) ns
+              Download, server context \(Int(received.rounded())) ns
               Fetch pending            \(Int(pending.rounded())) ns
             """)
         #expect(sink > 0)
