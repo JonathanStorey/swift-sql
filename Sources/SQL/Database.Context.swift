@@ -3,7 +3,7 @@ import SQLite3
 #else
 import CSQLite
 #endif
-import Foundation
+public import Foundation
 import Synchronization
 
 extension Database {
