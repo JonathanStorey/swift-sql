@@ -88,6 +88,8 @@ public final class Database: Sendable {
                 sqlite3_close(handle)
                 throw DatabaseError(code: opened, message: "\(message) (\(path))")
             }
+            // A read waits out a brief lock, such as SQLite recovering its log after a crash, rather than failing.
+            sqlite3_busy_timeout(readHandle, 5_000)
         }
         connection = Mutex(Connection(handle: handle))
         reader = Mutex(Connection(handle: readHandle, isReader: true))

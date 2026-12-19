@@ -45,11 +45,11 @@ extension Scenarios {
                     let database: Database = phone.database
                     try database.transaction { (connection: inout Database.Connection) -> Void in
                         try Reading.downloadAThousandNotes(from: server, into: &connection)
-                        #expect(try database[Note.self, id: "n1"]?.title == "Title")
-                        #expect(try database[Note.self, id: "d0"] == nil)
+                        #expect(database[Note.self, id: "n1"]?.title == "Title")
+                        #expect(database[Note.self, id: "d0"] == nil)
                     }
-                    #expect(try database[Note.self, id: "n1"]?.title == "Synced")
-                    #expect(try database[Note.self, id: "d999"]?.title == "Downloaded")
+                    #expect(database[Note.self, id: "n1"]?.title == "Synced")
+                    #expect(database[Note.self, id: "d999"]?.title == "Downloaded")
                 }
             }
         }

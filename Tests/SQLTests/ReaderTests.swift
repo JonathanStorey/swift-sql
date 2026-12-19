@@ -17,12 +17,12 @@ import Testing
     /// Checks that `database` reads what was written, and nil for nothing or a deletion.
     static func readsValues(_ database: Database) throws {
         let note: Note = Note(id: "n1", title: "Title")
-        #expect(try database[Note.self, id: "n1"] == nil)
+        #expect(database[Note.self, id: "n1"] == nil)
         try database.transaction { (connection: inout Database.Connection) -> Void in try connection.insert(note) }
-        #expect(try database[Note.self, id: "n1"] == note)
-        #expect(try database[Note.self, id: "n2"] == nil)
+        #expect(database[Note.self, id: "n1"] == note)
+        #expect(database[Note.self, id: "n2"] == nil)
         try database.transaction { (connection: inout Database.Connection) -> Void in try connection.delete(Note.self, id: "n1") }
-        #expect(try database[Note.self, id: "n1"] == nil)
+        #expect(database[Note.self, id: "n1"] == nil)
     }
 
     @Test func readsInMemory() throws {
@@ -42,9 +42,9 @@ import Testing
             try database.transaction { (connection: inout Database.Connection) -> Void in
                 try connection.insert(Note(id: "n1", title: "Edited"))
                 // Holding the writer's lock: a read that needed it could not finish.
-                #expect(try database[Note.self, id: "n1"] == note)
+                #expect(database[Note.self, id: "n1"] == note)
             }
-            #expect(try database[Note.self, id: "n1"]?.title == "Edited")
+            #expect(database[Note.self, id: "n1"]?.title == "Edited")
         }
     }
 
@@ -65,12 +65,12 @@ import Testing
             }
             #expect(inside.wait(timeout: .now() + 5) == .success)
             var read: Note? = nil
-            let elapsed: Duration = try ContinuousClock().measure { read = try database[Note.self, id: "n1"] }
+            let elapsed: Duration = ContinuousClock().measure { read = database[Note.self, id: "n1"] }
             #expect(read == note)
             #expect(elapsed < .seconds(1))
             release.signal()
             #expect(finished.wait(timeout: .now() + 5) == .success)
-            #expect(try database[Note.self, id: "n1"]?.title == "Edited")
+            #expect(database[Note.self, id: "n1"]?.title == "Edited")
         }
     }
 
@@ -80,18 +80,16 @@ import Testing
             try database.transaction { (connection: inout Database.Connection) -> Void in
                 try connection.insert(json: #"{"id":"n1","title":"Title","body":"","likes":0}"#, id: .string("n1"), tag: TestServer.tag(1), type: TestServer.table)
             }
-            #expect(try database[Note.self, id: "n1"] == Note(id: "n1", title: "Title"))
+            #expect(database[Note.self, id: "n1"] == Note(id: "n1", title: "Title"))
             #expect(try database.fetch(id: .string("n1"), in: TestServer.table)?.schema == nil)
         }
     }
 
-    @Test func aClosedDatabaseThrows() throws {
-        let memory: Database = try Database()
-        try memory.close()
-        #expect(throws: DatabaseError.self) { try memory[Note.self, id: "n1"] }
-        try ReaderTests.onDisk { (database: Database) throws -> Void in
-            try database.close()
-            #expect(throws: DatabaseError.self) { try database[Note.self, id: "n1"] }
+    @Test func aClosedDatabaseTraps() async {
+        await #expect(processExitsWith: .failure) {
+            let database: Database = try! Database()
+            try! database.close()
+            _ = database[Note.self, id: "n1"]
         }
     }
 }

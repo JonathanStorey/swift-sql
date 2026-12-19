@@ -86,33 +86,38 @@ extension Database {
     /// The value of `type` with `id`, or nil when there is none, it is deleted, or it does not decode: a read of the
     /// last committed snapshot, from any thread, that never waits on a transaction, such as a sync's.
     ///
-    ///     let note: Note? = try database[Note.self, id: "n1"]
+    ///     let note: Note? = database[Note.self, id: "n1"]
     ///
     /// It reads on the database's own read-only connection, so a long transaction on another thread does not block
     /// it, and it sees nothing that transaction has not committed. It never writes: a row not yet settled, such as one
     /// downloaded before its type was registered, is settled in memory, as ``Connection/fetch(_:id:)`` would settle
     /// and write it. To read a value and then write it, read it inside the ``transaction(_:)`` that writes it.
     ///
-    /// A type with no schema, or an id that cannot encode, is a programmer error and traps.
-    /// - Throws: A database error, such as an I/O error or a closed database.
+    /// It never throws, as SwiftData's `model(for:)` does not. Reading a closed database is a programmer error, and a
+    /// disk that fails, such as with an I/O error or a corrupt file, leaves nothing to recover, so both trap, as
+    /// SwiftData does when it cannot fulfill a fault. A brief lock, such as SQLite recovering its log after a crash,
+    /// is waited out. A type with no schema, or an id that cannot encode, is a programmer error and traps too.
     public subscript<T: Codable & Identifiable & SendableMetatype>(_ type: T.Type, id id: T.ID) -> T? where T.ID: Encodable {
-        get throws {
-            let key: Row.ID
-            do {
-                key = try Row.ID(id: id)
-            } catch {
-                preconditionFailure("The id of \(type) cannot be stored: \(error)")
-            }
-            guard let value: Data = try fetch(id: key, as: type)?.value else { return nil }
-            return try? JSONBDecoder().decode(type, from: value)
+        let key: Row.ID
+        do {
+            key = try Row.ID(id: id)
+        } catch {
+            preconditionFailure("The id of \(type) cannot be stored: \(error)")
         }
+        guard let value: Data = fetch(id: key, as: type)?.value else { return nil }
+        return try? JSONBDecoder().decode(type, from: value)
     }
 
     /// The row with `id` in the table of `type`, settled in memory: ``Connection/fetch(id:as:)`` on the reader, or on
-    /// the writer in a database in memory, which has no reader.
-    func fetch<T: Codable & SendableMetatype>(id: Row.ID, as type: T.Type) throws -> Row? {
-        if readsFromWriter { return try connection.withLock { connection in try connection.fetch(id: id, as: type) } }
-        return try reader.withLock { reader in try reader.fetch(id: id, as: type) }
+    /// the writer in a database in memory, which has no reader. It traps on a closed or failing database, as the
+    /// subscript does.
+    func fetch<T: Codable & SendableMetatype>(id: Row.ID, as type: T.Type) -> Row? {
+        do {
+            if readsFromWriter { return try connection.withLock { connection in try connection.fetch(id: id, as: type) } }
+            return try reader.withLock { reader in try reader.fetch(id: id, as: type) }
+        } catch {
+            preconditionFailure("Reading \(type) failed: \(error)")
+        }
     }
 }
 

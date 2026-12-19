@@ -148,7 +148,7 @@ struct Benchmarks {
         } / Double(count)
         // The subscript, each read on its own: in memory through the writer, on a file through the reader.
         let subscripted: Double = try nanoseconds(20) {
-            for id: UUID in ids { sink &+= try database[Person.self, id: id]?.age ?? 0 }
+            for id: UUID in ids { sink &+= database[Person.self, id: id]?.age ?? 0 }
         } / Double(count)
         let path: String = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).sqlite").path(percentEncoded: false)
         defer {
@@ -159,7 +159,7 @@ struct Benchmarks {
             for person: Person in people { try connection.insert(person) }
         }
         let read: Double = try nanoseconds(20) {
-            for id: UUID in ids { sink &+= try file[Person.self, id: id]?.age ?? 0 }
+            for id: UUID in ids { sink &+= file[Person.self, id: id]?.age ?? 0 }
         } / Double(count)
         let schema: Double = try database.connection.withLock { (connection: inout Database.Connection) throws -> Double in
             try nanoseconds(100_000) { sink &+= try connection.schema(for: Person.self).table.utf8.count }

@@ -117,15 +117,12 @@ import Versioning
         try Database.Context(database).save()
     }
 
-    @Test func aContainerErrorWaitsForSave() throws {
-        let database: Database = try Database()
-        let context: Database.Context = Database.Context(database)
-        try database.close()
-        // Inserting cannot throw: the closed container's error waits for the save.
-        context.insert(SQLTests.person)
-        let draft: Database.Row? = try context.drafts.fetch(id: Database.Row.ID(id: SQLTests.person.id), in: Database.tableName(for: Person.self))
-        #expect(draft?.base == nil)
-        #expect(throws: DatabaseError.self) { try context.save() }
-        #expect(try context.drafts.fetch(id: Database.Row.ID(id: SQLTests.person.id), in: Database.tableName(for: Person.self)) != nil)
+    @Test func aClosedContainerTrapsOnFirstTouch() async {
+        await #expect(processExitsWith: .failure) {
+            let database: Database = try! Database()
+            let context: Database.Context = Database.Context(database)
+            try! database.close()
+            context.insert(SQLTests.person)
+        }
     }
 }
