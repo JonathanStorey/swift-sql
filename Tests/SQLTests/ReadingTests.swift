@@ -30,15 +30,12 @@ import Versioning
     }
 
     @Test func readsInMemory() throws {
-        let database: Database = try Database()
-        #expect(Database.Context(database).attached == false)
-        try ReadingTests.readsValues(database)
+        try ReadingTests.readsValues(try Database())
     }
 
     @Test func readsAFile() throws {
         // The file's name has a space and a quote, which the attached URI must escape.
         try ReadingTests.onDisk { (database: Database) throws -> Void in
-            #expect(Database.Context(database).attached)
             try ReadingTests.readsValues(database)
         }
     }

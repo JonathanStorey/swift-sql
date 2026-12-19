@@ -1,0 +1,156 @@
+import Foundation
+@testable import SQL
+import Testing
+
+/// A context's list fetch: its drafts and its container's rows filtered, sorted and limited together in one query.
+/// Each result is checked against Swift, from a second context holding the same drafts: its fetches by id, filtered
+/// by `Predicate.evaluate` and sorted by `sorted(using:)`.
+@Suite struct ListFetchTests {
+    /// Checks that `context` lists, by `predicate`, `sort` and `limit`, exactly the items Swift gives from `twin`'s
+    /// fetches by id of `ids`: in the same order when sorted, otherwise as the same set, or any of them up to `limit`.
+    static func check(
+        _ context: Database.Context, against twin: Database.Context, ids: ClosedRange<Int>, where predicate: Predicate<Item>? = nil,
+        sortedBy sort: [SortDescriptor<Item>] = [], limit: Int? = nil, sourceLocation: SourceLocation = #_sourceLocation
+    ) throws {
+        let listed: [Int] = try context.fetch(Item.self, where: predicate, sortedBy: sort, limit: limit).map(\.id)
+        var shown: [Item] = try ids.compactMap { (id: Int) throws -> Item? in try twin.fetch(Item.self, id: id) }
+        if let predicate { shown = shown.filter { (item: Item) -> Bool in (try? predicate.evaluate(item)) ?? false } }
+        let all: [Int] = (sort.isEmpty ? shown : shown.sorted(using: sort + [SortDescriptor(\Item.id)])).map(\.id)
+        let expected: [Int] = limit.map { (limit: Int) -> [Int] in Array(all.prefix(limit)) } ?? all
+        if !sort.isEmpty {
+            #expect(listed == expected, sourceLocation: sourceLocation)
+        } else if limit == nil {
+            #expect(Set(listed) == Set(expected) && listed.count == expected.count, sourceLocation: sourceLocation)
+        } else {
+            #expect(listed.count == expected.count && Set(listed).isSubset(of: Set(all)), sourceLocation: sourceLocation)
+        }
+    }
+
+    /// Runs `change` on both contexts, so they hold the same drafts.
+    static func both(_ context: Database.Context, _ twin: Database.Context, _ change: (Database.Context) -> Void) {
+        change(context)
+        change(twin)
+    }
+
+    /// Lists ``PredicateTests/items`` in `database` under drafts that edit, delete, insert, and insert then delete,
+    /// then again once the drafts are saved.
+    static func listsDraftsAndSavedRowsTogether(_ database: Database) throws {
+        try database.transaction { (connection: inout Database.Connection) -> Void in
+            for item: Item in PredicateTests.items { try connection.write(item) }
+        }
+        let context: Database.Context = Database.Context(database)
+        let twin: Database.Context = Database.Context(database)
+        var edited: Item = PredicateTests.items[1]
+        edited.title = "Zed"
+        edited.rank = 9
+        var added: Item = PredicateTests.items[0]
+        added.id = 6
+        added.title = "Alpha"
+        added.rank = 4
+        var gone: Item = added
+        gone.id = 7
+        both(context, twin) { (context: Database.Context) -> Void in
+            context.insert(edited)
+            context.delete(Item.self, id: 3)
+            context.insert(added)
+            context.insert(gone)
+            context.delete(Item.self, id: 7)
+        }
+
+        // The draft hides the row it edits, and the deletion the row it deletes.
+        #expect(try context.fetch(Item.self, where: #Predicate<Item> { $0.title == "cafe\u{301}" }).isEmpty)
+        #expect(try context.fetch(Item.self, where: #Predicate<Item> { $0.rank == 0 }).isEmpty)
+        #expect(try context.fetch(Item.self, where: #Predicate<Item> { $0.rank == 9 }).map(\.title) == ["Zed"])
+        #expect(try context.fetch(Item.self, limit: 0).isEmpty)
+
+        for _ in 0..<2 {
+            try check(context, against: twin, ids: 1...7)
+            try check(context, against: twin, ids: 1...7, where: #Predicate<Item> { $0.rank > 2 })
+            try check(context, against: twin, ids: 1...7, sortedBy: [SortDescriptor(\Item.title)])
+            try check(context, against: twin, ids: 1...7, sortedBy: [SortDescriptor(\Item.rank, order: .reverse)], limit: 2)
+            try check(context, against: twin, ids: 1...7, where: #Predicate<Item> { !$0.isDone }, sortedBy: [SortDescriptor(\Item.score)], limit: 3)
+            try check(context, against: twin, ids: 1...7, where: #Predicate<Item> { $0.tags.contains("a") }, sortedBy: [SortDescriptor(\Item.title, order: .reverse)])
+            try check(context, against: twin, ids: 1...7, limit: 3)
+            try check(context, against: twin, ids: 1...7, sortedBy: [SortDescriptor(\Item.isDone), SortDescriptor(\Item.price, order: .reverse)], limit: 10)
+            // Saved, the drafts are the container's rows, and the twin's drafts change nothing.
+            try context.save()
+        }
+    }
+
+    @Test func listsDraftsAndSavedRowsInMemory() throws {
+        try ListFetchTests.listsDraftsAndSavedRowsTogether(try Database())
+    }
+
+    @Test func listsDraftsAndSavedRowsInAFile() throws {
+        try ReadingTests.onDisk { (database: Database) throws -> Void in try ListFetchTests.listsDraftsAndSavedRowsTogether(database) }
+    }
+
+    @Test func staleDraftsAreRebasedBeforeTheQuery() throws {
+        let database: Database = try PredicateTests.database()
+        let context: Database.Context = Database.Context(database)
+        let twin: Database.Context = Database.Context(database)
+        var mine: Item = PredicateTests.items[0]
+        mine.title = "Mine"
+        both(context, twin) { (context: Database.Context) -> Void in
+            context.insert(mine)
+            context.delete(Item.self, id: 5)
+        }
+        // Read once, so the context has brought its drafts up to date for this commit.
+        #expect(try context.fetch(Item.self, where: #Predicate<Item> { $0.rank > 10 }).isEmpty)
+
+        // The container moves under both drafts: item 1's rank, which the draft did not change, and item 5's title,
+        // which the deletion here conflicts with.
+        var theirs: Item = PredicateTests.items[0]
+        theirs.rank = 50
+        var renamed: Item = PredicateTests.items[4]
+        renamed.title = "Renamed"
+        try database.transaction { (connection: inout Database.Connection) -> Void in
+            try connection.write(theirs)
+            try connection.write(renamed)
+        }
+        // The draft keeps its title and takes the container's rank, so the predicate selects it.
+        let listed: [Item] = try context.fetch(Item.self, where: #Predicate<Item> { $0.rank > 10 })
+        #expect(listed.map(\.title) == ["Mine"] && listed.map(\.rank) == [50])
+        try check(context, against: twin, ids: 1...5)
+        try check(context, against: twin, ids: 1...5, sortedBy: [SortDescriptor(\Item.rank)])
+        try check(context, against: twin, ids: 1...5, where: #Predicate<Item> { $0.title == "Renamed" })
+
+        // Again, with nothing committed since: the same answer, with nothing to rebase.
+        try check(context, against: twin, ids: 1...5, sortedBy: [SortDescriptor(\Item.rank)])
+        // And after another commit.
+        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.erase(Item.self, id: 1) }
+        try check(context, against: twin, ids: 1...5, sortedBy: [SortDescriptor(\Item.title)])
+    }
+
+    @Test func aMergeWaitingInTheContainerIsSettledInMemory() throws {
+        // A download that reached a launch which had not registered its type, over an edit made here: the row waits
+        // to merge, 3 → 5 here and 3 → 4 there, which the type sums to 6.
+        let sync: SyncTests = SyncTests()
+        let database: Database = try sync.synced()
+        var local: SyncTests.Tally = sync.original
+        local.title = "Ours"
+        local.views.rawValue = 5
+        try sync.edit(local, in: database)
+        sync.forget(in: database)
+        var server: SyncTests.Tally = sync.original
+        server.views.rawValue = 4
+        try sync.download(server, tag: 2, in: database)
+        #expect(try sync.stored(in: database)?.needsMerge == true)
+
+        let context: Database.Context = Database.Context(database)
+        let merged: SyncTests.Tally = SyncTests.Tally(id: 1, title: "Ours", views: SyncTests.Tally.Views(rawValue: 6))
+        #expect(try context.fetch(SyncTests.Tally.self) == [merged])
+        #expect(try context.fetch(SyncTests.Tally.self, where: #Predicate<SyncTests.Tally> { $0.views.rawValue == 6 }) == [merged])
+        #expect(try context.fetch(SyncTests.Tally.self, where: #Predicate<SyncTests.Tally> { $0.views.rawValue == 5 }).isEmpty)
+        // Settled in memory only: the container still waits, as a fetch by id leaves it.
+        #expect(try sync.stored(in: database)?.needsMerge == true)
+        #expect(try context.fetch(SyncTests.Tally.self, id: 1) == merged)
+    }
+
+    @Test func whatSQLiteCannotRunIsRefused() throws {
+        let context: Database.Context = Database.Context(try PredicateTests.database())
+        #expect(throws: DatabaseError.self) { try context.fetch(Item.self, where: #Predicate<Item> { $0.titleLength > 2 }) }
+        #expect(throws: DatabaseError.self) { try context.fetch(Item.self, sortedBy: [SortDescriptor(\Item.kind)]) }
+        #expect(throws: DatabaseError.self) { try context.fetch(Item.self, sortedBy: [SortDescriptor(\Item.titleLength)]) }
+    }
+}

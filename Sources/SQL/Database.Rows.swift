@@ -419,40 +419,122 @@ extension Database.Connection {
         return rows
     }
 
-    /// The rows of `table` whose value `predicate` selects, sorted by `order`, `ORDER BY` terms such as
-    /// `SortDescriptor.sql(on:)` writes, both on the JSONB `document`: a row's `ours`, or `theirs` while it has no
-    /// change of its own. A deletion is never selected. A missing table means none.
+    // MARK: Listing for a context
+
+    /// Runs `body` in one read transaction, so every statement in it reads the same commit of each attached
+    /// database, such as a context's container, and what it writes lands when it returns.
     ///
-    ///     let query: PredicateSQL = try PredicateSQL(#Predicate<Note> { $0.rank > 2 }, on: "document")
-    ///     let rows: [Database.Row] = try connection.fetch(in: "Note", where: query, orderedBy: ["(document ->> '$.rank') DESC"])
+    ///     let values: [Note] = try drafts.snapshot { (drafts: inout Database.Connection) throws -> [Note] in … }
     ///
-    /// The name is not `value`, which `json_each` names a column of its own, so a list's subquery would read that
-    /// instead.
-    mutating func fetch(in table: String, where predicate: PredicateSQL, orderedBy order: [String] = []) throws -> [Database.Row] {
+    /// For a context's drafts only, whose journal is off, so nothing can roll back: the transaction commits even when
+    /// `body` throws, as every write in it is whole on its own. Not for a database's own connection, which writes in
+    /// ``Database/transaction(_:)``.
+    mutating func snapshot<R>(_ body: (inout Database.Connection) throws -> R) throws -> R {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
-        let sorted: String = order.isEmpty ? "" : " ORDER BY " + order.joined(separator: ", ")
+        // Deferred: the container's snapshot is taken by the first statement that reads it.
+        let begin: OpaquePointer = try statement("BEGIN")
+        let begun: Int32 = sqlite3_step(begin)
+        sqlite3_reset(begin)
+        guard begun == SQLITE_DONE else { throw DatabaseError(code: begun, handle: handle) }
+        let result: R
+        do {
+            result = try body(&self)
+        } catch {
+            if let commit: OpaquePointer = try? statement("COMMIT") { sqlite3_step(commit); sqlite3_reset(commit) }
+            throw error
+        }
+        let commit: OpaquePointer = try statement("COMMIT")
+        let committed: Int32 = sqlite3_step(commit)
+        sqlite3_reset(commit)
+        guard committed == SQLITE_DONE else { throw DatabaseError(code: committed, handle: handle) }
+        return result
+    }
+
+    /// The `data_version` of `database`, `"main"` or an attached one: a number that changes whenever another
+    /// connection, in this process or another, commits to it, so a context learns its container moved without
+    /// reading a row.
+    mutating func dataVersion(of database: String) throws -> Int64 {
+        guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
+        let statement: OpaquePointer = try statement("PRAGMA \(database).data_version")
+        defer { sqlite3_reset(statement) }
+        let stepped: Int32 = sqlite3_step(statement)
+        guard stepped == SQLITE_ROW else { throw DatabaseError(code: stepped, handle: handle) }
+        return sqlite3_column_int64(statement, 0)
+    }
+
+    /// Settles in memory, as `type`, each of the container's rows of `table` waiting for a merge the server left,
+    /// and keeps its value, or NULL for a deletion, in `temp."<table>.settled"`, where a list fetch reads it in place
+    /// of the container's row. What was settled before is cleared first, as it may have merged since.
+    ///
+    /// None wait once `type` is registered on the container, which settles them on disk, so this is usually one
+    /// look through the container's rows waiting to upload, through their index, that finds nothing and writes
+    /// nothing. A missing table means none.
+    mutating func settle<T: Codable & SendableMetatype>(_ table: String, as type: T.Type, using schema: Database.Schema) throws {
+        guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
+        do {
+            let clear: OpaquePointer = try statement(#"DELETE FROM temp."\#(table).settled""#)
+            let cleared: Int32 = sqlite3_step(clear)
+            sqlite3_reset(clear)
+            guard cleared == SQLITE_DONE else { throw DatabaseError(code: cleared, handle: handle) }
+        } catch let error as DatabaseError where error.message.hasPrefix("no such table") {
+            // Nothing was settled before.
+        }
+
+        // A merge waits on a row with a change of its own, so the index of rows waiting to upload finds them. One
+        // that already failed keeps its value, as reconciling it would fail again.
         let sql: String = #"""
-            SELECT schema, modified, failure, ours, theirs, base, tag, id FROM (SELECT *, coalesce(ours, theirs) AS document FROM main."\#(table)")
-            WHERE document IS NOT NULL AND document != x'00' AND \#(predicate.condition)\#(sorted)
+            SELECT schema, modified, failure, ours, theirs, base, tag, id FROM container."\#(table)"
+            WHERE ours IS NOT NULL AND base IS NOT NULL AND failure IS NULL
+            """#
+        let waiting: OpaquePointer
+        do { waiting = try statement(sql) }
+        catch let error as DatabaseError where error.message.hasPrefix("no such table") { return }
+        var rows: [Database.Row] = []
+        do {
+            defer { sqlite3_reset(waiting) }
+            var stepped: Int32 = sqlite3_step(waiting)
+            while stepped == SQLITE_ROW {
+                rows.append(row(try rowID(waiting, 7), from: waiting))
+                stepped = sqlite3_step(waiting)
+            }
+            guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
+        }
+        guard !rows.isEmpty else { return }
+
+        let create: String = #"CREATE TABLE IF NOT EXISTS temp."\#(table).settled" (id ANY PRIMARY KEY NOT NULL, document BLOB) STRICT"#
+        let created: Int32 = sqlite3_exec(handle, create, nil, nil, nil)
+        guard created == SQLITE_OK else { throw DatabaseError(code: created, handle: handle) }
+        let insert: OpaquePointer = try statement(#"INSERT INTO temp."\#(table).settled" (id, document) VALUES (?1, ?2)"#)
+        for var settled: Database.Row in rows {
+            settled.reconcile(as: type, using: schema)
+            defer { sqlite3_reset(insert); sqlite3_clear_bindings(insert) }
+            var code: Int32 = try bind(settled.id, to: insert, at: 1)
+            if code == SQLITE_OK { code = bind(settled.value, to: insert, at: 2) }
+            guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
+            let stepped: Int32 = sqlite3_step(insert)
+            guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
+        }
+    }
+
+    /// The drafts in `table` made from a value the container has moved on from: those whose `base` is not the
+    /// container's value for their id, or whose container row waits for a merge, which only settling can tell.
+    /// They are the drafts ``Database/Context/fetch(_:id:)`` would rebase. A missing table means none.
+    ///
+    /// One join of the drafts with the container's rows by id, so it costs a lookup per draft, however many rows
+    /// the container holds.
+    mutating func fetchStale(in table: String) throws -> [Database.Row] {
+        guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
+        // The container's value as `Row.value` reads it: `ours`, unless a tombstone, otherwise `theirs`.
+        let sql: String = #"""
+            SELECT draft.schema, draft.modified, draft.failure, draft.ours, draft.theirs, draft.base, draft.tag, draft.id
+            FROM main."\#(table)" AS draft LEFT JOIN container."\#(table)" AS saved ON saved.id = draft.id
+            WHERE saved.base IS NOT NULL
+                OR draft.base IS NOT (CASE WHEN saved.ours = x'00' THEN NULL ELSE coalesce(saved.ours, saved.theirs) END)
             """#
         let statement: OpaquePointer
         do { statement = try self.statement(sql) }
         catch let error as DatabaseError where error.message.hasPrefix("no such table") { return [] }
-        defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
-
-        // Each bind runs only while the ones before it succeeded, so the first error is the one thrown.
-        var code: Int32 = SQLITE_OK
-        for (offset, argument): (Int, any Sendable) in predicate.arguments.enumerated() where code == SQLITE_OK {
-            let index: Int32 = Int32(offset + 1)
-            switch argument {
-            case let integer as Int64: code = sqlite3_bind_int64(statement, index, integer)
-            case let number as Double: code = sqlite3_bind_double(statement, index, number)
-            case let text as String: code = sqlite3_bind_text(statement, index, text, Int32(text.utf8.count), transient)
-            case let jsonb as Data: code = bind(jsonb, to: statement, at: index)
-            default: code = sqlite3_bind_null(statement, index)
-            }
-        }
-        guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
+        defer { sqlite3_reset(statement) }
 
         var rows: [Database.Row] = []
         var stepped: Int32 = sqlite3_step(statement)
@@ -462,6 +544,93 @@ extension Database.Connection {
         }
         guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
         return rows
+    }
+
+    /// The values of `type` a context shows in `table`, those `predicate` selects or all, sorted by `order` then by
+    /// id, at most `limit`, in one query over the context's drafts, the rows ``settle(_:as:using:)`` kept, and the
+    /// container's rows: each id's draft when it has one, otherwise its settled value, otherwise the container's.
+    /// A deletion, or a value that does not decode as `type`, is never returned.
+    ///
+    ///     let notes: [Note] = try drafts.fetch(Note.self, in: "Note", where: query, orderedBy: ["(document ->> '$.title') COLLATE SWIFT"], limit: 50)
+    ///
+    /// `predicate` and `order` read the JSONB `document`: a draft's or a container row's `ours`, or `theirs` while it
+    /// has no change of its own. The name is not `value`, which `json_each` names a column of its own, so a list's
+    /// subquery would read that instead.
+    ///
+    /// Each source is one arm of a `UNION ALL`, with the condition written into each arm, so SQLite tests every row
+    /// where it reads it, and the sort keeps only the first `limit` rows as it goes. A source with no rows, or no
+    /// table, has no arm, and nothing checks for its ids: with no drafts, the query reads the container alone, as fast
+    /// as a query of one table. Only the rows returned are decoded, straight from SQLite's buffer.
+    mutating func fetch<T: Decodable>(_ type: T.Type, in table: String, where predicate: PredicateSQL?, orderedBy order: [String], limit: Int?) throws -> [T] {
+        guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
+        // Whether each source holds a row: one step of a kept statement each, and false for a table not made yet.
+        var holds: [Bool] = []
+        for source: String in [#"main."\#(table)""#, #"temp."\#(table).settled""#, #"container."\#(table)""#] {
+            let check: OpaquePointer
+            do { check = try statement("SELECT 1 FROM \(source) LIMIT 1") }
+            catch let error as DatabaseError where error.message.hasPrefix("no such table") { holds.append(false); continue }
+            let stepped: Int32 = sqlite3_step(check)
+            sqlite3_reset(check)
+            guard stepped == SQLITE_ROW || stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
+            holds.append(stepped == SQLITE_ROW)
+        }
+        let drafted: Bool = holds[0], settled: Bool = holds[1], saved: Bool = holds[2]
+
+        // Each source's rows as (id, document), leaving out the ids an earlier source holds. A draft replaces its
+        // row, and a draft or settled row that is a deletion hides it, as the test below drops it.
+        let notDrafted: String = #"NOT EXISTS (SELECT 1 FROM main."\#(table)" AS draft WHERE draft.id = shown.id)"#
+        let notSettled: String = #"NOT EXISTS (SELECT 1 FROM temp."\#(table).settled" AS settled WHERE settled.id = shown.id)"#
+        var sources: [String] = []
+        if drafted { sources.append(#"SELECT id, coalesce(ours, theirs) AS document FROM main."\#(table)""#) }
+        if settled { sources.append(#"SELECT id, document FROM temp."\#(table).settled" AS shown"# + (drafted ? " WHERE " + notDrafted : "")) }
+        if saved {
+            let hidden: [String] = (drafted ? [notDrafted] : []) + (settled ? [notSettled] : [])
+            sources.append(#"SELECT id, coalesce(ours, theirs) AS document FROM container."\#(table)" AS shown"# + (hidden.isEmpty ? "" : " WHERE " + hidden.joined(separator: " AND ")))
+        }
+        guard !sources.isEmpty else { return [] }
+
+        // The test in every arm: a value, not a deletion, that the predicate selects. A subquery of one table is
+        // flattened into the arm, so it costs nothing.
+        let test: String = "document IS NOT NULL AND document != x'00'" + (predicate.map { (predicate: PredicateSQL) -> String in " AND " + predicate.condition } ?? "")
+        let arms: [String] = sources.map { (source: String) -> String in "SELECT id, document FROM (\(source)) WHERE \(test)" }
+        var sql: String = "SELECT document FROM (" + arms.joined(separator: " UNION ALL ") + ")"
+        if !order.isEmpty { sql += " ORDER BY " + order.joined(separator: ", ") + ", id" }
+        if limit != nil { sql += " LIMIT ?" }
+        let statement: OpaquePointer = try self.statement(sql)
+        defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
+
+        // The predicate's arguments once for each arm, as each repeats its `?`s, then the limit. Each bind runs only
+        // while the ones before it succeeded, so the first error is the one thrown.
+        var code: Int32 = SQLITE_OK
+        var index: Int32 = 0
+        for _ in arms {
+            for argument: any Sendable in predicate?.arguments ?? [] where code == SQLITE_OK {
+                index += 1
+                switch argument {
+                case let integer as Int64: code = sqlite3_bind_int64(statement, index, integer)
+                case let number as Double: code = sqlite3_bind_double(statement, index, number)
+                case let text as String: code = sqlite3_bind_text(statement, index, text, Int32(text.utf8.count), transient)
+                case let jsonb as Data: code = bind(jsonb, to: statement, at: index)
+                default: code = sqlite3_bind_null(statement, index)
+                }
+            }
+        }
+        if let limit, code == SQLITE_OK { code = sqlite3_bind_int64(statement, index + 1, Int64(limit)) }
+        guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
+
+        var values: [T] = []
+        let decoder: JSONBDecoder = JSONBDecoder()
+        var stepped: Int32 = sqlite3_step(statement)
+        while stepped == SQLITE_ROW {
+            // Decoded in place, from SQLite's buffer, which the next step frees.
+            if let bytes: UnsafeRawPointer = sqlite3_column_blob(statement, 0),
+               let value: T = try? decoder.decode(type, from: UnsafeRawBufferPointer(start: bytes, count: Int(sqlite3_column_bytes(statement, 0)))) {
+                values.append(value)
+            }
+            stepped = sqlite3_step(statement)
+        }
+        guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
+        return values
     }
 
     /// Settles every row of `schema`'s table that may not be: stamped with another schema or none, waiting to merge,

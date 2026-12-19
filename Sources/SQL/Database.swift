@@ -42,21 +42,35 @@ public final class Database: Sendable {
     let changeCounts: Mutex<[String: Int]> = Mutex([:])
     /// The main context, created the first time it is asked for.
     let main: Mutex<Context?> = Mutex(nil)
+    /// The URI a context attaches this database by, read-only: its file's, or its shared database in memory's.
+    let readOnlyURI: String
 
     /// Opens the database file at `url`, creating it if it does not exist.
     public convenience init(at url: URL) throws {
-        try self.init(path: url.path(percentEncoded: false))
+        let path: String = url.path(percentEncoded: false)
+        // A URI's path is percent-encoded, so a `?` or `#` in a file's name stays part of it.
+        let encoded: String = path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? path
+        try self.init(path: path, readOnlyURI: "file:\(encoded)?mode=ro")
     }
 
-    /// Opens a private, empty database in memory, which lasts until it is closed.
+    /// Opens an empty database in memory, which lasts until it and every context made for it are gone.
+    ///
+    /// It is shared under a name no other database has, through SQLite's `memdb`, which shares a database in memory
+    /// among the process's connections when its name begins with `/`: so a context attaches it as it attaches a
+    /// file, and reads it in the same queries as its drafts. Unlike a file, it has no write-ahead log, so a context's
+    /// read waits while a transaction writes it.
     public convenience init() throws {
-        try self.init(path: ":memory:")
+        let name: String = "/\(UUID().uuidString)"
+        try self.init(path: "file:\(name)?vfs=memdb", readOnlyURI: "file:\(name)?vfs=memdb&mode=ro")
     }
 
-    private init(path: String) throws {
+    /// Opens the database at `path`, a file's path or a `file:` URI, which a context attaches by `readOnlyURI`; a
+    /// context's own drafts open at `":memory:"`, private to their connection, with no URI to attach them by.
+    init(path: String, readOnlyURI: String) throws {
+        self.readOnlyURI = readOnlyURI
         var handle: OpaquePointer? = nil
-        // URIs only so a context can attach its container read-only (`file:…?mode=ro`); a plain path, as every
-        // `init(at:)` passes, never begins with `file:`, so it opens as before.
+        // URIs so a database in memory can be shared and a context can attach its container read-only; a plain path,
+        // as every `init(at:)` passes, never begins with `file:`, so it opens as a path.
         let flags: Int32 = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_EXRESCODE | SQLITE_OPEN_URI
         let code: Int32 = sqlite3_open_v2(path, &handle, flags, nil)
         guard code == SQLITE_OK else {
@@ -69,6 +83,9 @@ public final class Database: Sendable {
         // crashes, and readers no longer wait on the writer. Without it, each commit of SQLite's default rollback
         // journal waits on the disk several times. A database in memory keeps its own journal and ignores both.
         var tuned: Int32 = sqlite3_exec(handle, "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL", nil, nil, nil)
+        // A lock another connection holds is waited for rather than failed: a context's read of a container in memory
+        // while a transaction writes it, or a write while another process writes the file.
+        if tuned == SQLITE_OK { tuned = sqlite3_busy_timeout(handle, 5_000) }
         // The collations and functions predicates and sorts call, on every connection, so a context's own queries
         // find them too.
         if tuned == SQLITE_OK { tuned = PredicateSQL.register(on: handle) }
