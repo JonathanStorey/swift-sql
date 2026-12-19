@@ -428,8 +428,9 @@ extension Database.Connection {
     ///
     /// For a context's drafts only, whose journal is off, so nothing can roll back: the transaction commits even when
     /// `body` throws, as every write in it is whole on its own. Not for a database's own connection, which writes in
-    /// ``Database/transaction(_:)``.
-    mutating func snapshot<R>(_ body: (inout Database.Connection) throws -> R) throws -> R {
+    /// ``Database/transaction(_:)``. The result is `sending`, as a lock's must be, so a value made in `body` can leave
+    /// the drafts' lock.
+    mutating func snapshot<R>(_ body: (inout Database.Connection) throws -> sending R) throws -> sending R {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
         // Deferred: the container's snapshot is taken by the first statement that reads it.
         let begin: OpaquePointer = try statement("BEGIN")
@@ -560,8 +561,9 @@ extension Database.Connection {
     /// Each source is one arm of a `UNION ALL`, with the condition written into each arm, so SQLite tests every row
     /// where it reads it, and the sort keeps only the first `limit` rows as it goes. A source with no rows, or no
     /// table, has no arm, and nothing checks for its ids: with no drafts, the query reads the container alone, as fast
-    /// as a query of one table. Only the rows returned are decoded, straight from SQLite's buffer.
-    mutating func fetch<T: Decodable>(_ type: T.Type, in table: String, where predicate: PredicateSQL?, orderedBy order: [String], limit: Int?) throws -> [T] {
+    /// as a query of one table. Only the rows returned are decoded, straight from SQLite's buffer, into values that
+    /// share nothing with the connection, so they can leave its lock.
+    mutating func fetch<T: Decodable>(_ type: T.Type, in table: String, where predicate: PredicateSQL?, orderedBy order: [String], limit: Int?) throws -> sending [T] {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
         // Whether each source holds a row: one step of a kept statement each, and false for a table not made yet.
         var holds: [Bool] = []
