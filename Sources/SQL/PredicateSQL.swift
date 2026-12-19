@@ -889,11 +889,11 @@ extension PredicateExpressions.NilCoalesce: SQLExpression {
 
 extension PredicateExpressions.Conditional: SQLExpression {
     fileprivate func sql(in query: inout PredicateSQL) throws -> String {
-        let test: String = try query.withoutUnwrapping { (query: inout PredicateSQL) throws -> String in try query.condition(of: test) }
+        let condition: String = try query.withoutUnwrapping { (query: inout PredicateSQL) throws -> String in try query.condition(of: test) }
         guard Output.self == Bool.self else {
-            return "CASE WHEN \(test) THEN \(try query.sql(trueBranch)) ELSE \(try query.sql(falseBranch)) END"
+            return "CASE WHEN \(condition) THEN \(try query.sql(trueBranch)) ELSE \(try query.sql(falseBranch)) END"
         }
-        return "CASE WHEN \(test) THEN \(try query.condition(of: trueBranch)) ELSE \(try query.condition(of: falseBranch)) END"
+        return "CASE WHEN \(condition) THEN \(try query.condition(of: trueBranch)) ELSE \(try query.condition(of: falseBranch)) END"
     }
 }
 
