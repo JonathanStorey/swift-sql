@@ -37,8 +37,8 @@ extension Database {
         /// private database in memory, written the moment they arrive and read by ``Database/save(_:)``.
         ///
         /// A server's change holds its version in `theirs`, nil for a deletion, with its `tag`, and any refusal in
-        /// `failure`; `ours` and `base` stay nil. An upload's confirmation is a download of what was sent. A later
-        /// version of a record replaces the earlier one, and a refusal is stamped on whatever waits.
+        /// `failure`. An upload's confirmation holds what was sent in `ours` instead, with the new `tag`. `base` stays
+        /// nil. A later change to a record replaces the earlier one, and a refusal is stamped on whatever waits.
         let drafts: Database
         /// The change tokens waiting for ``save()``, keyed by zone, `""` for none; a nil token forgets that zone's.
         let tokens: Mutex<[String: Data?]> = Mutex([:])
@@ -147,12 +147,13 @@ extension Database.Context {
     }
 
     /// Receives the server's answer that it saved `row`, as ``fetchPending(type:limit:)`` returned it, under `tag`.
-    /// It is a download of what was sent: on save the row is in sync, unless the app changed it again while the
-    /// upload ran, and then that change merges over it and waits to upload.
+    /// The draft holds what was sent in `ours`, the one server draft that does. On save the row is in sync, unless the
+    /// app changed it again while the upload ran: that change was made from what was sent, so it waits to upload
+    /// with nothing to merge.
     /// - Throws: A ``DatabaseError`` for a table name that is empty, holds a double quote, or begins with `sqlite_` or `_`.
     func insert(uploaded row: Database.Row, tag: Data, type: String) throws {
         try validate(type)
-        let draft: Database.Row = Database.Row(id: row.id, schema: nil, modified: Date(), theirs: row.value, tag: tag)
+        let draft: Database.Row = Database.Row(id: row.id, schema: nil, modified: Date(), ours: row.value ?? Database.Row.tombstone, tag: tag)
         try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in try drafts.insert(draft, into: type) }
     }
 

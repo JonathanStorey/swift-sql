@@ -114,7 +114,8 @@ extension Database {
     /// behind ``Context/save()``. Saving nothing does nothing.
     ///
     /// Each draft has the shape of any row and is the server's latest word on one record: its version in `theirs`,
-    /// nil for a deletion, with its `tag`, and any refusal in `failure`; `ours` and `base` stay nil. A draft of a
+    /// nil for a deletion, with its `tag`, and any refusal in `failure`; or, for an upload's confirmation, what was
+    /// sent in `ours`, with the new `tag`. `base` stays nil. A draft of a
     /// type registered on the database merges here, by the type's own rules, through ``Row/reconcile(as:using:)``. A
     /// draft of any other type is stored as the server sent it, with an edit made here waiting in `ours` and the
     /// version it was made from in `base`, and the same reconcile merges it when its type is registered. Server data
@@ -126,8 +127,9 @@ extension Database {
     /// | In sync, or edited here to this same value | The server's version, in sync. |
     /// | Edited here | Merged with the server's version from the version the edit was made from, now or once the type is registered; a merge that fails is stamped and waits for the app. |
     ///
-    /// An upload's confirmation is a download of what was sent: in sync, unless the app changed the row again
-    /// while the upload ran, and then that change merges over it and waits to upload. A new server version clears
+    /// A confirmation makes what was sent the server's version: in sync, unless the app changed the row again while
+    /// the upload ran, and then that change, made from what was sent, waits to upload. A confirmed deletion removes
+    /// the row, and a confirmation of a row removed since does nothing. A new server version clears
     /// any failure; a refusal is stamped after. A row left with neither `ours` nor `theirs` is removed.
     ///
     /// Each token is kept in this database's own `_tokens` table, which no type's table can be named, in the same
@@ -153,7 +155,20 @@ extension Database {
                     for draft: Row in waiting {
                         let stored: Row? = try connection.fetch(id: draft.id, in: table)
                         var written: Row? = stored
-                        if let tag: Data = draft.tag {
+                        if let tag: Data = draft.tag, draft.ours != nil {
+                            // A confirmation: what was sent, `ours`, is the server's version now. A change the app
+                            // made while the upload ran was made from it, so it stays, waiting to upload, with
+                            // nothing to merge.
+                            if var row: Row = stored {
+                                let sent: Data? = draft.value
+                                if row.value == sent { row.ours = nil }
+                                row.theirs = sent
+                                row.base = nil
+                                row.tag = tag
+                                row.failure = nil
+                                written = row
+                            }
+                        } else if let tag: Data = draft.tag {
                             let theirs: Data? = draft.theirs
                             if var row: Row = stored {
                                 if theirs != row.theirs { row.failure = nil }
