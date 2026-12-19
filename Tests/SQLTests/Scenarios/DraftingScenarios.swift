@@ -91,14 +91,14 @@ extension Scenarios {
 
         @Test func likesDraftedOnTwoDevicesAddUp() throws {
             try Scenarios.play {
-                let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try Editing.synced()
+                let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try Editing.synced(Note(id: "n1", title: "Title", likes: 3))
                 try phone.draftEdit(note: "n1") { $0.likes.rawValue += 1 }
-                try mac.edit(note: "n1") { $0.likes.rawValue += 1 }
+                try mac.edit(note: "n1") { $0.likes.rawValue += 2 }
                 try mac.sync()
                 try phone.pull()
                 try phone.save()
                 try phone.sync()
-                #expect(try server.note("n1")?.likes.rawValue == 2)
+                #expect(try server.note("n1")?.likes.rawValue == 6)
             }
         }
 
