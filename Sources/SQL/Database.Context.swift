@@ -3,7 +3,7 @@ import SQLite3
 #else
 import CSQLite
 #endif
-import Foundation
+public import Foundation
 import Synchronization
 
 extension Database {
@@ -17,7 +17,7 @@ extension Database {
     /// A context keeps its changes as drafts, rows of the same shape as the database's, one table per type, in a
     /// private database in memory, until ``save()`` merges them all into the container in one transaction. The
     /// container's last commit is read under them through its file, attached read-only to the drafts, so a context
-    /// never writes the container before it saves and never waits on its writer to read.
+    /// never writes the container before it saves and never waits on its writer to read, and one query reads both.
     ///
     /// An app's draft holds its value in `ours`, or ``Database/Row/tombstone`` for a deletion, and in `base` the
     /// container's value it was made from, read when the app first inserted or deleted that id here; nil when the
@@ -57,9 +57,10 @@ extension Database {
         let drafts: Database
         /// The change tokens waiting for ``save()``, keyed by zone, `""` for none; a nil token forgets that zone's.
         let tokens: Mutex<[String: Data?]> = Mutex([:])
-        /// Whether the container's file is attached to the drafts, read-only, as `container`. False for a container
-        /// in memory, which has no file to attach, so its rows are read under its own lock instead.
-        let attached: Bool
+        /// The container's `data_version` when each table's drafts were last brought up to date for a list fetch,
+        /// keyed by table: while it stays the same, no commit has moved a value a draft was made from, and the rows
+        /// settled for the query still stand. Read and written only under the drafts' lock.
+        private let checked: Mutex<[String: Int64]> = Mutex([:])
 
         /// A new, empty context for `container`, separate from its ``Database/mainContext``, as
         /// `ModelContext(container)` is: it keeps `container` alive for as long as the context lives.
@@ -75,34 +76,28 @@ extension Database {
         }
 
         /// A context for `container`, holding it strongly through `owner` when the context is not its main one.
-        ///
-        /// Takes the container's lock once, to learn its file, so a context cannot be made inside the container's
-        /// ``Database/transaction(_:)``.
         private init(_ container: Database, owner: Database?) {
             self.container = container
             self.owner = owner
             let drafts: Database
             do {
-                drafts = try Database()
+                drafts = try Database(path: ":memory:", readOnlyURI: "")
             } catch {
                 // A database in memory fails to open only when memory runs out.
                 preconditionFailure("A context could not open its drafts: \(error)")
             }
-            // The container's file, or "" for a database in memory.
-            let file: String = container.connection.withLock { (connection: inout Connection) -> String in
-                guard let handle: OpaquePointer = connection.handle, let name: UnsafePointer<CChar> = sqlite3_db_filename(handle, "main") else { return "" }
-                return String(cString: name)
-            }
-            attached = drafts.connection.withLock { (drafts: inout Connection) -> Bool in
+            drafts.connection.withLock { (drafts: inout Connection) -> Void in
                 // Drafts live only as long as the context, so they need no journal to roll back to: each write is one
-                // statement, and a save or rollback clears them whole. Only `main`: the container keeps its own.
-                _ = sqlite3_exec(drafts.handle, "PRAGMA main.journal_mode=OFF", nil, nil, nil)
+                // statement, and a save or rollback clears them whole. Only `main`: the container keeps its own. The
+                // rows a list fetch settles live in `temp`, kept in memory too.
+                _ = sqlite3_exec(drafts.handle, "PRAGMA main.journal_mode=OFF; PRAGMA temp_store=MEMORY", nil, nil, nil)
                 // The container, read-only: each read sees its last commit, in a snapshot of the write-ahead log, so
                 // it never waits on the container's writer, and the drafts cannot write it by mistake. Every
-                // statement on the drafts names `main.` or `container.` for that reason.
-                guard !file.isEmpty, let path: String = file.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else { return false }
-                let uri: String = "file:\(path)?mode=ro".replacingOccurrences(of: "'", with: "''")
-                return sqlite3_exec(drafts.handle, "ATTACH DATABASE '\(uri)' AS container", nil, nil, nil) == SQLITE_OK
+                // statement on the drafts names `main.`, `temp.` or `container.` for that reason.
+                let uri: String = container.readOnlyURI.replacingOccurrences(of: "'", with: "''")
+                let attached: Int32 = sqlite3_exec(drafts.handle, "ATTACH DATABASE '\(uri)' AS container", nil, nil, nil)
+                // The container is open, so its file or shared memory is there to attach, unless it was deleted.
+                precondition(attached == SQLITE_OK, "A context could not attach its container: \(String(cString: sqlite3_errmsg(drafts.handle)))")
             }
             self.drafts = drafts
         }
@@ -236,34 +231,100 @@ extension Database.Context {
             let schema: Database.Schema = try drafts.schema(for: type)
 
             // The container's row, read before the draft so both come from the same moment, settled in memory and
-            // never written.
-            var stored: Database.Row? = try self.stored(id: key, in: schema.table, drafts: &drafts)
+            // never written. Read through the container's file, attached read-only, so it never waits on the
+            // container's writer: a sync's transaction on another thread goes on while the app reads.
+            var stored: Database.Row? = try drafts.fetch(id: key, in: schema.table, of: "container")
             guard var draft: Database.Row = try drafts.fetch(id: key, in: schema.table) else {
                 // No draft: the container's value, decoded straight away when it is settled.
                 return stored?.reconcile(as: type, using: schema)
             }
-
-            // Rebase at decode: when the container moved since the draft's `base`, the draft is merged onto it, as
-            // saving will merge it, and kept that way, so the next read finds it current.
-            if stored?.needsMerge == true { stored?.reconcile(as: type, using: schema) }
-            let current: Data? = stored?.value
-            if current != draft.base {
-                do {
-                    // With no row, the container's value is gone, and an empty row stands for it.
-                    let under: Database.Row = stored ?? Database.Row(id: key, schema: nil, modified: draft.modified)
-                    // Nil is nothing to write: the draft changes nothing the container does not already hold.
-                    let merged: Database.Row? = try under.merging(draft, using: schema)
-                    draft.ours = (merged != nil ? merged?.value : current) ?? Database.Row.tombstone
-                    draft.base = current
-                    draft.failure = nil
-                } catch let failure as Database.Failure {
-                    draft.failure = failure
-                }
-                try drafts.insert(draft, into: schema.table)
-            }
+            try rebase(&draft, onto: stored, as: type, using: schema, drafts: &drafts)
             guard let value: Data = draft.value else { return nil }
             return try? JSONBDecoder().decode(type, from: value)
         }
+    }
+
+    /// The values of `type` the app sees through this context, those `predicate` selects or all, sorted by `sort`,
+    /// at most `limit`: each draft's value where it has one, otherwise the container's, as ``fetch(_:id:)`` reads one.
+    /// A deletion, or a value that does not decode, is never returned.
+    ///
+    ///     let firstPage: [Note] = try context.fetch(Note.self, where: #Predicate { $0.rank > 2 }, sortedBy: [SortDescriptor(\.title)], limit: 50)
+    ///
+    /// SQLite filters, sorts and limits the drafts and the container's last commit together, in one query, so the
+    /// container's rows are never all decoded: only the ones returned. Values that sort the same come in order of
+    /// their ids; without `sort`, in no set order. The container is read in one snapshot, through its file attached
+    /// read-only, so the query never waits on its writer, as ``fetch(_:id:)`` does not.
+    ///
+    /// Before the query, as ``fetch(_:id:)`` does for one value, each draft made from a value the container has moved
+    /// on from is rebased onto it, and each of the container's rows waiting for a merge is settled in memory. Both
+    /// happen only when a commit has reached the container since this context last did it for `type`, so a fetch
+    /// over an unchanged container goes straight to the query.
+    /// - Throws: A ``DatabaseError`` when SQLite cannot run `predicate` or a descriptor of `sort` exactly as Swift
+    ///   does, such as one that reads a computed property or sorts by an enum, before anything is read; a database
+    ///   error reading; or an error decoding a version being merged.
+    public func fetch<T: Codable & Identifiable & SendableMetatype>(
+        _ type: T.Type, where predicate: Predicate<T>? = nil, sortedBy sort: [SortDescriptor<T>] = [], limit: Int? = nil
+    ) throws -> [T] where T.ID: Encodable {
+        // Translated before the drafts' lock, so a predicate SQLite cannot run throws without waiting.
+        let condition: PredicateSQL? = try predicate.map { (predicate: Predicate<T>) throws -> PredicateSQL in try PredicateSQL(predicate, on: "document") }
+        let order: [String] = try sort.map { (descriptor: SortDescriptor<T>) throws -> String in
+            guard let term: String = descriptor.sql(on: "document") else {
+                throw DatabaseError(code: SQLITE_MISUSE, message: "A SortDescriptor<\(T.self)> sorts by a value SQLite cannot order as Swift does, such as a computed property or an enum.")
+            }
+            return term
+        }
+        return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> [T] in
+            // As in `fetch(_:id:)`.
+            let schema: Database.Schema = try drafts.schema(for: type)
+            let table: String = schema.table
+            // One snapshot of the container for the drafts' rebase and the query, so both read the same commit.
+            return try drafts.snapshot { (drafts: inout Database.Connection) throws -> [T] in
+                let version: Int64 = try drafts.dataVersion(of: "container")
+                if checked.withLock({ (checked: inout [String: Int64]) -> Int64? in checked[table] }) != version {
+                    // The container's rows waiting to merge, settled as a fetch by id settles them, so the query reads
+                    // what `fetch(_:id:)` returns. None, unless a download reached a type not registered yet.
+                    try drafts.settle(table, as: type, using: schema)
+                    // The drafts made from a value the container has since moved on from, rebased as `fetch(_:id:)`
+                    // rebases one, so a predicate and a sort read the app's edits over the newest values.
+                    for var draft: Database.Row in try drafts.fetchStale(in: table) {
+                        let stored: Database.Row? = try drafts.fetch(id: draft.id, in: table, of: "container")
+                        try rebase(&draft, onto: stored, as: type, using: schema, drafts: &drafts)
+                    }
+                    checked.withLock { (checked: inout [String: Int64]) -> Void in checked[table] = version }
+                }
+                return try drafts.fetch(type, in: table, where: condition, orderedBy: order, limit: limit)
+            }
+        }
+    }
+
+    /// Rebases `draft` onto `stored`, the container's row for its id, read with it, when the container's value has
+    /// moved on from the draft's `base`, such as by a download: the draft is merged with the container's value from
+    /// `base`, as ``save()`` will merge it, the draft winning each conflict; the merge becomes the draft, and the
+    /// container's value its new `base`, written to the drafts. A merge that fails is stamped on the draft, which keeps
+    /// its value. A draft still made from the container's value is left as it is.
+    ///
+    /// The one rebase behind ``fetch(_:id:)`` and ``fetch(_:where:sortedBy:limit:)``, on `drafts`, the context's
+    /// connection, whose lock the caller holds.
+    private func rebase<T: Codable & SendableMetatype>(
+        _ draft: inout Database.Row, onto stored: Database.Row?, as type: T.Type, using schema: Database.Schema, drafts: inout Database.Connection
+    ) throws {
+        // A merge the server left waiting is settled in memory first, so `base` is compared with what the app saw.
+        var stored: Database.Row? = stored
+        if stored?.needsMerge == true { stored?.reconcile(as: type, using: schema) }
+        let current: Data? = stored?.value
+        guard current != draft.base else { return }
+        do {
+            // With no row, the container's value is gone, and an empty row stands for it.
+            let under: Database.Row = stored ?? Database.Row(id: draft.id, schema: nil, modified: draft.modified)
+            // Nil is nothing to write: the draft changes nothing the container does not already hold.
+            let merged: Database.Row? = try under.merging(draft, using: schema)
+            draft.ours = (merged != nil ? merged?.value : current) ?? Database.Row.tombstone
+            draft.base = current
+            draft.failure = nil
+        } catch let failure as Database.Failure {
+            draft.failure = failure
+        }
+        try drafts.insert(draft, into: schema.table)
     }
 
     /// Keeps `ours`, a value of `type` or a ``Database/Row/tombstone``, as the draft for `id`: the one write behind
@@ -280,7 +341,7 @@ extension Database.Context {
                 // the app's choice that saves, as deleting again over a conflict must. The container's bytes, not a
                 // decoded copy, so fields the type lacks are kept; settled in memory only when a merge waits there,
                 // as a registered type's rows never do.
-                var stored: Database.Row? = try self.stored(id: id, in: schema.table, drafts: &drafts)
+                var stored: Database.Row? = try drafts.fetch(id: id, in: schema.table, of: "container")
                 if stored?.needsMerge == true { stored?.reconcile(as: type, using: schema) }
                 let draft: Database.Row = Database.Row(id: id, schema: schema.id, modified: now, ours: ours, base: stored?.value)
                 try drafts.insert(draft, into: schema.table)
@@ -289,20 +350,6 @@ extension Database.Context {
                 // failing database, or running out of memory, fails them.
                 preconditionFailure("A context could not keep a draft: \(error)")
             }
-        }
-    }
-
-    /// The container's row with `id` in `table`, as its last commit left it, or nil when there is none, read on
-    /// `drafts`, the context's connection, whose lock the caller holds.
-    ///
-    /// Read through the container's file, attached read-only to the drafts, so it never writes and never waits on
-    /// the container's writer: a sync's transaction on another thread goes on while the app reads. A container in
-    /// memory has no file to attach, so its row is read under its own lock instead, taken after the drafts', as
-    /// saving takes them.
-    private func stored(id: Database.Row.ID, in table: String, drafts: inout Database.Connection) throws -> Database.Row? {
-        if attached { return try drafts.fetch(id: id, in: table, of: "container") }
-        return try container.connection.withLock { (connection: inout Database.Connection) throws -> Database.Row? in
-            try connection.fetch(id: id, in: table)
         }
     }
 

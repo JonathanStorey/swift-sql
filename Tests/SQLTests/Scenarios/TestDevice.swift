@@ -28,8 +28,8 @@ final class TestDevice {
         inbox = Database.Context(database)
     }
 
-    /// A new device whose database is the file at `url`, as an app's is, that syncs with `server`: only a file can be
-    /// attached to a context read-only, so only here do a context's reads not wait on a transaction.
+    /// A new device whose database is the file at `url`, as an app's is, that syncs with `server`: only a file has a
+    /// write-ahead log, so only here do a context's reads not wait on a transaction.
     init(_ server: TestServer, at url: URL) throws {
         self.server = server
         database = try Database(at: url)

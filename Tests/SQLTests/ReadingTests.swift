@@ -30,15 +30,12 @@ import Versioning
     }
 
     @Test func readsInMemory() throws {
-        let database: Database = try Database()
-        #expect(Database.Context(database).attached == false)
-        try ReadingTests.readsValues(database)
+        try ReadingTests.readsValues(try Database())
     }
 
     @Test func readsAFile() throws {
         // The file's name has a space and a quote, which the attached URI must escape.
         try ReadingTests.onDisk { (database: Database) throws -> Void in
-            #expect(Database.Context(database).attached)
             try ReadingTests.readsValues(database)
         }
     }
@@ -103,12 +100,17 @@ import Versioning
         }
     }
 
-    @Test func aClosedDatabaseTrapsOnFirstTouch() async {
-        await #expect(processExitsWith: .failure) {
-            let database: Database = try! Database()
-            let context: Database.Context = Database.Context(database)
-            try! database.close()
-            context.insert(Note(id: "n1", title: "Title"))
-        }
+    @Test func aClosedDatabaseIsStillReadButNeverSaved() throws {
+        // In memory as in a file: the context reads the container's last commit through its own attachment, which
+        // outlives the container's connection, and only saving needs that connection.
+        let database: Database = try Database()
+        let note: Note = Note(id: "n1", title: "Title")
+        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.write(note) }
+        let context: Database.Context = Database.Context(database)
+        try database.close()
+        #expect(try context.fetch(Note.self, id: "n1") == note)
+        #expect(try context.fetch(Note.self) == [note])
+        context.insert(Note(id: "n2", title: "Two"))
+        #expect(throws: DatabaseError.self) { try context.save() }
     }
 }

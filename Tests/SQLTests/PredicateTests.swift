@@ -89,18 +89,15 @@ struct Item: Codable, Equatable, Identifiable, Sendable {
         try check(predicate, among: items, in: database, sourceLocation: sourceLocation)
     }
 
-    /// Checks that SQLite selects, by `predicate`, exactly the `values`, all stored in `database`, that Swift's
-    /// `evaluate` accepts.
-    static func check<T: Codable & Identifiable>(
+    /// Checks that a context's list fetch selects, by `predicate`, exactly the `values`, all stored in `database`,
+    /// that Swift's `evaluate` accepts.
+    static func check<T: Codable & Identifiable & SendableMetatype>(
         _ predicate: Predicate<T>, among values: [T], in database: Database, sourceLocation: SourceLocation = #_sourceLocation
-    ) throws where T.ID: Hashable {
-        let query: PredicateSQL = try PredicateSQL(predicate, on: "document")
-        let rows: [Database.Row] = try database.transaction { (connection: inout Database.Connection) throws -> [Database.Row] in
-            try connection.fetch(in: Database.tableName(for: T.self), where: query)
-        }
-        let selected: Set<T.ID> = Set(try rows.map { (row: Database.Row) throws -> T.ID in try JSONBDecoder().decode(T.self, from: row.value!).id })
+    ) throws where T.ID: Hashable & Encodable {
+        let selected: Set<T.ID> = Set(try Database.Context(database).fetch(T.self, where: predicate).map(\.id))
         let expected: Set<T.ID> = Set(values.filter { (value: T) -> Bool in (try? predicate.evaluate(value)) ?? false }.map(\.id))
-        #expect(selected == expected, "\(query.condition)", sourceLocation: sourceLocation)
+        let condition: String = try PredicateSQL(predicate, on: "document").condition
+        #expect(selected == expected, "\(condition)", sourceLocation: sourceLocation)
     }
 
     /// Checks that SQLite refuses `predicate`, which it cannot run as Swift does.
@@ -300,15 +297,11 @@ struct Item: Codable, Equatable, Identifiable, Sendable {
     @Test func deletionsAreNeverSelected() throws {
         let database: Database = try PredicateTests.database()
         try database.transaction { (connection: inout Database.Connection) -> Void in try connection.erase(Item.self, id: 1) }
-        let query: PredicateSQL = try PredicateSQL(#Predicate<Item> { _ in true }, on: "document")
-        let rows: [Database.Row] = try database.transaction { (connection: inout Database.Connection) throws -> [Database.Row] in
-            try connection.fetch(in: "Item", where: query)
-        }
-        #expect(rows.count == PredicateTests.items.count - 1)
-        let missing: [Database.Row] = try database.transaction { (connection: inout Database.Connection) throws -> [Database.Row] in
-            try connection.fetch(in: "Missing", where: query)
-        }
-        #expect(missing.isEmpty)
+        let context: Database.Context = Database.Context(database)
+        #expect(try context.fetch(Item.self, where: #Predicate<Item> { _ in true }).count == PredicateTests.items.count - 1)
+        #expect(try context.fetch(Item.self).count == PredicateTests.items.count - 1)
+        // A type with no table yet.
+        #expect(try context.fetch(Note.self).isEmpty)
     }
 
     // MARK: Sorting
@@ -318,20 +311,14 @@ struct Item: Codable, Equatable, Identifiable, Sendable {
         try check(descriptor, among: items, in: database, sourceLocation: sourceLocation)
     }
 
-    /// Checks that SQLite sorts `values`, stored in `database` under integer ids, by `descriptor`, then by id, exactly
-    /// as `sorted(using:)` does.
-    static func check<T: Codable & Identifiable>(
+    /// Checks that a context's list fetch sorts `values`, stored in `database` under integer ids, by `descriptor`,
+    /// then by id, exactly as `sorted(using:)` does.
+    static func check<T: Codable & Identifiable & SendableMetatype>(
         _ descriptor: SortDescriptor<T>, among values: [T], in database: Database, sourceLocation: SourceLocation = #_sourceLocation
     ) throws where T.ID == Int {
-        let term: String? = descriptor.sql(on: "document")
-        try #require(term != nil, sourceLocation: sourceLocation)
-        let query: PredicateSQL = try PredicateSQL(#Predicate<T> { _ in true }, on: "document")
-        let rows: [Database.Row] = try database.transaction { (connection: inout Database.Connection) throws -> [Database.Row] in
-            try connection.fetch(in: Database.tableName(for: T.self), where: query, orderedBy: [term!, "id"])
-        }
-        let sorted: [Int] = try rows.map { (row: Database.Row) throws -> Int in try JSONBDecoder().decode(T.self, from: row.value!).id }
+        let sorted: [Int] = try Database.Context(database).fetch(T.self, sortedBy: [descriptor]).map(\.id)
         let expected: [Int] = values.sorted(using: [descriptor, SortDescriptor(\T.id)]).map(\.id)
-        #expect(sorted == expected, "\(term!)", sourceLocation: sourceLocation)
+        #expect(sorted == expected, "\(descriptor.sql(on: "document") ?? "refused")", sourceLocation: sourceLocation)
     }
 
     @Test func sorting() throws {

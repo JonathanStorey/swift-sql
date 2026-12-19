@@ -412,67 +412,83 @@ struct Benchmarks {
         #expect(sink > 0)
     }
 
-    // MARK: Filtering and sorting
+    // MARK: Listing
 
-    /// Times 10,000 Person rows, per row scanned, against the Swift route a query replaces, decoding every row:
+    /// Times a context's list fetch over 10,000 Person rows in a file, against the Swift route it replaces, a context
+    /// fetching every value and filtering or sorting them:
     /// - translating `age > 50 && lastName.starts(with: "L")`, a tenth of the rows, to SQL, once per fetch;
-    /// - SQLite running it on the stored JSONB and decoding only what it selects, against decoding every row and
-    ///   calling `Predicate.evaluate`;
-    /// - SQLite sorting by `lastName` with the `SWIFT` collation, ASCII names, against `sorted(using:)` after decoding.
-    @Test func filterPerson() throws {
+    /// - filtering, per row scanned, with no drafts and with 50 drafts;
+    /// - sorting every value by `lastName`, with the `SWIFT` collation, per row;
+    /// - the first page, filtered, sorted and limited to 50, per fetch, with no drafts, with 50 drafts, and with 50
+    ///   drafts after a commit, which rebases them first.
+    @Test func listPerson() throws {
         let count: Int = 10_000
-        let database: Database = try Database()
+        let path: String = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).sqlite").path(percentEncoded: false)
+        defer {
+            for suffix: String in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: path + suffix) }
+        }
+        let database: Database = try Database(at: URL(filePath: path))
+        var people: [Person] = []
+        for index: Int in 0..<count {
+            var person: Person = SQLTests.person
+            person.id = UUID()
+            person.age = index % 100
+            person.lastName = index % 5 == 0 ? "Lovelace \(index)" : "Hopper \(index)"
+            people.append(person)
+        }
         try database.transaction { (connection: inout Database.Connection) -> Void in
-            for index: Int in 0..<count {
-                var person: Person = SQLTests.person
-                person.id = UUID()
-                person.age = index % 100
-                person.lastName = index % 5 == 0 ? "Lovelace \(index)" : "Hopper \(index)"
-                try connection.write(person)
-            }
+            for person: Person in people { try connection.write(person) }
         }
         let predicate: Predicate<Person> = #Predicate<Person> { $0.age > 50 && $0.lastName.starts(with: "L") }
-        let query: PredicateSQL = try PredicateSQL(predicate, on: "document")
-        let all: PredicateSQL = try PredicateSQL(#Predicate<Person> { _ in true }, on: "document")
         let byName: SortDescriptor<Person> = SortDescriptor(\Person.lastName)
-        let order: [String] = [byName.sql(on: "document")!]
+        let context: Database.Context = Database.Context(database)
+        // 50 edits spread through the rows, so they sort and filter among the container's.
+        let drafted: Database.Context = Database.Context(database)
+        for index: Int in stride(from: 0, to: count, by: count / 50) {
+            var edited: Person = people[index]
+            edited.age += 1
+            drafted.insert(edited)
+        }
         var sink: Int = 0
 
         let translate: Double = try nanoseconds(10_000) { sink &+= try PredicateSQL(predicate, on: "document").arguments.count }
-        let filterSQL: Double = try nanoseconds(1) {
-            let rows: [Database.Row] = try database.transaction { (connection: inout Database.Connection) throws -> [Database.Row] in
-                try connection.fetch(in: "Person", where: query)
-            }
-            for row: Database.Row in rows { sink &+= try JSONBDecoder().decode(Person.self, from: row.value!).age }
-        } / Double(count)
+        let filter: Double = try nanoseconds(5) { sink &+= try context.fetch(Person.self, where: predicate).count } / Double(count)
+        let filterDrafts: Double = try nanoseconds(5) { sink &+= try drafted.fetch(Person.self, where: predicate).count } / Double(count)
         let filterSwift: Double = try nanoseconds(1) {
-            let rows: [Database.Row] = try database.transaction { (connection: inout Database.Connection) throws -> [Database.Row] in
-                try connection.fetch(in: "Person", where: all)
-            }
-            for row: Database.Row in rows {
-                let person: Person = try JSONBDecoder().decode(Person.self, from: row.value!)
-                if try predicate.evaluate(person) { sink &+= person.age }
+            for person: Person in try context.fetch(Person.self) {
+                if try predicate.evaluate(person) { sink &+= 1 }
             }
         } / Double(count)
-        let sortSQL: Double = try nanoseconds(1) {
-            let rows: [Database.Row] = try database.transaction { (connection: inout Database.Connection) throws -> [Database.Row] in
-                try connection.fetch(in: "Person", where: all, orderedBy: order)
-            }
-            for row: Database.Row in rows { sink &+= try JSONBDecoder().decode(Person.self, from: row.value!).age }
-        } / Double(count)
-        let sortSwift: Double = try nanoseconds(1) {
-            let rows: [Database.Row] = try database.transaction { (connection: inout Database.Connection) throws -> [Database.Row] in
-                try connection.fetch(in: "Person", where: all)
-            }
-            let people: [Person] = try rows.map { (row: Database.Row) throws -> Person in try JSONBDecoder().decode(Person.self, from: row.value!) }
-            sink &+= people.sorted(using: byName).count
-        } / Double(count)
+        let sort: Double = try nanoseconds(1) { sink &+= try context.fetch(Person.self, sortedBy: [byName]).count } / Double(count)
+        let sortSwift: Double = try nanoseconds(1) { sink &+= try context.fetch(Person.self).sorted(using: byName).count } / Double(count)
+        let page: Double = try nanoseconds(20) {
+            sink &+= try context.fetch(Person.self, where: predicate, sortedBy: [byName], limit: 50).count
+        } / 1_000
+        let pageDrafts: Double = try nanoseconds(20) {
+            sink &+= try drafted.fetch(Person.self, where: predicate, sortedBy: [byName], limit: 50).count
+        } / 1_000
+        let pageSwift: Double = try nanoseconds(1) {
+            let shown: [Person] = try context.fetch(Person.self).filter { (person: Person) throws -> Bool in try predicate.evaluate(person) }
+            sink &+= shown.sorted(using: byName).prefix(50).count
+        } / 1_000
+        // A commit to a row no draft holds, so each fetch after it looks for stale drafts and rebases none.
+        var other: Person = people[1]
+        let commit: Double = try nanoseconds(20) {
+            other.age = (other.age + 1) % 100
+            try database.transaction { (connection: inout Database.Connection) -> Void in try connection.write(other) }
+        } / 1_000
+        let pageAfterCommit: Double = try nanoseconds(20) {
+            other.age = (other.age + 1) % 100
+            try database.transaction { (connection: inout Database.Connection) -> Void in try connection.write(other) }
+            sink &+= try drafted.fetch(Person.self, where: predicate, sortedBy: [byName], limit: 50).count
+        } / 1_000 - commit
 
         print("""
-            Filter Person, \(count) rows, best of 5, per row scanned
-              Translate the predicate     \(Int(translate.rounded())) ns per fetch
-              Filter in SQLite, decode    \(Int(filterSQL.rounded())) ns  (Swift: decode all, evaluate \(Int(filterSwift.rounded())) ns)
-              Sort in SQLite, decode      \(Int(sortSQL.rounded())) ns  (Swift: decode all, sorted \(Int(sortSwift.rounded())) ns)
+            List Person, \(count) rows in a file, best of 5
+              Translate the predicate        \(Int(translate.rounded())) ns per fetch
+              Filter, per row                \(Int(filter.rounded())) ns, 50 drafts \(Int(filterDrafts.rounded())) ns  (Swift: fetch all, evaluate \(Int(filterSwift.rounded())) ns)
+              Sort all, per row              \(Int(sort.rounded())) ns  (Swift: fetch all, sorted \(Int(sortSwift.rounded())) ns)
+              First page of 50, per fetch    \(Int(page.rounded())) µs, 50 drafts \(Int(pageDrafts.rounded())) µs, after a commit \(Int(pageAfterCommit.rounded())) µs  (Swift: \(Int(pageSwift.rounded())) µs)
             """)
         #expect(sink > 0)
     }
