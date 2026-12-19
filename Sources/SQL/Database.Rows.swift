@@ -502,10 +502,11 @@ extension Database.Connection {
         }
         guard !rows.isEmpty else { return }
 
-        let create: String = #"CREATE TABLE IF NOT EXISTS temp."\#(table).settled" (id ANY PRIMARY KEY NOT NULL, document BLOB) STRICT"#
+        // Shaped as a row, `ours` holding the settled value, so a list fetch's test reads it as it reads the others.
+        let create: String = #"CREATE TABLE IF NOT EXISTS temp."\#(table).settled" (id ANY PRIMARY KEY NOT NULL, ours BLOB, theirs BLOB) STRICT"#
         let created: Int32 = sqlite3_exec(handle, create, nil, nil, nil)
         guard created == SQLITE_OK else { throw DatabaseError(code: created, handle: handle) }
-        let insert: OpaquePointer = try statement(#"INSERT INTO temp."\#(table).settled" (id, document) VALUES (?1, ?2)"#)
+        let insert: OpaquePointer = try statement(#"INSERT INTO temp."\#(table).settled" (id, ours) VALUES (?1, ?2)"#)
         for var settled: Database.Row in rows {
             settled.reconcile(as: type, using: schema)
             defer { sqlite3_reset(insert); sqlite3_clear_bindings(insert) }
@@ -547,22 +548,35 @@ extension Database.Connection {
         return rows
     }
 
+    /// The expression a list fetch filters and sorts on: a row's document, its `ours`, or `theirs` while it has no
+    /// change of its own, as ``Database/Row/value`` reads it but for a deletion, which the fetch tests for itself.
+    ///
+    ///     let query: PredicateSQL = try PredicateSQL(predicate, on: Database.Connection.document)
+    ///
+    /// Written out in every condition rather than named once in a subquery, because SQLite uses an index on an
+    /// expression only where a query spells that same expression on the table's own columns: an index on
+    /// `(coalesce(ours, theirs) ->> '$.lastName')` serves a sort by `lastName` written this way, and not one written
+    /// on an alias. Not `value`, which `json_each` names a column of its own, so a list's subquery would read that.
+    static let document: String = "coalesce(ours, theirs)"
+
     /// The values of `type` a context shows in `table`, those `predicate` selects or all, sorted by `order` then by
     /// id, at most `limit`, in one query over the context's drafts, the rows ``settle(_:as:using:)`` kept, and the
     /// container's rows: each id's draft when it has one, otherwise its settled value, otherwise the container's.
     /// A deletion, or a value that does not decode as `type`, is never returned.
     ///
-    ///     let notes: [Note] = try drafts.fetch(Note.self, in: "Note", where: query, orderedBy: ["(document ->> '$.title') COLLATE SWIFT"], limit: 50)
+    ///     let query: PredicateSQL = try PredicateSQL(predicate, on: Database.Connection.document)
+    ///     let notes: [Note] = try drafts.fetch(Note.self, in: "Note", where: query, orderedBy: ["(coalesce(ours, theirs) ->> '$.title') COLLATE SWIFT"], limit: 50)
     ///
-    /// `predicate` and `order` read the JSONB `document`: a draft's or a container row's `ours`, or `theirs` while it
-    /// has no change of its own. The name is not `value`, which `json_each` names a column of its own, so a list's
-    /// subquery would read that instead.
+    /// `predicate` and `order` read ``document``, so an index the container has on an expression they spell serves
+    /// them.
     ///
     /// Each source is one arm of a `UNION ALL`, with the condition written into each arm, so SQLite tests every row
-    /// where it reads it, and the sort keeps only the first `limit` rows as it goes. A source with no rows, or no
-    /// table, has no arm, and nothing checks for its ids: with no drafts, the query reads the container alone, as fast
-    /// as a query of one table. Only the rows returned are decoded, straight from SQLite's buffer, into values that
-    /// share nothing with the connection, so they can leave its lock.
+    /// where it reads it. A source with no rows, or no table, has no arm, and nothing checks for its ids: with no
+    /// drafts, the query reads the container alone, as a query of one table, which an index can answer outright. With
+    /// drafts, the container's arm is sorted and limited on its own as well, since only its first `limit` rows can
+    /// make the page: through an index, it stops there rather than reading the table. Only the rows returned are
+    /// decoded, straight from SQLite's buffer, into values that share nothing with the connection, so they can leave
+    /// its lock.
     mutating func fetch<T: Decodable & SendableMetatype>(_ type: T.Type, in table: String, where predicate: PredicateSQL?, orderedBy order: [String], limit: Int?) throws -> sending [T] {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
         // Whether each source holds a row: one step of a kept statement each, and false for a table not made yet.
@@ -578,34 +592,53 @@ extension Database.Connection {
         }
         let drafted: Bool = holds[0], settled: Bool = holds[1], saved: Bool = holds[2]
 
-        // Each source's rows as (id, document), leaving out the ids an earlier source holds. A draft replaces its
-        // row, and a draft or settled row that is a deletion hides it, as the test below drops it.
+        // Every arm's test: a value, not a deletion, that the predicate selects. Each source has `ours` and `theirs`,
+        // so the same text serves them all.
+        let document: String = Database.Connection.document
+        let test: String = "\(document) IS NOT NULL AND \(document) != x'00'" + (predicate.map { (predicate: PredicateSQL) -> String in " AND " + predicate.condition } ?? "")
+        let sorted: String = order.isEmpty ? "" : " ORDER BY " + order.joined(separator: ", ") + ", id"
+        let limited: String = limit == nil ? "" : " LIMIT ?"
+        // Each source's rows, leaving out the ids an earlier source holds: a draft replaces its row, and a draft or
+        // settled row that is a deletion hides it, as the test drops it.
         let notDrafted: String = #"NOT EXISTS (SELECT 1 FROM main."\#(table)" AS draft WHERE draft.id = shown.id)"#
         let notSettled: String = #"NOT EXISTS (SELECT 1 FROM temp."\#(table).settled" AS settled WHERE settled.id = shown.id)"#
-        var sources: [String] = []
-        if drafted { sources.append(#"SELECT id, coalesce(ours, theirs) AS document FROM main."\#(table)""#) }
-        if settled { sources.append(#"SELECT id, document FROM temp."\#(table).settled" AS shown"# + (drafted ? " WHERE " + notDrafted : "")) }
-        if saved {
-            let hidden: [String] = (drafted ? [notDrafted] : []) + (settled ? [notSettled] : [])
-            sources.append(#"SELECT id, coalesce(ours, theirs) AS document FROM container."\#(table)" AS shown"# + (hidden.isEmpty ? "" : " WHERE " + hidden.joined(separator: " AND ")))
+        var arms: [String] = []
+        if drafted { arms.append(#"SELECT id, ours, theirs FROM main."\#(table)" AS shown WHERE "#  + test) }
+        if settled { arms.append(#"SELECT id, ours, theirs FROM temp."\#(table).settled" AS shown WHERE "# + (drafted ? notDrafted + " AND " : "") + test) }
+        // The container's rows, from `FROM` on.
+        let saving: String? = saved
+            ? #"FROM container."\#(table)" AS shown WHERE "# + (drafted ? notDrafted + " AND " : "") + (settled ? notSettled + " AND " : "") + test
+            : nil
+        let sql: String
+        // Whether the container's arm sorts and limits itself, ahead of the page.
+        var ownLimit: Bool = false
+        switch (arms.isEmpty, saving) {
+        case (true, nil):
+            return []
+        case (true, let saving?):
+            // The container alone: one table, sorted and limited as it is read.
+            sql = "SELECT \(document) " + saving + sorted + limited
+        default:
+            // Only the container's first `limit` rows can make the page, so its arm stops there, in a subquery of its
+            // own, as an arm of a compound cannot sort alone.
+            if let saving {
+                ownLimit = limit != nil
+                arms.append("SELECT * FROM (SELECT id, ours, theirs \(saving)\(ownLimit ? sorted + limited : ""))")
+            }
+            sql = "SELECT \(document) FROM (" + arms.joined(separator: " UNION ALL ") + ")" + sorted + limited
         }
-        guard !sources.isEmpty else { return [] }
-
-        // The test in every arm: a value, not a deletion, that the predicate selects. A subquery of one table is
-        // flattened into the arm, so it costs nothing.
-        let test: String = "document IS NOT NULL AND document != x'00'" + (predicate.map { (predicate: PredicateSQL) -> String in " AND " + predicate.condition } ?? "")
-        let arms: [String] = sources.map { (source: String) -> String in "SELECT id, document FROM (\(source)) WHERE \(test)" }
-        var sql: String = "SELECT document FROM (" + arms.joined(separator: " UNION ALL ") + ")"
-        if !order.isEmpty { sql += " ORDER BY " + order.joined(separator: ", ") + ", id" }
-        if limit != nil { sql += " LIMIT ?" }
         let statement: OpaquePointer = try self.statement(sql)
         defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
 
-        // The predicate's arguments once for each arm, as each repeats its `?`s, then the limit. Each bind runs only
-        // while the ones before it succeeded, so the first error is the one thrown.
+        // The predicate's arguments for each arm, in the order the arms spell their `?`s, with the container's own
+        // limit after its arguments when it has one, then the page's limit. Each bind runs only while the ones before
+        // it succeeded, so the first error is the one thrown.
+        var limits: [Int] = []
+        if let limit, ownLimit { limits.append(limit) }
+        if let limit { limits.append(limit) }
         var code: Int32 = SQLITE_OK
         var index: Int32 = 0
-        for _ in arms {
+        for _ in 0..<max(arms.count, 1) {
             for argument: any Sendable in predicate?.arguments ?? [] where code == SQLITE_OK {
                 index += 1
                 switch argument {
@@ -617,7 +650,11 @@ extension Database.Connection {
                 }
             }
         }
-        if let limit, code == SQLITE_OK { code = sqlite3_bind_int64(statement, index + 1, Int64(limit)) }
+        // The container's arm is the last, so its limit follows every argument.
+        for limit: Int in limits where code == SQLITE_OK {
+            index += 1
+            code = sqlite3_bind_int64(statement, index, Int64(limit))
+        }
         guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
 
         var values: [T] = []

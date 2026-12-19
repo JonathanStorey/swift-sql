@@ -266,9 +266,9 @@ extension Database.Context {
         _ type: T.Type, where predicate: Predicate<T>? = nil, sortedBy sort: [SortDescriptor<T>] = [], limit: Int? = nil
     ) throws -> [T] where T.ID: Encodable {
         // Translated before the drafts' lock, so a predicate SQLite cannot run throws without waiting.
-        let condition: PredicateSQL? = try predicate.map { (predicate: Predicate<T>) throws -> PredicateSQL in try PredicateSQL(predicate, on: "document") }
+        let condition: PredicateSQL? = try predicate.map { (predicate: Predicate<T>) throws -> PredicateSQL in try PredicateSQL(predicate, on: Database.Connection.document) }
         let order: [String] = try sort.map { (descriptor: SortDescriptor<T>) throws -> String in
-            guard let term: String = descriptor.sql(on: "document") else {
+            guard let term: String = descriptor.sql(on: Database.Connection.document) else {
                 throw DatabaseError(code: SQLITE_MISUSE, message: "A SortDescriptor<\(T.self)> sorts by a value SQLite cannot order as Swift does, such as a computed property or an enum.")
             }
             return term

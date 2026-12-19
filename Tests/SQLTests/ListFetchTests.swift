@@ -1,3 +1,8 @@
+#if canImport(SQLite3)
+import SQLite3
+#else
+import CSQLite
+#endif
 import Foundation
 @testable import SQL
 import Testing
@@ -75,6 +80,25 @@ import Testing
             // Saved, the drafts are the container's rows, and the twin's drafts change nothing.
             try context.save()
         }
+    }
+
+    @Test func listsTheSameThroughIndexes() throws {
+        // Indexes on the very terms a fetch spells, so SQLite answers through them, which must change no result.
+        let database: Database = try Database()
+        let terms: [String] = [
+            SortDescriptor(\Item.title).sql(on: Database.Connection.document)!,
+            SortDescriptor(\Item.rank).sql(on: Database.Connection.document)!,
+        ]
+        // The table, made by the items' first write, which writing them again leaves as it is.
+        try database.transaction { (connection: inout Database.Connection) -> Void in
+            for item: Item in PredicateTests.items { try connection.write(item) }
+        }
+        database.connection.withLock { (connection: inout Database.Connection) -> Void in
+            for (index, term): (Int, String) in terms.enumerated() {
+                #expect(sqlite3_exec(connection.handle, #"CREATE INDEX "Item.\#(index)" ON "Item" (\#(term))"#, nil, nil, nil) == SQLITE_OK)
+            }
+        }
+        try ListFetchTests.listsDraftsAndSavedRowsTogether(database)
     }
 
     @Test func listsDraftsAndSavedRowsInMemory() throws {
