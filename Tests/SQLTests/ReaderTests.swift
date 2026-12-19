@@ -2,6 +2,7 @@ import Dispatch
 import Foundation
 @testable import SQL
 import Testing
+import Versioning
 
 /// The database's subscript, which reads on its read-only connection: the last commit, never waiting on the writer.
 @Suite struct ReaderTests {
