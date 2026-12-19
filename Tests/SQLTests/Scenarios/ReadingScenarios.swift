@@ -2,11 +2,9 @@ import Foundation
 @testable import SQL
 import Testing
 
-#if false // Returns in milestone 4, when contexts read on their own connections.
 extension Scenarios {
-    /// Reads made while a sync's transaction is open: the database's subscript, and a context's reads of the
-    /// container, go through the database's read-only connection, so they never wait on the sync and see only what
-    /// it has committed.
+    /// Reads made while a sync's transaction is open: a context reads the container through its file, attached
+    /// read-only, so it never waits on the sync and sees only what it has committed.
     ///
     /// Each read here is made inside the sync's own transaction, on the same thread, holding the writer's lock. A read
     /// that needed that lock could never finish, so each finishing at all shows it did not wait.
@@ -24,20 +22,22 @@ extension Scenarios {
             try story(server, phone)
         }
 
-        /// Has another device write a thousand new notes and an edit of n1's title, then downloads them in the
-        /// caller's transaction, as a sync's page, without committing.
+        /// Has another device write a thousand new notes and an edit of n1's title, then writes them in the caller's
+        /// transaction, as a sync's page, without committing: each as the server's version, with its tag.
         static func downloadAThousandNotes(from server: TestServer, into connection: inout Database.Connection) throws {
             for index: Int in 0..<1_000 {
                 server.write(#"{"id":"d\#(index)","title":"Downloaded","body":"","likes":0}"#, id: "d\(index)")
             }
             server.write(#"{"id":"n1","title":"Synced","body":"Body","likes":0}"#, id: "n1")
-            let token: Int = try connection.fetchToken().map(TestServer.version) ?? 0
-            let page: (changes: [(key: TestServer.Key, record: TestServer.Record)], token: Int) = server.changes(since: token)
+            let page: (changes: [(key: TestServer.Key, record: TestServer.Record)], token: Int) = server.changes(since: 0)
             for change: (key: TestServer.Key, record: TestServer.Record) in page.changes {
                 guard let json: String = change.record.json else { continue }
-                try connection.insert(json: json, id: change.key.id, tag: TestServer.tag(change.record.version), type: change.key.type)
+                let row: Database.Row = Database.Row(
+                    id: change.key.id, schema: nil, modified: Date(),
+                    theirs: try JSONBEncoder().encode(parsing: json), tag: TestServer.tag(change.record.version)
+                )
+                try connection.insert(row, into: change.key.type)
             }
-            try connection.insert(token: TestServer.tag(page.token))
         }
 
         @Test func aReadDuringASyncSeesOnlyWhatWasCommitted() throws {
@@ -46,11 +46,11 @@ extension Scenarios {
                     let database: Database = phone.database
                     try database.transaction { (connection: inout Database.Connection) -> Void in
                         try Reading.downloadAThousandNotes(from: server, into: &connection)
-                        #expect(database[Note.self, id: "n1"]?.title == "Title")
-                        #expect(database[Note.self, id: "d0"] == nil)
+                        #expect(try database.mainContext.fetch(Note.self, id: "n1")?.title == "Title")
+                        #expect(try database.mainContext.fetch(Note.self, id: "d0") == nil)
                     }
-                    #expect(database[Note.self, id: "n1"]?.title == "Synced")
-                    #expect(database[Note.self, id: "d999"]?.title == "Downloaded")
+                    #expect(try database.mainContext.fetch(Note.self, id: "n1")?.title == "Synced")
+                    #expect(try database.mainContext.fetch(Note.self, id: "d999")?.title == "Downloaded")
                 }
             }
         }
@@ -76,4 +76,3 @@ extension Scenarios {
         }
     }
 }
-#endif

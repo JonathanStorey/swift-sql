@@ -55,7 +55,9 @@ public final class Database: Sendable {
 
     private init(path: String) throws {
         var handle: OpaquePointer? = nil
-        let flags: Int32 = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_EXRESCODE
+        // URIs only so a context can attach its container read-only (`file:…?mode=ro`); a plain path, as every
+        // `init(at:)` passes, never begins with `file:`, so it opens as before.
+        let flags: Int32 = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_EXRESCODE | SQLITE_OPEN_URI
         let code: Int32 = sqlite3_open_v2(path, &handle, flags, nil)
         guard code == SQLITE_OK else {
             // SQLite usually returns a handle even on failure, holding the message; it must still be closed.

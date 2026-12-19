@@ -526,83 +526,98 @@ struct Benchmarks {
 
     // MARK: Saving
 
-    /// Times the writer, ``Database/save(_:)``, on Person, with drafts encoded beforehand, best of five:
-    /// - 1,000 new rows in one save, then the same 1,000 edited from what they were, per row;
-    /// - one new row per save, and one draft that changes nothing per save, per save;
+    /// Times a context on Person, with a container in memory and one in a file, best of five, per row:
+    /// - inserting 1,000 new values, the first touch of each id, which reads the container's value for its base,
+    ///   then saving them in one save;
+    /// - inserting the same 1,000 edited, the first touch over a stored value, then again, the draft already there;
+    /// - fetching each through its draft, then saving the 1,000 edits in one save, merged from their base;
+    /// - fetching each from the container, no draft;
+    /// - inserting and saving one new value per save, and one value that changes nothing per save;
     /// - the change-count bump a commit adds: one table counted under the counts' lock.
     @Test func savePerson() throws {
         let count: Int = 1_000
         let clock: ContinuousClock = ContinuousClock()
-        /// Microseconds in `duration`.
-        func microseconds(_ duration: Duration) -> Double {
+        /// Microseconds per row in `duration`.
+        func perRow(_ duration: Duration) -> Double {
             let components: (seconds: Int64, attoseconds: Int64) = duration.components
-            return Double(components.seconds) * 1e6 + Double(components.attoseconds) / 1e12
+            return (Double(components.seconds) * 1e6 + Double(components.attoseconds) / 1e12) / Double(count)
         }
-        let encoder: JSONBEncoder = JSONBEncoder()
         let people: [Person] = (0..<count).map { (index: Int) -> Person in
             var person: Person = SQLTests.person
             person.id = UUID()
             person.age = index
             return person
         }
-        let originals: [Database.Row] = try people.map { (person: Person) throws -> Database.Row in
-            Database.Row(id: try Database.Row.ID(id: person.id), schema: nil, modified: Date(), ours: try encoder.encode(person))
-        }
-        let edits: [Database.Row] = try people.indices.map { (index: Int) throws -> Database.Row in
-            var edited: Person = people[index]
+        let edits: [Person] = people.map { (person: Person) -> Person in
+            var edited: Person = person
             edited.age += 1
-            return Database.Row(id: originals[index].id, schema: nil, modified: Date(), ours: try encoder.encode(edited), theirs: originals[index].ours)
+            return edited
         }
-        // Made from the edit and changing nothing.
-        let unchanged: [Database.Row] = edits.map { (edit: Database.Row) -> Database.Row in
-            var draft: Database.Row = edit
-            draft.theirs = edit.ours
-            return draft
-        }
-        let singles: [Database.Row] = try (0..<count).map { (_: Int) throws -> Database.Row in
-            Database.Row(id: try Database.Row.ID(id: UUID()), schema: nil, modified: Date(), ours: try encoder.encode(SQLTests.person))
+        let singles: [Person] = (0..<count).map { (_: Int) -> Person in
+            var person: Person = SQLTests.person
+            person.id = UUID()
+            return person
         }
 
-        var best: (new: Double, edited: Double, single: Double, unchanged: Double) = (.infinity, .infinity, .infinity, .infinity)
+        let steps: [String] = [
+            "Insert, first touch, none stored", "Save new, all in one save",
+            "Insert, first touch over stored", "Insert again, draft kept", "Fetch through a draft",
+            "Save edits, all in one save", "Fetch from the container",
+            "Insert and save, one per save", "Changes nothing, one per save",
+        ]
+        // Best per step, for memory then file.
+        var best: [[Double]] = [Array(repeating: .infinity, count: steps.count), Array(repeating: .infinity, count: steps.count)]
+        var sink: Int = 0
         for _ in 0..<5 {
-            let database: Database = try Database()
-            // Registers Person, so no run pays for its first use.
-            try database.save([(type: Person.self, rows: [])])
-            let new: Duration = try clock.measure { try database.save([(type: Person.self, rows: originals)]) }
-            let edited: Duration = try clock.measure { try database.save([(type: Person.self, rows: edits)]) }
-            let single: Duration = try clock.measure {
-                for draft: Database.Row in singles { try database.save([(type: Person.self, rows: [draft])]) }
+            for store: Int in 0..<2 {
+                let path: String = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).sqlite").path(percentEncoded: false)
+                defer {
+                    for suffix: String in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: path + suffix) }
+                }
+                let database: Database = store == 0 ? try Database() : try Database(at: URL(filePath: path))
+                let context: Database.Context = Database.Context(database)
+                // Registers Person on both, so no step pays for its first use.
+                context.insert(SQLTests.person)
+                try context.save()
+
+                var times: [Duration] = []
+                times.append(clock.measure { for person: Person in people { context.insert(person) } })
+                times.append(try clock.measure { try context.save() })
+                times.append(clock.measure { for person: Person in edits { context.insert(person) } })
+                times.append(clock.measure { for person: Person in edits { context.insert(person) } })
+                times.append(try clock.measure {
+                    for person: Person in edits { sink &+= try context.fetch(Person.self, id: person.id)?.age ?? 0 }
+                })
+                times.append(try clock.measure { try context.save() })
+                times.append(try clock.measure {
+                    for person: Person in edits { sink &+= try context.fetch(Person.self, id: person.id)?.age ?? 0 }
+                })
+                times.append(try clock.measure {
+                    for person: Person in singles {
+                        context.insert(person)
+                        try context.save()
+                    }
+                })
+                times.append(try clock.measure {
+                    for person: Person in edits {
+                        context.insert(person)
+                        try context.save()
+                    }
+                })
+                for (index, time) in times.enumerated() { best[store][index] = min(best[store][index], perRow(time)) }
             }
-            let nothing: Duration = try clock.measure {
-                for draft: Database.Row in unchanged { try database.save([(type: Person.self, rows: [draft])]) }
-            }
-            best.new = min(best.new, microseconds(new) / Double(count))
-            best.edited = min(best.edited, microseconds(edited) / Double(count))
-            best.single = min(best.single, microseconds(single) / Double(count))
-            best.unchanged = min(best.unchanged, microseconds(nothing) / Double(count))
         }
 
         let counts: Mutex<[String: Int]> = Mutex([:])
         let bump: Double = nanoseconds(100_000) {
             counts.withLock { (counts: inout [String: Int]) -> Void in counts["Person", default: 0] += 1 }
         }
-        var tables: Set<String> = []
-        let track: Double = nanoseconds(100_000) {
-            tables.insert("Person")
-        }
 
-        /// `value` rounded to two places.
-        func rounded(_ value: Double) -> Double { (value * 100).rounded() / 100 }
-        print("""
-            Save Person, \(count) rows, best of 5
-              New, all in one save           \(rounded(best.new)) µs per row
-              Edited, all in one save        \(rounded(best.edited)) µs per row
-              New, one per save              \(rounded(best.single)) µs per save
-              Changes nothing, one per save  \(rounded(best.unchanged)) µs per save
-              Count bump per commit          \(Int(bump.rounded())) ns
-              Table tracked per write        \(Int(track.rounded())) ns
-            """)
-        #expect(tables.count == 1)
+        let lines: [String] = steps.indices.map { (index: Int) -> String in
+            "  \(steps[index].padding(toLength: 34, withPad: " ", startingAt: 0)) \((best[0][index] * 100).rounded() / 100) µs, file \((best[1][index] * 100).rounded() / 100) µs"
+        }
+        print("Context Person, \(count) rows, best of 5, per row, memory and file\n" + lines.joined(separator: "\n") + "\n  Count bump per commit              \(Int(bump.rounded())) ns")
+        #expect(sink > 0)
     }
 
     // MARK: Overheads

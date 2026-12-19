@@ -28,8 +28,8 @@ final class TestDevice {
         inbox = Database.Context(database)
     }
 
-    /// A new device whose database is the file at `url`, as an app's is, that syncs with `server`: only a file has
-    /// a reader, so only here do the database's subscript and a context's reads not wait on a transaction.
+    /// A new device whose database is the file at `url`, as an app's is, that syncs with `server`: only a file can be
+    /// attached to a context read-only, so only here do a context's reads not wait on a transaction.
     init(_ server: TestServer, at url: URL) throws {
         self.server = server
         database = try Database(at: url)
@@ -118,14 +118,16 @@ final class TestDevice {
 
     // MARK: The app
 
-    /// Saves `note`, as the app does.
+    /// Saves `note`, as the app does: kept in the main context and saved at once.
     func insert(_ note: Note) throws {
-        try save(try JSONBEncoder().encode(note), id: note.id)
+        database.mainContext.insert(note)
+        try database.mainContext.save()
     }
 
     /// Deletes the note with `id`, as the app does.
     func delete(note id: String) throws {
-        try save(Database.Row.tombstone, id: id)
+        database.mainContext.delete(Note.self, id: id)
+        try database.mainContext.save()
     }
 
     /// The note with `id`, as the app reads it.
@@ -143,17 +145,7 @@ final class TestDevice {
         try insert(note)
     }
 
-    /// Saves `ours`, a note's JSONB or a tombstone, through the writer, made from the value stored now: what a context
-    /// does when the app's value is fresh.
-    private func save(_ ours: Data, id: String) throws {
-        let key: Database.Row.ID = try Database.Row.ID(id: id)
-        let checkout: Data? = try database.fetch(id: key, in: "Note")?.value
-        let draft: Database.Row = Database.Row(id: key, schema: nil, modified: Date(), ours: ours, theirs: checkout)
-        try database.save([(type: Note.self, rows: [draft])])
-    }
-
-#if false // Returns in milestone 4, when contexts are rebuilt.
-    // MARK: The app, through its context
+    // MARK: The app, drafting in its main context before it saves
 
     /// Keeps `note` as a draft in the main context, as an app's edit before it saves.
     func draft(_ note: Note) {
@@ -191,8 +183,6 @@ final class TestDevice {
             try connection.fetch(in: TestServer.table)
         }
     }
-
-#endif
 
     // MARK: What a scenario checks
 

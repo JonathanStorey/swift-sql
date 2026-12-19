@@ -159,7 +159,8 @@ import Versioning
         #expect(try database.fetch(id: .string("n1"), in: "Note")?.failure == .recordTooLarge)
     }
 
-#if false // Returns in milestone 4, when each context keeps its drafts on its own connection.
+    // MARK: The app's drafts
+
     @Test func eachContextHasItsOwnDrafts() throws {
         let database: Database = try Database()
         let first: Database.Context = Database.Context(database)
@@ -167,8 +168,6 @@ import Versioning
         #expect(first.drafts !== second.drafts)
         #expect(first.drafts !== database.mainContext.drafts)
     }
-
-    // MARK: Drafts
 
     @Test func firstInsertKeepsTheContainersValueAsBase() throws {
         let database: Database = try Database()
@@ -219,14 +218,4 @@ import Versioning
         let database: Database = try Database()
         try Database.Context(database).save()
     }
-
-    @Test func aClosedContainerTrapsOnFirstTouch() async {
-        await #expect(processExitsWith: .failure) {
-            let database: Database = try! Database()
-            let context: Database.Context = Database.Context(database)
-            try! database.close()
-            context.insert(SQLTests.person)
-        }
-    }
-#endif
 }
