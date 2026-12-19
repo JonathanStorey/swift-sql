@@ -249,11 +249,7 @@ extension Database {
             }
 
             // Saved: the drafts are done with.
-            guard let handle: OpaquePointer = drafts.handle else { throw DatabaseError.closed }
-            for table: String in tables {
-                let cleared: Int32 = sqlite3_exec(handle, #"DELETE FROM "\#(table)""#, nil, nil, nil)
-                guard cleared == SQLITE_OK else { throw DatabaseError(code: cleared, handle: handle) }
-            }
+            try drafts.removeAll()
             context.tokens.withLock { (tokens: inout [String: Data?]) -> Void in tokens = [:] }
         }
     }
@@ -467,6 +463,16 @@ extension Database.Connection {
         }
     }
 
+    /// Removes every row from every table that holds rows, keeping the tables, as a context's drafts are cleared
+    /// once saved or rolled back.
+    mutating func removeAll() throws {
+        guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
+        for table: String in try tables() {
+            let cleared: Int32 = sqlite3_exec(handle, #"DELETE FROM "\#(table)""#, nil, nil, nil)
+            guard cleared == SQLITE_OK else { throw DatabaseError(code: cleared, handle: handle) }
+        }
+    }
+
     /// The names of the tables that hold rows, one per type, in no particular order: every table but SQLite's own
     /// (`sqlite_…`) and this database's own (`_…`), such as the tokens table.
     mutating func tables() throws -> [String] {
@@ -595,8 +601,13 @@ extension Database.Context {
 /// Throws unless `table` is safe to write between double quotes in SQL and is not one SQLite or this database
 /// reserves (`sqlite_…` and `_…`), for a name that comes from outside the app, such as from a server.
 func validate(_ table: String) throws {
-    guard !table.isEmpty, !table.contains("\""), !table.contains("\0"), !table.hasPrefix("_"),
-          !table.lowercased().hasPrefix("sqlite_") else {
+    // Byte by byte, as this runs for every record a server sends.
+    let bytes: String.UTF8View = table.utf8
+    // "sqlite_" in any case: each letter matches itself or, with the 0x20 bit cleared, its capital.
+    let reserved: Bool = bytes.count >= 7 && zip(bytes, "sqlite_".utf8).allSatisfy { (pair: (byte: UInt8, lower: UInt8)) -> Bool in
+        pair.byte == pair.lower || (pair.lower >= 0x61 && pair.byte == pair.lower & ~0x20)
+    }
+    guard let first: UInt8 = bytes.first, first != 0x5F, !reserved, !bytes.contains(0x22), !bytes.contains(0) else {
         throw DatabaseError(code: SQLITE_MISUSE, message: "\"\(table)\" is not a valid table name.")
     }
 }

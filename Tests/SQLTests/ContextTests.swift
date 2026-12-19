@@ -131,6 +131,22 @@ import Versioning
         #expect(stored.failure == nil)
     }
 
+    @Test func rollbackDropsEveryDraftAndToken() throws {
+        let database: Database = try Database()
+        let context: Database.Context = Database.Context(database)
+        try context.insert(json: #"{"id":"n1","title":"Title","body":"","likes":0}"#, id: .string("n1"), tag: Data([1]), type: "Note")
+        context.insert(token: Data([9]))
+        context.rollback()
+        #expect(try context.drafts.fetch(id: .string("n1"), in: "Note") == nil)
+        try context.save()
+        #expect(try database.fetch(id: .string("n1"), in: "Note") == nil)
+        #expect(try context.fetchToken() == nil)
+        // The context takes the next batch as if new.
+        try context.insert(json: #"{"id":"n2","title":"Next","body":"","likes":0}"#, id: .string("n2"), tag: Data([2]), type: "Note")
+        try context.save()
+        #expect(try database.fetch(id: .string("n2"), in: "Note") != nil)
+    }
+
     @Test func aRefusalIsStampedOnAWaitingChange() throws {
         let database: Database = try Database()
         let context: Database.Context = Database.Context(database)

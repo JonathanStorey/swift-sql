@@ -1,3 +1,8 @@
+#if canImport(SQLite3)
+import SQLite3
+#else
+import CSQLite
+#endif
 import Foundation
 import Synchronization
 
@@ -62,6 +67,11 @@ extension Database {
                 // A database in memory fails to open only when memory runs out.
                 preconditionFailure("A context could not open its drafts: \(error)")
             }
+            // Drafts live only as long as the context, so they need no journal to roll back to: each write is one
+            // statement, and a save or rollback clears them whole.
+            drafts.connection.withLock { (drafts: inout Connection) -> Void in
+                _ = sqlite3_exec(drafts.handle, "PRAGMA journal_mode=OFF", nil, nil, nil)
+            }
         }
     }
 
@@ -94,6 +104,18 @@ extension Database.Context {
     /// waits, so the caller can retry or drop the context.
     public func save() throws {
         try container.save(self)
+    }
+
+    /// Drops every draft and token waiting in the context, as `ModelContext.rollback()` does: what a sync adapter
+    /// calls when a batch fails partway, so the context can take the next one.
+    public func rollback() {
+        do {
+            try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in try drafts.removeAll() }
+        } catch {
+            // Clearing tables in memory fails only when the drafts are closed or memory runs out.
+            preconditionFailure("A context could not clear its drafts: \(error)")
+        }
+        tokens.withLock { (tokens: inout [String: Data?]) -> Void in tokens = [:] }
     }
 
     // MARK: Receiving from a server
