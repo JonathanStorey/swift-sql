@@ -71,7 +71,7 @@ import Testing
             try check(context, against: twin, ids: 1...7, where: #Predicate<Item> { !$0.isDone }, sortedBy: [SortDescriptor(\Item.score)], limit: 3)
             try check(context, against: twin, ids: 1...7, where: #Predicate<Item> { $0.tags.contains("a") }, sortedBy: [SortDescriptor(\Item.title, order: .reverse)])
             try check(context, against: twin, ids: 1...7, limit: 3)
-            try check(context, against: twin, ids: 1...7, sortedBy: [SortDescriptor(\Item.isDone), SortDescriptor(\Item.price, order: .reverse)], limit: 10)
+            try check(context, against: twin, ids: 1...7, sortedBy: [SortDescriptor(\Item.rank), SortDescriptor(\Item.price, order: .reverse)], limit: 10)
             // Saved, the drafts are the container's rows, and the twin's drafts change nothing.
             try context.save()
         }
@@ -91,7 +91,7 @@ import Testing
         let twin: Database.Context = Database.Context(database)
         var mine: Item = PredicateTests.items[0]
         mine.title = "Mine"
-        both(context, twin) { (context: Database.Context) -> Void in
+        ListFetchTests.both(context, twin) { (context: Database.Context) -> Void in
             context.insert(mine)
             context.delete(Item.self, id: 5)
         }
@@ -111,15 +111,15 @@ import Testing
         // The draft keeps its title and takes the container's rank, so the predicate selects it.
         let listed: [Item] = try context.fetch(Item.self, where: #Predicate<Item> { $0.rank > 10 })
         #expect(listed.map(\.title) == ["Mine"] && listed.map(\.rank) == [50])
-        try check(context, against: twin, ids: 1...5)
-        try check(context, against: twin, ids: 1...5, sortedBy: [SortDescriptor(\Item.rank)])
-        try check(context, against: twin, ids: 1...5, where: #Predicate<Item> { $0.title == "Renamed" })
+        try ListFetchTests.check(context, against: twin, ids: 1...5)
+        try ListFetchTests.check(context, against: twin, ids: 1...5, sortedBy: [SortDescriptor(\Item.rank)])
+        try ListFetchTests.check(context, against: twin, ids: 1...5, where: #Predicate<Item> { $0.title == "Renamed" })
 
         // Again, with nothing committed since: the same answer, with nothing to rebase.
-        try check(context, against: twin, ids: 1...5, sortedBy: [SortDescriptor(\Item.rank)])
+        try ListFetchTests.check(context, against: twin, ids: 1...5, sortedBy: [SortDescriptor(\Item.rank)])
         // And after another commit.
         try database.transaction { (connection: inout Database.Connection) -> Void in try connection.erase(Item.self, id: 1) }
-        try check(context, against: twin, ids: 1...5, sortedBy: [SortDescriptor(\Item.title)])
+        try ListFetchTests.check(context, against: twin, ids: 1...5, sortedBy: [SortDescriptor(\Item.title)])
     }
 
     @Test func aMergeWaitingInTheContainerIsSettledInMemory() throws {
