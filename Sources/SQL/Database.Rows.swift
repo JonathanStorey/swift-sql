@@ -19,7 +19,8 @@ extension Database {
     ///     database.index(["(coalesce(ours, theirs) ->> '$.lastName') COLLATE SWIFT ASC", "id"], on: "Person")
     ///     // CREATE INDEX "Person((coalesce(ours, theirs) ->> '$.lastName') COLLATE SWIFT ASC, id)" ON "Person" (…)
     ///
-    /// The index is named by its columns, so a fetch finds one an earlier launch built. Nothing is built past
+    /// The index is named by its columns, so a fetch finds one an earlier launch built, and one whose columns start
+    /// with these, which serves the same shape, as a page's index serves a lookup by its sort. Nothing is built past
     /// ``indexesPerTable`` such indexes on the table, nor with a locale's collation, whose order changes with the
     /// locale, while the index keeps the old one. A table not written yet is asked about again at the next fetch.
     ///
@@ -51,7 +52,10 @@ extension Database {
             // No table yet: asked about again once one is written.
             guard names.contains(table) else { return false }
             let built: Int = names.count(where: { (name: String) -> Bool in name.hasPrefix(table + "(") })
-            guard !names.contains(name), built < Database.indexesPerTable else { return true }
+            // One that starts with these columns serves this shape as well, as a page's index serves a lookup of the
+            // value it sorts by.
+            let longer: String = String(name.dropLast()) + ", "
+            guard !names.contains(where: { (built: String) -> Bool in built == name || built.hasPrefix(longer) }), built < Database.indexesPerTable else { return true }
             let quoted: String = name.replacingOccurrences(of: "\"", with: "\"\"")
             sqlite3_exec(handle, #"CREATE INDEX IF NOT EXISTS main."\#(quoted)" ON "\#(table)" (\#(columns.joined(separator: ", ")))"#, nil, nil, nil)
             return true

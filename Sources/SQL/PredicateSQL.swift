@@ -60,8 +60,11 @@ struct PredicateSQL {
     private(set) var equalities: [String] = []
     /// The stored values the predicate orders against a constant at its top, with `<` and its kin, as ``equalities``.
     private(set) var orderings: [String] = []
-    /// The SQL holding the predicate's own value, which a stored value an index can keep is read from.
-    private let document: String
+    /// The predicate's own variable, whose stored values an index can keep.
+    private let variable: PredicateExpressions.VariableID
+    /// The SQL of each stored value of the predicate's own value read so far, by key path: finding a key path's place
+    /// in the JSON costs microseconds, and an index column reads the same value its test does.
+    private var values: [AnyKeyPath: String] = [:]
 
     /// `predicate` as a condition on the JSONB that the SQL `document` holds, such as a column of each row. Its name
     /// must not be one of `json_each`'s columns, such as `value`, which a list's subquery would read instead.
@@ -69,7 +72,7 @@ struct PredicateSQL {
     /// - Throws: A ``DatabaseError`` naming the first part SQLite cannot run as Swift does.
     init<Input: Decodable>(_ predicate: Predicate<Input>, on document: String) throws {
         input = Input.self
-        self.document = document
+        variable = predicate.variable.key
         scopes[predicate.variable.key] = Scope(
             path: { (keyPath: AnyKeyPath) -> JSONRepresentation.Path? in
                 (keyPath as? PartialKeyPath<Input>).flatMap { (keyPath: PartialKeyPath<Input>) -> JSONRepresentation.Path? in
@@ -161,9 +164,7 @@ extension PredicateSQL {
     /// SQL its test spells, with the collation it compares text by. Otherwise `nil`, as for a `Decimal`, which compares
     /// through `decimal_compare`, which no index serves.
     fileprivate mutating func column(of read: Read?, against constant: Any?, of type: Any.Type) -> String? {
-        guard let read, Self.unwrapped(type) != Decimal.self, let location = try? stored(read), location.scope.document == document else {
-            return nil
-        }
+        guard let read, read.variable == variable, Self.unwrapped(type) != Decimal.self else { return nil }
         if let constant {
             switch (constant as? any SQLConstant)?.constant?.json {
             case nil, .null?, .array?, .object?: return nil
@@ -193,8 +194,12 @@ extension PredicateSQL {
 
     /// The SQL value of the stored value `read`.
     fileprivate mutating func sql(of read: Read) throws -> String {
+        let own: Bool = read.variable == variable
+        if own, let value: String = values[read.keyPath] { return value }
         let (scope, path): (Scope, JSONRepresentation.Path) = try stored(read)
-        return try value(at: path, in: scope.document)
+        let value: String = try value(at: path, in: scope.document)
+        if own { values[read.keyPath] = value }
+        return value
     }
 
     /// The arguments that hand the stored list `read` to `json_each` or `json_array_length` in place: its document,

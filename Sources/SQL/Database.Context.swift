@@ -284,7 +284,8 @@ extension Database.Context {
         // lock is never taken under it.
         var columns: [String] = condition?.equalities ?? []
         if !order.isEmpty {
-            columns += order + ["id"]
+            // Ascending is an index's own order, so a lookup of the same value finds this index by its name.
+            columns += order.map { (term: String) -> String in term.hasSuffix(" ASC") ? String(term.dropLast(4)) : term } + ["id"]
         } else if let ordering: String = condition?.orderings.first {
             columns.append(ordering)
         }

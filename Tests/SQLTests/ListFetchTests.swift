@@ -151,6 +151,10 @@ import Testing
         let title: String = "Plan"
         // A page of the open items by title: their test, then the sort and the id that breaks its ties.
         try twice(#Predicate<Item> { $0.isDone == false }, [SortDescriptor(\Item.title)])
+        // A shape whose columns begin the page's index, which serves it: no index of its own.
+        for _ in 0..<2 { _ = try context.fetch(Item.self, where: #Predicate<Item> { $0.isDone == false }) }
+        #expect(built().count == 1)
+        #expect(try plan(#Predicate<Item> { $0.isDone == false }, []).contains { (step: String) -> Bool in step.contains("USING INDEX Item(") })
         // A lookup of text, compared as Swift compares it, through the index's collation.
         try twice(#Predicate<Item> { $0.title == title }, [])
         // A range, a stored Bool tested alone, and the constant on the left.
