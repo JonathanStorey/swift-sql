@@ -134,12 +134,12 @@ import Testing
                 return steps
             }
         }
-        /// Fetches the shape twice, checking that the first builds nothing and the second builds one index, lists the
-        /// same, and reads through an index, without a sort of its own.
-        func twice(_ predicate: Predicate<Item>?, _ sort: [SortDescriptor<Item>], sourceLocation: SourceLocation = #_sourceLocation) throws {
-            let before: Int = built().count
+        /// Fetches the shape twice, checking that the first builds nothing and the second builds one index, in place
+        /// of another when `replacing`, lists the same, and reads through an index, without a sort of its own.
+        func twice(_ predicate: Predicate<Item>?, _ sort: [SortDescriptor<Item>], replacing: Bool = false, sourceLocation: SourceLocation = #_sourceLocation) throws {
+            let before: Int = built().count - (replacing ? 1 : 0)
             let first: [Int] = try context.fetch(Item.self, where: predicate, sortedBy: sort, limit: sort.isEmpty ? nil : 2).map(\.id)
-            #expect(built().count == before, sourceLocation: sourceLocation)
+            #expect(built().count == before + (replacing ? 1 : 0), sourceLocation: sourceLocation)
             let second: [Int] = try context.fetch(Item.self, where: predicate, sortedBy: sort, limit: sort.isEmpty ? nil : 2).map(\.id)
             #expect(built().count == before + 1, sourceLocation: sourceLocation)
             #expect(sort.isEmpty ? Set(second) == Set(first) : second == first, sourceLocation: sourceLocation)
@@ -161,11 +161,28 @@ import Testing
         try twice(#Predicate<Item> { 1 < $0.rank && $0.isDone }, [])
         // A sort alone, in reverse.
         try twice(nil, [SortDescriptor(\Item.rank, order: .reverse)])
+        // Sorts alone up to the cap: a date, optional text, a Decimal's exact text, and text in reverse.
+        let more: [[SortDescriptor<Item>]] = [
+            [SortDescriptor(\Item.due)], [SortDescriptor(\Item.subtitle)], [SortDescriptor(\Item.price)], [SortDescriptor(\Item.title, order: .reverse)],
+        ]
+        for sort: [SortDescriptor<Item>] in more.prefix(Database.indexesPerTable - 4) { try twice(nil, sort) }
         #expect(built().count == Database.indexesPerTable)
 
-        // Past the cap, a shape reads without one.
-        for _ in 0..<2 { _ = try context.fetch(Item.self, sortedBy: [SortDescriptor(\Item.score)], limit: 2) }
+        // Past the cap, while every index serves a shape asked for in this launch, a shape reads without one.
+        let byScore: [SortDescriptor<Item>] = [SortDescriptor(\Item.score)]
+        for _ in 0..<2 { _ = try context.fetch(Item.self, sortedBy: byScore, limit: 2) }
         #expect(built().count == Database.indexesPerTable)
+        #expect(!built().contains { (name: String) -> Bool in name.contains("score") })
+
+        // A later launch, which has asked for nothing yet, asks for the page's shape once, then the new shape twice:
+        // an index no fetch asked for in this launch gives way, never the page's.
+        database.indexes.withLock { (indexes: inout [String: Bool]) -> Void in indexes.removeAll() }
+        let page: [String] = built().filter { (name: String) -> Bool in name.contains("title") && name.contains("isDone") }
+        _ = try context.fetch(Item.self, where: #Predicate<Item> { $0.isDone == false }, sortedBy: [SortDescriptor(\Item.title)], limit: 2)
+        try twice(nil, byScore, replacing: true)
+        #expect(built().count == Database.indexesPerTable)
+        #expect(built().contains { (name: String) -> Bool in name.contains("score") })
+        #expect(page.count == 1 && built().contains(page[0]))
         // A fetch with nothing to search reads every row, and asks for nothing.
         for _ in 0..<2 { _ = try context.fetch(Item.self, where: #Predicate<Item> { $0.tags.contains("a") }) }
         #expect(built().count == Database.indexesPerTable)

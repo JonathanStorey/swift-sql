@@ -263,7 +263,8 @@ extension Database.Context {
     /// The second fetch of a shape in a launch, the same stored values tested for equality, the same sort, and with
     /// no sort the same ordered value, builds the container an index for it first, when the writer is free: the
     /// values tested, then the sort. From then on, in this launch and later ones, SQLite searches the index for the
-    /// rows the predicate selects, and reads a sorted page in order, stopping at `limit`. A table gets at most four.
+    /// rows the predicate selects, and reads a sorted page in order, stopping at `limit`. A table keeps at most six,
+    /// and one no fetch has asked for in a launch gives way to a new shape.
     /// - Throws: A ``DatabaseError`` when SQLite cannot run `predicate` or a descriptor of `sort` exactly as Swift
     ///   does, such as one that reads a computed property or sorts by an enum, before anything is read; a database
     ///   error reading; or an error decoding a version being merged.

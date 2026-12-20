@@ -525,6 +525,11 @@ struct Benchmarks {
         let firstLookup: Double = try once { sink &+= try indexing.fetch(Person.self, where: named).count }
         let secondLookup: Double = try once { sink &+= try indexing.fetch(Person.self, where: named).count }
         let indexedLookup: Double = try nanoseconds(200) { sink &+= try indexing.fetch(Person.self, where: named).count } / 1_000
+        // What the index costs a write: the same commit of one row as above, now with the page's index to keep.
+        let commitIndexed: Double = try nanoseconds(20) {
+            other.age = (other.age + 1) % 100
+            try relaunched.transaction { (connection: inout Database.Connection) -> Void in try connection.write(other) }
+        } / 1_000
 
         print("""
             List Person, \(count) rows in a file, best of 5
@@ -533,6 +538,7 @@ struct Benchmarks {
               Sort all, per row              \(Int(sort.rounded())) ns  (Swift: fetch all, sorted \(Int(sortSwift.rounded())) ns)
               First page of 50, per fetch    \(Int(page.rounded())) µs, 50 drafts \(Int(pageDrafts.rounded())) µs, after a commit \(Int(pageAfterCommit.rounded())) µs  (Swift: \(Int(pageSwift.rounded())) µs)
               Page of 50 older, by name      every row \(Int(scanPage.rounded())) µs; first fetch \(Int(firstPage.rounded())) µs, second, building its index, \(Int(secondPage.rounded())) µs, then \(Int(indexedPage.rounded())) µs, with 50 drafts \(Int(indexedPageDrafts.rounded())) µs
+              Commit one row                 \(Int(commit.rounded())) µs, with the page's index \(Int(commitIndexed.rounded())) µs
               Lookup by name                 every row \(Int(scanLookup.rounded())) µs; first fetch \(Int(firstLookup.rounded())) µs, second \(Int(secondLookup.rounded())) µs, then \(Int(indexedLookup.rounded())) µs
             """)
         #expect(sink > 0)

@@ -9,8 +9,8 @@ import Versioning
 
 extension Database {
     /// The most indexes list fetches build on one table. Each index costs every save that writes a row of the table
-    /// about a tenth more, so the first shapes asked for twice get one, and later ones read without.
-    static let indexesPerTable: Int = 4
+    /// about a tenth more, so a table keeps the ones its fetches ask for, and one no longer asked for gives way.
+    static let indexesPerTable: Int = 6
 
     /// Builds the index on `columns` of `table` that a list fetch of this shape reads through, the second time a fetch
     /// asks for it in this launch: so a search run once never costs every later save an index, and the fetches an app
@@ -20,9 +20,11 @@ extension Database {
     ///     // CREATE INDEX "Person((coalesce(ours, theirs) ->> '$.lastName') COLLATE SWIFT ASC, id)" ON "Person" (…)
     ///
     /// The index is named by its columns, so a fetch finds one an earlier launch built, and one whose columns start
-    /// with these, which serves the same shape, as a page's index serves a lookup by its sort. Nothing is built past
-    /// ``indexesPerTable`` such indexes on the table, nor with a locale's collation, whose order changes with the
-    /// locale, while the index keeps the old one. A table not written yet is asked about again at the next fetch.
+    /// with these, which serves the same shape, as a page's index serves a lookup by its sort. A table keeps at most
+    /// ``indexesPerTable`` such indexes: when it has that many, one that no fetch has asked for in this launch is
+    /// dropped to make room, and with none, nothing is built. None is built with a locale's collation, whose order
+    /// changes with the locale, while the index keeps the old one. A table not written yet is asked about again at
+    /// the next fetch.
     ///
     /// The one write outside a save: an index changes no row, so no context's value moves. Built on the writer only
     /// when it is free, as a fetch must not wait on a save or a sync, and asked about again at the next fetch when it is
@@ -51,11 +53,23 @@ extension Database {
             }
             // No table yet: asked about again once one is written.
             guard names.contains(table) else { return false }
-            let built: Int = names.count(where: { (name: String) -> Bool in name.hasPrefix(table + "(") })
-            // One that starts with these columns serves this shape as well, as a page's index serves a lookup of the
-            // value it sorts by.
-            let longer: String = String(name.dropLast()) + ", "
-            guard !names.contains(where: { (built: String) -> Bool in built == name || built.hasPrefix(longer) }), built < Database.indexesPerTable else { return true }
+            /// Whether the index named `built` serves the shape whose index is named `asked`: it is that index, or
+            /// starts with its columns, as a page's index serves a lookup of the value it sorts by.
+            func serves(_ built: String, _ asked: String) -> Bool {
+                built == asked || built.hasPrefix(asked.dropLast() + ", ")
+            }
+            guard !names.contains(where: { (built: String) -> Bool in serves(built, name) }) else { return true }
+            let built: [String] = names.filter { (name: String) -> Bool in name.hasPrefix(table + "(") }
+            if built.count >= Database.indexesPerTable {
+                // Full: one no fetch has asked for in this launch makes room, as an index an app still reads is asked
+                // for every launch, and one it no longer reads, such as after an update changed its fetches, is not.
+                let asked: [String] = indexes.withLock { (indexes: inout [String: Bool]) -> [String] in Array(indexes.keys) }
+                guard let unused: String = built.first(where: { (built: String) -> Bool in
+                    !asked.contains { (asked: String) -> Bool in serves(built, asked) }
+                }) else { return true }
+                let dropped: Int32 = sqlite3_exec(handle, #"DROP INDEX main."\#(unused.replacingOccurrences(of: "\"", with: "\"\""))""#, nil, nil, nil)
+                guard dropped == SQLITE_OK else { return true }
+            }
             let quoted: String = name.replacingOccurrences(of: "\"", with: "\"\"")
             sqlite3_exec(handle, #"CREATE INDEX IF NOT EXISTS main."\#(quoted)" ON "\#(table)" (\#(columns.joined(separator: ", ")))"#, nil, nil, nil)
             return true
