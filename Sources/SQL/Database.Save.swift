@@ -155,7 +155,7 @@ extension Database {
                         }
                         guard let statement: OpaquePointer = compiled else { continue }
                         defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
-                        var code: Int32 = sqlite3_bind_text(statement, 1, zone, -1, transient)
+                        var code: Int32 = sqlite3_bind_text(statement, 1, zone, Int32(zone.utf8.count), transient)
                         if code == SQLITE_OK, let token { code = bind(token, to: statement, at: 2) }
                         guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
                         let stepped: Int32 = sqlite3_step(statement)

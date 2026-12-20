@@ -185,6 +185,62 @@ import Versioning
         #expect(try database.mainContext.fetch(Person.self, id: SQLTests.person.id)?.age == SQLTests.person.age)
     }
 
+    struct UnsignedRecord: Codable, Identifiable {
+        let id: UInt64
+        var value: Int
+    }
+
+    @Test func unsignedKeysSurviveSaveReopenEditAndDelete() throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).sqlite")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let boundary = UInt64(Int64.max)
+        let ids: [UInt64] = [0, boundary, boundary + 1, boundary + 2, .max - 1, .max]
+        let original = try Database(at: url)
+        for id in ids.reversed() { original.mainContext.insert(UnsignedRecord(id: id, value: 1)) }
+        #expect(try original.mainContext.fetchCount(UnsignedRecord.self) == ids.count)
+        try original.mainContext.save()
+        try original.close()
+
+        let reopened = try Database(at: url)
+        let context = reopened.mainContext
+        let listed = try context.fetch(UnsignedRecord.self, sortedBy: [SortDescriptor(\.value)])
+        #expect(listed.map(\.id) == ids)
+        let pending = try context.fetchPending()
+        #expect(pending.count == ids.count)
+        for item in pending {
+            let record = try item.row.decode(UnsignedRecord.self)
+            #expect(item.row.id == .number(String(record.id)))
+        }
+        context.insert(UnsignedRecord(id: .max, value: 2))
+        context.delete(UnsignedRecord.self, id: .max - 1)
+        try context.save()
+        #expect(try context.fetch(UnsignedRecord.self, id: .max)?.value == 2)
+        #expect(try context.fetch(UnsignedRecord.self, id: .max - 1) == nil)
+        #expect(try context.fetchCount(UnsignedRecord.self) == ids.count - 1)
+        try reopened.close()
+    }
+
+    @Test func zeroBytesSeparateTextKeysAndZones() throws {
+        let context = Database.Context(try Database())
+        let keys = ["é", "é\0", "é\0雪", "é\0雪\0b"]
+        for (index, key) in keys.enumerated() {
+            context.insert(Note(id: key, title: key))
+            context.insert(token: Data([UInt8(index)]), zone: key)
+        }
+        try context.save()
+        for (index, key) in keys.enumerated() {
+            #expect(try context.fetch(Note.self, id: key)?.title == key)
+            #expect(try context.fetchToken(zone: key) == Data([UInt8(index)]))
+        }
+        context.delete(Note.self, id: "é\0")
+        context.insert(token: nil, zone: "é\0")
+        try context.save()
+        #expect(try context.fetch(Note.self, id: "é\0") == nil)
+        #expect(try context.fetchToken(zone: "é\0") == nil)
+        #expect(try context.fetch(Note.self, id: "é")?.title == "é")
+        #expect(try context.fetchToken(zone: "é") == Data([0]))
+    }
+
     /// A UUID id, as `uuidString` spells it, is keyed by its 16 bytes and read back as the same string. Any other
     /// spelling stays text, and a composite id never shares a UUID key's length.
     @Test func uuidKeysAreSixteenBytes() throws {

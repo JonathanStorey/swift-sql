@@ -200,7 +200,7 @@ extension Database.Context {
     }
 
     /// The value of `type` with `id` as the app sees it through this context: its draft when it has one, otherwise
-    /// the container's, or nil when there is none, it is deleted, or it does not decode.
+    /// the container's, or nil when absent, deleted, undecodable, or decoded with a different ID.
     ///
     ///     let note: Note? = try context.fetch(Note.self, id: id)
     ///
@@ -225,7 +225,7 @@ extension Database.Context {
         } catch {
             preconditionFailure("The id of \(type) cannot be stored: \(error)")
         }
-        return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> T? in
+        let decoded = try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> T? in
             // Registering on the drafts settles nothing: a type registers before its first draft is written, and the
             // drafts never run a transaction, whose rollback would forget it.
             let schema: Database.Schema = try drafts.schema(for: type)
@@ -243,6 +243,8 @@ extension Database.Context {
             guard let value: Data = draft.value else { return nil }
             return try? JSONBDecoder().decode(type, from: value)
         }
+        // A mismatched server envelope must never return another ID.
+        return decoded?.id == id ? decoded : nil
     }
 
     /// The values of `type` the app sees through this context, those `predicate` selects or all, sorted by `sort`,
