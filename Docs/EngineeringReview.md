@@ -40,7 +40,7 @@ Five assertions across three review cases now run without wrappers. This left 25
 
 ### Context reads and saves · [#39](https://github.com/JonathanStorey/swift-sql/pull/39)
 
-CTX-001, CTX-002 and SYNC-007 pass without wrappers. API-001 records the agreed first-write contract. **21 known assertions remain.**
+CTX-001, CTX-002 and SYNC-007 pass without wrappers. API-001 records the agreed first-write contract. This left 21 known assertions after #39.
 
 **Drafts stay isolated.** Point reads, lists and counts show the draft for its ID until save or rollback. Other IDs follow the latest commit. Save merges the draft once against the original checkout, including when a peer removed the row. A read cannot turn an incoming download into an upload confirmation.
 
@@ -66,6 +66,18 @@ Draft isolation measurements before the resolver refactor, in release mode on Li
 
 Both runs showed faster draft reads and pages after an unrelated commit. Batched saves stayed close to baseline. These measurements cover isolated drafts. They do not measure the cost of repeated pending server merges.
 
+### Registration and rollback · [#40](https://github.com/JonathanStorey/swift-sql/pull/40)
+
+REG-001 and REG-002 pass without wrappers. **18 known assertions remain.** Type metadata and the last reconciled SQLite data version have separate lifetimes. If a transaction or its commit fails, the writer restores both maps. Earlier registrations survive and a failed refresh remains eligible for retry.
+
+Registration and saves of a known type check `PRAGMA main.data_version`. An external commit can cause a fresh reconciliation pass even if it changed another table. Own commits do not advance this connection’s data version. A pending-upload read never performs reconciliation. When another writer may have left work pending, register the relevant types before collecting uploads.
+
+[RegistrationTests.swift](../Tests/SQLTests/RegistrationTests.swift) covers forced commit failure, retry across two connections, unchanged repeated registration, local edits and downloads. Both full debug runs passed on SQLite 3.45.3 and 3.51.3. All 13 focused tests passed in strict mode.
+
+The 13 focused cases and two release benchmarks passed. In one Linux run per revision, registering 10,000 settled records took 617 µs on #39 and 610 µs on #40. File-backed batched edits took 5.30 and 5.21 µs per row. Single-record insert and save took 31.32 and 32.53 µs. These timings cover normal use. They do not isolate scans after external commits.
+
+SYNC-008 remains open for the developer-controlled server transaction API. No token behavior changed in this PR.
+
 ### Reproduced failures
 
 | ID | Observation | Test | Status | Resolution PR |
@@ -76,8 +88,8 @@ Both runs showed faster draft reads and pages after an unrelated commit. Batched
 | JSON-002 | Interleaved container writes produce invalid JSONB | `outOfOrderContainerMustThrowOrYieldValidJSONB` | Reproduced | — |
 | MERGE-001 | Reordered keys create a spurious upload | `reorderedServerFieldsDoNotInventLocalChanges` | Reproduced | — |
 | MERGE-002 | A new unknown field disappears on the second save | `newUnknownFieldSurvivesTwoLocalSaves` | Reproduced | — |
-| REG-001 | Rollback forgets prior registrations | `registrationSurvivesUnrelatedSaveFailure` | Reproduced | — |
-| REG-002 | Another writer can strand a pending merge | `anotherConnectionCannotStrandAMerge` | Reproduced | — |
+| REG-001 | Rollback forgets prior registrations | `registrationSurvivesUnrelatedSaveFailure` | Fixed | [#40](https://github.com/JonathanStorey/swift-sql/pull/40) |
+| REG-002 | Another writer can strand a pending merge | `anotherConnectionCannotStrandAMerge` | Fixed | [#40](https://github.com/JonathanStorey/swift-sql/pull/40) |
 | SQL-001 | Adjacent unsigned IDs collide | `adjacentUnsignedIDsRemainDistinct` | Fixed | [#38](https://github.com/JonathanStorey/swift-sql/pull/38) |
 | SQL-002 | Embedded zero truncates a key | `embeddedZeroDoesNotChangeID` | Fixed | [#38](https://github.com/JonathanStorey/swift-sql/pull/38) |
 | SQL-003 | Envelope and document IDs disagree | `remoteEnvelopeAndDecodedIDAgree` | Point lookup fixed | [#38](https://github.com/JonathanStorey/swift-sql/pull/38) |
@@ -91,7 +103,7 @@ Both runs showed faster draft reads and pages after an unrelated commit. Batched
 | SYNC-005 | A delayed receipt reverses a newer pull | `oldConfirmationCannotUndoANewerPull` | Reproduced | — |
 | SYNC-006 | A refusal blocks a corrected revision | `lateRefusalAppliesOnlyToRejectedRevision` | Reproduced | — |
 | SYNC-007 | Counting converts a download to a confirmation | `inboxReadCannotTurnDownloadIntoConfirmation` | Fixed | [#39](https://github.com/JonathanStorey/swift-sql/pull/39) |
-| SYNC-008 | A commit erases a concurrently staged cursor | `saveCannotEraseATokenStagedDuringCommit` | Reproduced | — |
+| SYNC-008 | A commit erases a concurrently staged cursor | `saveCannotEraseATokenStagedDuringCommit` | Open · server transaction design | — |
 
 ### Public API decisions
 
@@ -188,7 +200,7 @@ An unchanged draft follows a deletion on save. A deliberate edit can restore the
 
 A separate test paused the SQLite commit using a hook, staged token 2 from another thread, finished the save of token 1 and saved again. The persisted token was still 1. The snapshot and unconditional clearing use separate holds of the token lock while `insert(token:)` does not acquire the drafts lock. A `Sendable` context protects memory here but loses a logical update. See [Database.Save L43–51](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Save.swift#L43-L51), [Database.Save L174–176](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Save.swift#L174-L176) and [Database.Context L466–472](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Context.swift#L466-L472).
 
-Give the adapter an immutable `SyncPage` containing typed events, zone, expected prior cursor and next cursor. The writer should check that the persisted cursor still matches, apply the whole page and advance it atomically. Reject stale pages. If retaining mutable staging, rotate the batch under one lock, preserve later additions and merge failures back without replacing newer work. Restrict typed read and rebase operations to app contexts.
+**Batch ownership decision.** The adapter developer defines a batch. The intended transaction API should commit its records and cursor together or roll back both. Keep the stage private to that batch. Sharing the current mutable inbox across independent producers can lose a token during cleanup even though the SQLite transaction is atomic.
 
 ### Bytes cannot tell whether an upload was acknowledged
 
