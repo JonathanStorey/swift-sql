@@ -54,6 +54,14 @@ struct PredicateSQL {
     /// left of `||` or `??`, a ternary's test, an optional's `==` with anything but a value, or a list's test, where
     /// false can select.
     fileprivate var unwraps: Bool = true
+    /// The stored values the predicate tests for equality with a constant at its top, where an index on them serves
+    /// it, as an index's columns: `(document ->> '$.kind')`, with its collation for text, ` COLLATE SWIFT`. A stored
+    /// `Bool` tested alone counts, as it is tested `IS 1`.
+    private(set) var equalities: [String] = []
+    /// The stored values the predicate orders against a constant at its top, with `<` and its kin, as ``equalities``.
+    private(set) var orderings: [String] = []
+    /// The SQL holding the predicate's own value, which a stored value an index can keep is read from.
+    private let document: String
 
     /// `predicate` as a condition on the JSONB that the SQL `document` holds, such as a column of each row. Its name
     /// must not be one of `json_each`'s columns, such as `value`, which a list's subquery would read instead.
@@ -61,6 +69,7 @@ struct PredicateSQL {
     /// - Throws: A ``DatabaseError`` naming the first part SQLite cannot run as Swift does.
     init<Input: Decodable>(_ predicate: Predicate<Input>, on document: String) throws {
         input = Input.self
+        self.document = document
         scopes[predicate.variable.key] = Scope(
             path: { (keyPath: AnyKeyPath) -> JSONRepresentation.Path? in
                 (keyPath as? PartialKeyPath<Input>).flatMap { (keyPath: PartialKeyPath<Input>) -> JSONRepresentation.Path? in
@@ -127,10 +136,41 @@ extension PredicateSQL {
 
     /// `expression`, the predicate's own `Bool`, as the conditions a `WHERE` joins with `AND`, where `NULL` fails as `0`
     /// does: each side of an `&&` on its own, and an ordering bare, so an index on what it reads can serve it.
+    ///
+    /// Each one that tests a stored value of the predicate's own value against a constant also keeps that value as an
+    /// index column, in ``equalities`` or ``orderings``.
     fileprivate mutating func terms(of expression: Any) throws -> [String] {
         if let both = expression as? any SQLConjunction { return try terms(of: both.lhs) + terms(of: both.rhs) }
-        if let ordering = expression as? any SQLOrdering { return [try ordering.bareSQL(in: &self)] }
-        return [try condition(of: expression)]
+        let term: String
+        if let ordering = expression as? any SQLOrdering { term = try ordering.bareSQL(in: &self) } else { term = try condition(of: expression) }
+        // Kept once translated, so only what the condition spells as it is, and only at the top, where SQLite can
+        // search an index for it: under `||` or `!` it cannot.
+        if let indexable = expression as? any SQLIndexable {
+            if let indexed: (column: String, isEquality: Bool) = indexable.column(in: &self) {
+                if indexed.isEquality { equalities.append(indexed.column) } else { orderings.append(indexed.column) }
+            }
+        } else {
+            let tested: Read? = read(expression)
+            if let column: String = column(of: tested, against: nil, of: Bool.self) { equalities.append(column) }
+        }
+        return [term]
+    }
+
+    /// `read` as an index column, when it is a stored value of the predicate's own value, of `type`, compared with
+    /// `constant`, a constant other than `nil`, a list or an object, or with no constant for a `Bool` tested alone: the
+    /// SQL its test spells, with the collation it compares text by. Otherwise `nil`, as for a `Decimal`, which compares
+    /// through `decimal_compare`, which no index serves.
+    fileprivate mutating func column(of read: Read?, against constant: Any?, of type: Any.Type) -> String? {
+        guard let read, Self.unwrapped(type) != Decimal.self, let location = try? stored(read), location.scope.document == document else {
+            return nil
+        }
+        if let constant {
+            switch (constant as? any SQLConstant)?.constant?.json {
+            case nil, .null?, .array?, .object?: return nil
+            default: break
+            }
+        }
+        return (try? sql(of: read)).map { (value: String) -> String in value + Self.collation(type) }
     }
 
     /// Where `read`'s value is stored: its variable's scope, and its path within the variable's value.
@@ -589,6 +629,13 @@ extension SQLOrdering {
     }
 }
 
+/// A test of one stored value against a constant, which an index on that value can serve at the top of a `WHERE`.
+private protocol SQLIndexable {
+    /// The stored value this tests, as an index column, and whether it tests equality rather than order, or `nil` when
+    /// it tests no stored value of the predicate's own value against a constant.
+    func column(in query: inout PredicateSQL) -> (column: String, isEquality: Bool)?
+}
+
 /// An `&&`, whose sides the top of a `WHERE` takes as conditions of their own.
 private protocol SQLConjunction {
     associatedtype LHS
@@ -852,6 +899,16 @@ extension PredicateExpressions.Equal: SQLExpression {
     }
 }
 
+extension PredicateExpressions.Equal: SQLIndexable {
+    fileprivate func column(in query: inout PredicateSQL) -> (column: String, isEquality: Bool)? {
+        // Either side may be the stored value, as `$0.rank > 2` or `2 < $0.rank`.
+        let left: PredicateSQL.Read? = query.read(lhs)
+        let right: PredicateSQL.Read? = query.read(rhs)
+        let column: String? = query.column(of: left, against: rhs, of: LHS.Output.self) ?? query.column(of: right, against: lhs, of: RHS.Output.self)
+        return column.map { (column: String) -> (column: String, isEquality: Bool) in (column, true) }
+    }
+}
+
 extension PredicateExpressions.NotEqual: SQLExpression {
     fileprivate func sql(in query: inout PredicateSQL) throws -> String {
         try query.equality(lhs, rhs, of: LHS.Output.self, isEqual: false)
@@ -870,6 +927,16 @@ extension PredicateExpressions.Comparison: SQLOrdering {
             throw query.unsupported(because: "orders \(LHS.Output.self) values, which SQLite cannot order as their < does")
         }
         return "(\(try query.sql(lhs)) \(symbol) \(try query.sql(rhs))\(PredicateSQL.collation(LHS.Output.self)))"
+    }
+}
+
+extension PredicateExpressions.Comparison: SQLIndexable {
+    fileprivate func column(in query: inout PredicateSQL) -> (column: String, isEquality: Bool)? {
+        // Either side may be the stored value, as `$0.rank > 2` or `2 < $0.rank`.
+        let left: PredicateSQL.Read? = query.read(lhs)
+        let right: PredicateSQL.Read? = query.read(rhs)
+        let column: String? = query.column(of: left, against: rhs, of: LHS.Output.self) ?? query.column(of: right, against: lhs, of: RHS.Output.self)
+        return column.map { (column: String) -> (column: String, isEquality: Bool) in (column, false) }
     }
 }
 

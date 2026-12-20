@@ -8,6 +8,57 @@ import Synchronization
 import Versioning
 
 extension Database {
+    /// The most indexes list fetches build on one table. Each index costs every save that writes a row of the table
+    /// about a tenth more, so the first shapes asked for twice get one, and later ones read without.
+    static let indexesPerTable: Int = 4
+
+    /// Builds the index on `columns` of `table` that a list fetch of this shape reads through, the second time a fetch
+    /// asks for it in this launch: so a search run once never costs every later save an index, and the fetches an app
+    /// repeats are fast from their second run. The index stays in the file, so later launches start with it.
+    ///
+    ///     database.index(["(coalesce(ours, theirs) ->> '$.lastName') COLLATE SWIFT ASC", "id"], on: "Person")
+    ///     // CREATE INDEX "Person((coalesce(ours, theirs) ->> '$.lastName') COLLATE SWIFT ASC, id)" ON "Person" (…)
+    ///
+    /// The index is named by its columns, so a fetch finds one an earlier launch built. Nothing is built past
+    /// ``indexesPerTable`` such indexes on the table, nor with a locale's collation, whose order changes with the
+    /// locale, while the index keeps the old one. A table not written yet is asked about again at the next fetch.
+    ///
+    /// The one write outside a save: an index changes no row, so no context's value moves. Built on the writer only
+    /// when it is free, as a fetch must not wait on a save or a sync, and asked about again at the next fetch when it is
+    /// not. A failure to build, such as on a read-only file, is not the fetch's: the fetch reads without it.
+    func index(_ columns: [String], on table: String) {
+        guard !columns.isEmpty, !columns.contains(where: { (column: String) -> Bool in column.contains("COLLATE LOCALIZED") }) else { return }
+        let name: String = "\(table)(\(columns.joined(separator: ", ")))"
+        let asked: Bool? = indexes.withLock { (indexes: inout [String: Bool]) -> Bool? in
+            let asked: Bool? = indexes[name]
+            if asked == nil { indexes[name] = false }
+            return asked
+        }
+        // Built on the second ask only: the first only counts, and a built one needs nothing.
+        guard asked == false else { return }
+        let settled: Bool? = connection.withLockIfAvailable { (connection: inout Connection) -> Bool in
+            guard let handle: OpaquePointer = connection.handle else { return true }
+            // The table's own row and its indexes' names.
+            let statement: OpaquePointer
+            do { statement = try connection.statement("SELECT name FROM main.sqlite_schema WHERE tbl_name = ?1") }
+            catch { return true }
+            defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
+            guard sqlite3_bind_text(statement, 1, table, -1, transient) == SQLITE_OK else { return true }
+            var names: [String] = []
+            while sqlite3_step(statement) == SQLITE_ROW {
+                names.append(String(cString: sqlite3_column_text(statement, 0)))
+            }
+            // No table yet: asked about again once one is written.
+            guard names.contains(table) else { return false }
+            let built: Int = names.count(where: { (name: String) -> Bool in name.hasPrefix(table + "(") })
+            guard !names.contains(name), built < Database.indexesPerTable else { return true }
+            let quoted: String = name.replacingOccurrences(of: "\"", with: "\"\"")
+            sqlite3_exec(handle, #"CREATE INDEX IF NOT EXISTS main."\#(quoted)" ON "\#(table)" (\#(columns.joined(separator: ", ")))"#, nil, nil, nil)
+            return true
+        }
+        if settled == true { indexes.withLock { (indexes: inout [String: Bool]) -> Void in indexes[name] = true } }
+    }
+
     /// The table that holds values of `type`: its name as Swift writes it, without the module, so nested types
     /// keep their parent (`Order.Line`) and cannot collide.
     ///
