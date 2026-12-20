@@ -290,7 +290,7 @@ struct Item: Codable, Equatable, Identifiable, Sendable {
         let title: String = "Zebra"
         let second: PredicateSQL = try PredicateSQL(#Predicate<Item> { $0.rank > rank && $0.title == title }, on: "document")
         #expect(first.condition == second.condition)
-        #expect(first.condition == "((document ->> '$.rank') > ?) AND ((document ->> '$.title') IS ? COLLATE SWIFT)")
+        #expect(first.condition == "((document ->> '$.rank') > ?1) AND ((document ->> '$.title') IS ?2 COLLATE SWIFT)")
         #expect(second.arguments.count == 2)
     }
 

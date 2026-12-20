@@ -234,7 +234,8 @@ extension Database.Context {
             // never written. Read through the container's file, attached read-only, so it never waits on the
             // container's writer: a sync's transaction on another thread goes on while the app reads.
             var stored: Database.Row? = try drafts.fetch(id: key, in: schema.table, of: "container")
-            guard var draft: Database.Row = try drafts.fetch(id: key, in: schema.table) else {
+            // A table with no drafts is not read for one.
+            guard drafts.changed.contains(schema.table), var draft: Database.Row = try drafts.fetch(id: key, in: schema.table) else {
                 // No draft: the container's value, decoded straight away when it is settled.
                 return stored?.reconcile(as: type, using: schema)
             }
@@ -338,10 +339,12 @@ extension Database.Context {
         // `fetch(_:id:)` returns. None, unless a download reached a type not registered yet.
         try drafts.settle(table, as: type, using: schema)
         // The drafts made from a value the container has since moved on from, rebased as `fetch(_:id:)` rebases one,
-        // so a predicate and a sort read the app's edits over the newest values.
-        for var draft: Database.Row in try drafts.fetchStale(in: table) {
-            let stored: Database.Row? = try drafts.fetch(id: draft.id, in: table, of: "container")
-            try rebase(&draft, onto: stored, as: type, using: schema, drafts: &drafts)
+        // so a predicate and a sort read the app's edits over the newest values. A table with no drafts has none.
+        if drafts.changed.contains(table) {
+            for var draft: Database.Row in try drafts.fetchStale(in: table) {
+                let stored: Database.Row? = try drafts.fetch(id: draft.id, in: table, of: "container")
+                try rebase(&draft, onto: stored, as: type, using: schema, drafts: &drafts)
+            }
         }
         checked.withLock { (checked: inout [String: Int64]) -> Void in checked[table] = version }
         return table
@@ -385,8 +388,8 @@ extension Database.Context {
                 // As in `fetch(_:id:)`.
                 let schema: Database.Schema = try drafts.schema(for: type)
                 let now: Date = Date()
-                // A draft already kept: only its value changes, in one statement.
-                if try drafts.update(ours: ours, modified: now, id: id, in: schema.table) { return }
+                // A draft already kept: only its value changes, in one statement. A table with no drafts holds none.
+                if drafts.changed.contains(schema.table), try drafts.update(ours: ours, modified: now, id: id, in: schema.table) { return }
                 // The first touch, or the app's answer to a failed save: made from the value it now sees, so it is
                 // the app's choice that saves, as deleting again over a conflict must. The container's bytes, not a
                 // decoded copy, so fields the type lacks are kept; settled in memory only when a merge waits there,

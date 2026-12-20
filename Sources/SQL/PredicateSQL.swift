@@ -10,7 +10,7 @@ import Versioning
 /// type, so SQLite selects exactly the values `Predicate.evaluate` accepts, or the translation throws.
 ///
 ///     let query: PredicateSQL = try PredicateSQL(#Predicate<Note> { $0.title.contains("plan") && $0.rank > 2 }, on: "document")
-///     // query.condition: contains((document ->> '$.title'), ?) AND ((document ->> '$.rank') > ?)
+///     // query.condition: contains((document ->> '$.title'), ?1) AND ((document ->> '$.rank') > ?2)
 ///
 /// SQLite runs:
 /// - stored properties of the value or of a list's element, through optional chaining and `!`, a raw-value enum's
@@ -40,8 +40,9 @@ struct PredicateSQL {
     /// The condition, for a `WHERE`: `1`, or `0` or `NULL`, which a `WHERE` takes alike. Every part below its top is
     /// `1` or `0`, never `NULL`, so `NOT` is always its opposite.
     private(set) var condition: String = ""
-    /// The constants `condition` binds, in order: an `Int64`, a `Double`, a `String`, or the JSONB `Data` of a list or
-    /// an object.
+    /// The constants `condition` binds, each to the numbered parameter of its place, `?1` first: an `Int64`, a
+    /// `Double`, a `String`, or the JSONB `Data` of a list or an object. Numbered, so a query that spells `condition`
+    /// more than once, as each arm of a list fetch does, binds each constant once.
     fileprivate(set) var arguments: [any Sendable] = []
     /// The predicate's input type, such as `Note`, which each error names.
     private let input: Any.Type
@@ -108,6 +109,10 @@ extension PredicateSQL {
     /// The table-valued function that reads a list's elements: `jsonb_each` keeps a list or object element as JSONB,
     /// so reading inside it parses nothing, but SQLite has it only from 3.51; `json_each` hands it over as text.
     fileprivate static let each: String = sqlite3_libversion_number() >= 3_051_000 ? "jsonb_each" : "json_each"
+
+    /// The locale JSON's numbers are written in, `.` for the decimal point whatever the user's, made once rather than
+    /// for every comparison of a `Decimal` SQLite runs.
+    fileprivate static let posix: Locale = Locale(identifier: "en_US_POSIX")
 
     /// Runs `body` where false can select a value, as under `!`, so nothing in it may unwrap or subscript: see
     /// ``unwraps``.
@@ -209,8 +214,8 @@ extension PredicateSQL {
         return "\(scope.document), \(location)"
     }
 
-    /// `constant` as SQL: `NULL`, or a placeholder binding an integer, a number or text, or `json(?)` binding a list or
-    /// object as JSONB, which reads back as the JSON text `->>` gives a stored one.
+    /// `constant` as SQL: `NULL`, or a numbered parameter binding an integer, a number or text, or `json(?N)` binding a
+    /// list or object as JSONB, which reads back as the JSON text `->>` gives a stored one.
     fileprivate mutating func bind(_ constant: Constant) throws -> String {
         switch constant.json {
         case .null:
@@ -230,9 +235,9 @@ extension PredicateSQL {
             arguments.append(text)
         case .array, .object:
             arguments.append(constant.jsonb)
-            return "json(?)"
+            return "json(?\(arguments.count))"
         }
-        return "?"
+        return "?\(arguments.count)"
     }
 
     /// Whether `lhs` and `rhs`, both of `type`, are equal, or are not without `isEqual`: text as `String`'s `==` says,
@@ -357,7 +362,7 @@ extension PredicateSQL {
                 sides.append(path.isEmpty ? scope.document : "(\(scope.document) -> \(location))")
             } else if case .number(let text)? = (side as? any SQLConstant)?.constant?.json {
                 arguments.append(text)
-                sides.append("?")
+                sides.append("?\(arguments.count)")
             } else {
                 sides.append(try sql(side))
             }
@@ -561,7 +566,7 @@ extension PredicateSQL {
             for index: Int in 0..<2 {
                 guard let arguments, sqlite3_value_type(arguments[index]) != SQLITE_NULL, let bytes = sqlite3_value_text(arguments[index]),
                       let decimal = Decimal(string: String(decoding: UnsafeBufferPointer(start: bytes, count: Int(sqlite3_value_bytes(arguments[index]))), as: UTF8.self),
-                                            locale: Locale(identifier: "en_US_POSIX")) else {
+                                            locale: PredicateSQL.posix) else {
                     return sqlite3_result_null(context)
                 }
                 decimals.append(decimal)
@@ -573,9 +578,8 @@ extension PredicateSQL {
         // `Decimal`'s `<` on two stored JSON numbers' text, so a sort by a price orders exactly as Swift does. Text that
         // is no number, such as `null` for `nil`, sorts first, as `nil` does in Swift.
         let order: Int32 = sqlite3_create_collation_v2(handle, "DECIMAL", SQLITE_UTF8, nil, { _, lhsCount, lhsBytes, rhsCount, rhsBytes in
-            let posix: Locale = Locale(identifier: "en_US_POSIX")
-            let lhs: Decimal? = Decimal(string: String(decoding: UnsafeRawBufferPointer(start: lhsBytes, count: Int(lhsCount)), as: UTF8.self), locale: posix)
-            let rhs: Decimal? = Decimal(string: String(decoding: UnsafeRawBufferPointer(start: rhsBytes, count: Int(rhsCount)), as: UTF8.self), locale: posix)
+            let lhs: Decimal? = Decimal(string: String(decoding: UnsafeRawBufferPointer(start: lhsBytes, count: Int(lhsCount)), as: UTF8.self), locale: PredicateSQL.posix)
+            let rhs: Decimal? = Decimal(string: String(decoding: UnsafeRawBufferPointer(start: rhsBytes, count: Int(rhsCount)), as: UTF8.self), locale: PredicateSQL.posix)
             switch (lhs, rhs) {
             case (nil, nil): return 0
             case (nil, _): return -1
@@ -1054,7 +1058,7 @@ extension PredicateExpressions.SequenceContains: SQLExpression {
             let isNil: String = constants.contains(.null) ? "\(try query.sql(element)) IS NULL OR " : ""
             let value: String = try query.sql(element)
             query.arguments.append(list.jsonb)
-            return "(\(isNil)COALESCE(\(value)\(collation) IN (SELECT value FROM json_each(?)), 0))"
+            return "(\(isNil)COALESCE(\(value)\(collation) IN (SELECT value FROM json_each(?\(query.arguments.count))), 0))"
         }
         guard let read = query.read(sequence), !(LHS.Output.self is any SQLObject.Type) else {
             throw query.unsupported(because: "looks in a \(LHS.Output.self) that is neither a stored array or set nor constant")
