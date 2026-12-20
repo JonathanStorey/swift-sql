@@ -7,6 +7,7 @@ import Foundation
 import Synchronization
 @testable import SQL
 import Testing
+import Versioning
 
 /// A context's list fetch: its drafts and its container's rows filtered, sorted and limited together in one query.
 /// Each result is checked against Swift, from a second context holding the same drafts: its fetches by id, filtered

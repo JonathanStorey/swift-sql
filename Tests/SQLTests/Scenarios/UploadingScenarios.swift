@@ -1,6 +1,7 @@
 import Foundation
 @testable import SQL
 import Testing
+import Versioning
 
 extension Scenarios {
     /// Uploads: changes made while one is in flight, saves the server turns away, and uploads coming back.

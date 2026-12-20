@@ -5,7 +5,9 @@ import CSQLite
 #endif
 import Foundation
 @testable import SQL
+import Synchronization
 import Testing
+import Versioning
 
 /// A chore, a second type syncing beside ``Note``: its own table on every device and its own records on the server.
 struct Chore: Codable, Equatable, Identifiable, Sendable {
