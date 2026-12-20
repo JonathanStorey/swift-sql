@@ -1,5 +1,5 @@
 import Foundation
-import SQL
+@testable import SQL
 import Testing
 import Versioning
 
