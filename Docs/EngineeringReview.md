@@ -36,14 +36,34 @@ SQL_REVIEW_STRICT=1 swift test --filter adjacentUnsignedIDsRemainDistinct
 
 SQL-001 and SQL-002 now pass. Unsigned IDs above `Int64.max` use a tag and eight big-endian bytes. Text IDs and zone names preserve embedded zeros. SQL-003 passes for direct lookups, which reject a decoded ID different from the requested one. Validation at ingestion, list handling and quarantine remain open.
 
-Five assertions across three review cases now run without wrappers. The suite has 25 remaining known assertions. Added coverage checks file reopen, key ordering, pending uploads, edits, deletes and zone isolation. This pre-production change assumes fresh stores.
+Five assertions across three review cases now run without wrappers. This left 25 known assertions after #38. Added coverage checks file reopen, key ordering, pending uploads, edits, deletes and zone isolation. This pre-production change assumes fresh stores.
+
+### Context reads and saves · [#39](https://github.com/JonathanStorey/swift-sql/pull/39)
+
+CTX-001, CTX-002 and SYNC-007 now pass without wrappers. **22 known assertions remain.** Reads preserve the original draft and its ancestor. Point reads compute a preview, while lists and counts cache previews in the existing temporary table until the draft or container changes. A physically missing row and a tombstone follow the same merge rules. A read no longer changes the meaning of a staged download.
+
+[DraftPreviewTests.swift](../Tests/SQLTests/DraftPreviewTests.swift) exercises five read patterns in memory and on disk, four combinations of deletion and edit state, and refresh after peer commits and rollback. The three review regressions and the new tests passed in strict mode. The full debug suite passed on SQLite 3.45.3 and 3.51.3.
+
+**Editing contract still open (API-001).** Keep editing the original held value until save. A merged preview includes peer edits. Reinserting it as a local edit can double-count additive fields. For example, if both writers increment 1 to 2, the preview shows 3. Reinserting 3 against the original 1 can produce 4. A revision-bearing edit operation would disambiguate this from an intentional second local increment.
+
+Release measurements on Linux with SQLite 3.45.3, using `Benchmarks.savePerson` and `Benchmarks.listPerson`. Times in microseconds. One baseline run and two runs of the change give a preliminary comparison.
+
+| Operation | #38 | #39 run 1 | #39 run 2 |
+|---|---:|---:|---:|
+| File draft fetch per row | 6.95 | 7.58 | 7.30 |
+| File batched save per edit | 5.23 | 5.17 | 5.25 |
+| First page with 50 drafts | 3,682 | 4,024 | 3,881 |
+| Same page after an unrelated commit | 4,868 | 5,671 | 5,246 |
+| Indexed page with 50 drafts | 210 | 239 | 215 |
+
+Batched saves stayed close to baseline. Both page runs after a commit were slower. The benchmark changes an unrelated row, so it measures the stale-draft check without actually merging drafts. Next, vary the number of overlapping edits from 0 to 50 and measure repeated reads and edits separately to isolate preview refresh costs.
 
 ### Reproduced failures
 
 | ID | Observation | Test | Status | Resolution PR |
 |---|---|---|---|---|
-| CTX-001 | Counting changes how a held edit saves | `countingDoesNotChangeWhatAHeldEditSaves` | Reproduced | — |
-| CTX-002 | Unchanged draft restores a deleted row | `untouchedDraftDoesNotRestoreDeletedRow` | Reproduced | — |
+| CTX-001 | Counting changes how a held edit saves | `countingDoesNotChangeWhatAHeldEditSaves` | Fixed | [#39](https://github.com/JonathanStorey/swift-sql/pull/39) |
+| CTX-002 | Unchanged draft restores a deleted row | `untouchedDraftDoesNotRestoreDeletedRow` | Fixed | [#39](https://github.com/JonathanStorey/swift-sql/pull/39) |
 | JSON-001 | Integral decimal token loses precision | `wideIntegralFloatingTokenIsExact` | Reproduced | — |
 | JSON-002 | Interleaved container writes produce invalid JSONB | `outOfOrderContainerMustThrowOrYieldValidJSONB` | Reproduced | — |
 | MERGE-001 | Reordered keys create a spurious upload | `reorderedServerFieldsDoNotInventLocalChanges` | Reproduced | — |
@@ -62,7 +82,7 @@ Five assertions across three review cases now run without wrappers. The suite ha
 | SYNC-004 | Reverting during upload loses the undo | `undoDuringUploadSurvivesConfirmation` | Reproduced | — |
 | SYNC-005 | A delayed receipt reverses a newer pull | `oldConfirmationCannotUndoANewerPull` | Reproduced | — |
 | SYNC-006 | A refusal blocks a corrected revision | `lateRefusalAppliesOnlyToRejectedRevision` | Reproduced | — |
-| SYNC-007 | Counting converts a download to a confirmation | `inboxReadCannotTurnDownloadIntoConfirmation` | Reproduced | — |
+| SYNC-007 | Counting converts a download to a confirmation | `inboxReadCannotTurnDownloadIntoConfirmation` | Fixed | [#39](https://github.com/JonathanStorey/swift-sql/pull/39) |
 | SYNC-008 | A commit erases a concurrently staged cursor | `saveCannotEraseATokenStagedDuringCommit` | Reproduced | — |
 
 ### Proposed contracts awaiting a decision
