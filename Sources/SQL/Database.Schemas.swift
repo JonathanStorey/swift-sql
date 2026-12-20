@@ -22,7 +22,7 @@ extension Database {
     }
 
     /// Makes `types` known to the database ahead of their first use, as an app may at launch: optional, and
-    /// registering again does nothing.
+    /// registering again checks for changes made through other connections.
     ///
     ///     let database: Database = try Database(at: url)
     ///     try database.register(Note.self, Person.self)
@@ -36,38 +36,51 @@ extension Database {
     ///
     /// A type whose schema cannot be inferred is a programmer error and traps. Stored enums must be raw-value enums
     /// that conform to `CaseIterable`, and dictionaries must be keyed by `String`.
-    /// - Throws: A database error, and then no type is registered.
+    /// - Throws: A database error. Registrations from before the call remain in effect.
     public func register<each T: Codable & SendableMetatype>(_ types: repeat (each T).Type) throws {
         // As existential metatypes, so the transaction's closure captures an array rather than a pack.
         var all: [any (Codable & SendableMetatype).Type] = []
         for type in repeat each types { all.append(type) }
         try transaction { (connection: inout Connection) throws -> Void in
-            for type: any (Codable & SendableMetatype).Type in all { _ = try connection.schema(for: type) }
+            for type: any (Codable & SendableMetatype).Type in all {
+                try connection.register(connection.schema(for: type))
+            }
         }
     }
 }
 
 extension Database.Connection {
-    /// The schema of `type`, registering it on this connection the first time it is asked for: inferred, its table
-    /// settled, and kept until the connection closes or a transaction rolls back.
-    ///
-    /// The schema is kept only after its table is settled, so a type is either unknown here or known with every row
-    /// settled; a rollback forgets every schema, since the rows it settled are unsettled again.
-    mutating func schema<T: Codable & SendableMetatype>(for type: T.Type) throws -> Database.Schema {
+    /// Look up or infer a schema without reading rows. Only the writer registers it.
+    func schema<T: Codable & SendableMetatype>(for type: T.Type) -> Database.Schema {
         let key: ObjectIdentifier = ObjectIdentifier(type)
         if let kept: Database.Schema = schemas[key] { return kept }
-        let schema: Database.Schema
         do {
-            schema = try Database.schema(for: type)
+            return try Database.schema(for: type)
         } catch {
             preconditionFailure("""
                 \(type) cannot be stored: \(error)
                 Stored enums must be raw-value enums that conform to CaseIterable, and dictionaries must be keyed by String.
                 """)
         }
+    }
 
-        try reconcile(schema)
-        schemas[key] = schema
-        return schema
+    /// A context caches type information without reconciling its drafts as durable rows.
+    mutating func draftSchema<T: Codable & SendableMetatype>(for type: T.Type) -> Database.Schema {
+        let key = ObjectIdentifier(type)
+        if let kept = schemas[key] { return kept }
+        let entry = schema(for: type)
+        schemas[key] = entry
+        return entry
+    }
+
+    /// In the writer transaction, refresh a type when another connection committed since
+    /// the last pass. SQLite leaves main.data_version unchanged for our own commits.
+    mutating func register(_ entry: Database.Schema) throws {
+        let key = ObjectIdentifier(entry.type)
+        let version = try dataVersion(of: "main")
+        if schemas[key] != nil, reconciledVersions[key] == version { return }
+        try reconcile(entry)
+        schemas[key] = entry
+        reconciledVersions[key] = version
     }
 }

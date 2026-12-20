@@ -50,6 +50,10 @@ extension Database {
             let beginError: DatabaseError? = began == SQLITE_DONE ? nil : DatabaseError(code: began, handle: handle)
             sqlite3_reset(begin)
             if let beginError { throw beginError }
+            // Both dictionaries share storage until modified. A failed COMMIT must restore
+            // the same registration state as a failure inside the transaction body.
+            let schemas = connection.schemas
+            let versions = connection.reconciledVersions
             do {
                 let result: R = try body(&connection)
                 let commit: OpaquePointer = try connection.statement("COMMIT")
@@ -73,8 +77,8 @@ extension Database {
                 // statement is dropped and compiled again on next use.
                 for statement: OpaquePointer in connection.statements.values { sqlite3_finalize(statement) }
                 connection.statements = [:]
-                // A type registered inside the transaction had its rows settled, and they are not anymore.
-                connection.schemas = [:]
+                connection.schemas = schemas
+                connection.reconciledVersions = versions
                 // Nothing was written after all.
                 connection.changed.removeAll(keepingCapacity: true)
                 throw error

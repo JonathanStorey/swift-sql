@@ -9,7 +9,7 @@
 | P0 · public | Two distinct keys overwrite one row. A saved row can become reachable under the wrong key. | Preserve the full ID when binding and reading keys. |
 | P0 · public | An unchanged draft can restore a deletion. A count can change which fields survive a save. | Keep an immutable edit origin. Share one merge decision between read and save. |
 | P0 · sync | A read can discard a download and advance the token. A concurrent token can disappear. | Give each incoming page its own immutable batch and transaction. |
-| P0 · sync | Delayed confirmations, refusals and lost replies lose edits, restore deleted records or miscount independent changes. | Persist the sent revision and track the server's acknowledgement of that operation. |
+| P0 · sync | Delayed confirmations, refusals and lost replies lose edits, restore deleted records or miscount independent changes. | Have the sync provider match each acknowledgement to the upload it accepted. |
 | P0 · sync | A future field survives one merge and vanishes on the next edit. | Validate the final merged document before stamping its schema. |
 | P1 | Registration can silently stop working. Some accepted predicates disagree with Swift. The public JSONB codec can round or emit invalid data. | Separate schema knowledge from pending work. Tighten translation and codec checks. |
 
@@ -40,7 +40,7 @@ Five assertions across three review cases now run without wrappers. This left 25
 
 ### Context reads and saves · [#39](https://github.com/JonathanStorey/swift-sql/pull/39)
 
-CTX-001, CTX-002 and SYNC-007 pass without wrappers. API-001 records the agreed first-write contract. **21 known assertions remain.**
+CTX-001, CTX-002 and SYNC-007 pass without wrappers. API-001 records the agreed first-write contract. This left 21 known assertions after #39.
 
 **Drafts stay isolated.** Point reads, lists and counts show the draft for its ID until save or rollback. Other IDs follow the latest commit. Save merges the draft once against the original checkout, including when a peer removed the row. A read cannot turn an incoming download into an upload confirmation.
 
@@ -66,6 +66,22 @@ Draft isolation measurements before the resolver refactor, in release mode on Li
 
 Both runs showed faster draft reads and pages after an unrelated commit. Batched saves stayed close to baseline. These measurements cover isolated drafts. They do not measure the cost of repeated pending server merges.
 
+### Registration and rollback · [#40](https://github.com/JonathanStorey/swift-sql/pull/40)
+
+REG-001 and REG-002 pass without wrappers. **18 known assertions remain.** Type metadata and the last reconciled SQLite data version have separate lifetimes. If a transaction or its commit fails, the writer restores both maps. Earlier registrations survive and a failed refresh remains eligible for retry.
+
+Registration and saves of a known type check `PRAGMA main.data_version`. An external commit can cause a fresh reconciliation pass even if it changed another table. Own commits do not advance this connection’s data version. A pending-upload read never performs reconciliation. When another writer may have left work pending, register the relevant types before collecting uploads.
+
+[RegistrationTests.swift](../Tests/SQLTests/RegistrationTests.swift) covers forced commit failure, retry across two connections, unchanged repeated registration, local edits and downloads. Both full debug runs passed on SQLite 3.45.3 and 3.51.3. All 13 focused tests passed in strict mode.
+
+The 13 focused cases and two release benchmarks passed. In one Linux run per revision, registering 10,000 settled records took 617 µs on #39 and 610 µs on #40. File-backed batched edits took 5.30 and 5.21 µs per row. Single-record insert and save took 31.32 and 32.53 µs. These timings cover normal use. They do not isolate scans after external commits.
+
+SYNC-008 remains open for the developer-controlled server transaction API. No token behavior changed in this PR.
+
+### Upload history belongs to the sync provider
+
+**Design direction for SYNC-001 through SYNC-006.** Keep Swift SQL’s `base`, `ours` and `theirs` model. Leave upload tracking to the developer’s sync server or its adapter. No `sent` or `attempt` columns are planned. The six regressions remain open until the [protocol behavior](#bytes-cannot-tell-whether-an-upload-was-acknowledged) is implemented and tested.
+
 ### Reproduced failures
 
 | ID | Observation | Test | Status | Resolution PR |
@@ -76,8 +92,8 @@ Both runs showed faster draft reads and pages after an unrelated commit. Batched
 | JSON-002 | Interleaved container writes produce invalid JSONB | `outOfOrderContainerMustThrowOrYieldValidJSONB` | Reproduced | — |
 | MERGE-001 | Reordered keys create a spurious upload | `reorderedServerFieldsDoNotInventLocalChanges` | Reproduced | — |
 | MERGE-002 | A new unknown field disappears on the second save | `newUnknownFieldSurvivesTwoLocalSaves` | Reproduced | — |
-| REG-001 | Rollback forgets prior registrations | `registrationSurvivesUnrelatedSaveFailure` | Reproduced | — |
-| REG-002 | Another writer can strand a pending merge | `anotherConnectionCannotStrandAMerge` | Reproduced | — |
+| REG-001 | Rollback forgets prior registrations | `registrationSurvivesUnrelatedSaveFailure` | Fixed | [#40](https://github.com/JonathanStorey/swift-sql/pull/40) |
+| REG-002 | Another writer can strand a pending merge | `anotherConnectionCannotStrandAMerge` | Fixed | [#40](https://github.com/JonathanStorey/swift-sql/pull/40) |
 | SQL-001 | Adjacent unsigned IDs collide | `adjacentUnsignedIDsRemainDistinct` | Fixed | [#38](https://github.com/JonathanStorey/swift-sql/pull/38) |
 | SQL-002 | Embedded zero truncates a key | `embeddedZeroDoesNotChangeID` | Fixed | [#38](https://github.com/JonathanStorey/swift-sql/pull/38) |
 | SQL-003 | Envelope and document IDs disagree | `remoteEnvelopeAndDecodedIDAgree` | Point lookup fixed | [#38](https://github.com/JonathanStorey/swift-sql/pull/38) |
@@ -91,7 +107,7 @@ Both runs showed faster draft reads and pages after an unrelated commit. Batched
 | SYNC-005 | A delayed receipt reverses a newer pull | `oldConfirmationCannotUndoANewerPull` | Reproduced | — |
 | SYNC-006 | A refusal blocks a corrected revision | `lateRefusalAppliesOnlyToRejectedRevision` | Reproduced | — |
 | SYNC-007 | Counting converts a download to a confirmation | `inboxReadCannotTurnDownloadIntoConfirmation` | Fixed | [#39](https://github.com/JonathanStorey/swift-sql/pull/39) |
-| SYNC-008 | A commit erases a concurrently staged cursor | `saveCannotEraseATokenStagedDuringCommit` | Reproduced | — |
+| SYNC-008 | A commit erases a concurrently staged cursor | `saveCannotEraseATokenStagedDuringCommit` | Open · server transaction design | — |
 
 ### Public API decisions
 
@@ -161,7 +177,7 @@ The compact, per-type table is a reasonable starting point. Most synchronized ro
 | `failure` | A reason, the side and revision it belongs to, and a resolution path. Preserve unknown future codes. |
 | `modified` and revision | Time for display or scheduling. Use a monotonically increasing local revision to match work. Millisecond timestamps can tie or move backwards. |
 
-Use separate representations for a local draft, an incoming event and a durable upload attempt. They can share a SQL connection and encoding helpers. For the durable table, start with constraints such as `CHECK(base IS NULL OR ours IS NOT NULL)`, `CHECK(theirs IS NULL OR tag IS NOT NULL)` and a 16-byte check for a non-null schema. Reserve top-level JSON null explicitly or encode deletion outside the document. The current `x'00'` is also valid JSONB null. Draft tables do not need the pending-upload index.
+Keep local drafts and incoming events distinct. The sync provider owns upload history. For the durable table, start with constraints such as `CHECK(base IS NULL OR ours IS NOT NULL)`, `CHECK(theirs IS NULL OR tag IS NOT NULL)` and a 16-byte check for a non-null schema. Reserve top-level JSON null explicitly or encode deletion outside the document. The current `x'00'` is also valid JSONB null. Draft tables do not need the pending-upload index.
 
 **Other risks found by inspection.** Table names lose the module prefix and can change with refactoring. SQLite folds ASCII case in identifiers. Distinct Swift types can therefore share storage, while `schemas.values.first` picks a type by table name. Typed names also bypass the reserved-prefix validation used by downloads. A name starting with `_` is excluded from pending enumeration. Introduce a stable persisted type ID, explicit aliases for renames and a one-to-one registry that rejects ambiguous names. Keep internal SQL names independent of model names. See [Database.Rows L11–19](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Rows.swift#L11-L19), [Database.Rows L312–324](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Rows.swift#L312-L324), [Database.Rows L365–377](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Rows.swift#L365-L377) and [Database.Save L61–67](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Save.swift#L61-L67).
 
@@ -188,7 +204,7 @@ An unchanged draft follows a deletion on save. A deliberate edit can restore the
 
 A separate test paused the SQLite commit using a hook, staged token 2 from another thread, finished the save of token 1 and saved again. The persisted token was still 1. The snapshot and unconditional clearing use separate holds of the token lock while `insert(token:)` does not acquire the drafts lock. A `Sendable` context protects memory here but loses a logical update. See [Database.Save L43–51](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Save.swift#L43-L51), [Database.Save L174–176](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Save.swift#L174-L176) and [Database.Context L466–472](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Context.swift#L466-L472).
 
-Give the adapter an immutable `SyncPage` containing typed events, zone, expected prior cursor and next cursor. The writer should check that the persisted cursor still matches, apply the whole page and advance it atomically. Reject stale pages. If retaining mutable staging, rotate the batch under one lock, preserve later additions and merge failures back without replacing newer work. Restrict typed read and rebase operations to app contexts.
+**Batch ownership decision.** The adapter developer defines a batch. The intended transaction API should commit its records and cursor together or roll back both. Keep the stage private to that batch. Sharing the current mutable inbox across independent producers can lose a token during cleanup even though the SQLite transaction is atomic.
 
 ### Bytes cannot tell whether an upload was acknowledged
 
@@ -205,7 +221,9 @@ Give the adapter an immutable `SyncPage` containing typed events, zone, expected
 
 The receipt path unconditionally advances server state on the stored row, and the download path treats matching bytes as an acknowledgement. Removing the equality shortcut alone would double-apply legitimate echoes. See [Database.Rows L289–294](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Rows.swift#L289-L294), [Database.Save L80–129](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Save.swift#L80-L129), [Database.Context L443–464](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Context.swift#L443-L464) and the fixture's additive rule in [TestServer L7–16](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Tests/SQLTests/Scenarios/TestServer.swift#L7-L16).
 
-Persist an upload attempt **before sending**, with an operation ID, record key, local revision, expected server tag, sent document or deletion, and enough history to rebase subsequent edits. Retain deletion intent until outstanding creates resolve. Apply a response only to its matching attempt. On acceptance, advance the acknowledged ancestor if still applicable, then compare the current desired value with the accepted value. A delayed refusal for an obsolete revision must leave its replacement eligible. Treat tags as opaque and never order them lexically.
+A future sync protocol could let the provider retain the exact submitted document or deletion with its record key, request identity and expected server tag. The provider can compare subsequent downloads with that history to identify its own writes. It should be able to recover the outcome after a restart or lost reply.
+
+For example, if the adapter sends B and the user edits the record to C, a tag-only success for B can establish B as the acknowledged version while C stays pending. This requires a reply tied to that request and a server that stores B unchanged. If the server transforms B, obtain its canonical version. Treat tags as opaque. A delayed reply must never supersede a newer download, discard a later deletion or block a corrected revision.
 
 For exact additive semantics, the server needs to return operation identity in the feed, support idempotent replay with a way to learn the result, or store mergeable per-device counters with stable identities. Without causal evidence, two equal independent increments and one lost acknowledgement can be indistinguishable. Define a conflict or a weaker guarantee for such backends. Serializing the sync loop reduces races but cannot resolve a lost acknowledgement across a crash.
 
@@ -229,7 +247,7 @@ Keep type metadata independent of work completion. On rollback discard only prov
 |---|---|
 | Swift, pure transition function | Accept stored state and one explicit event. Compute next state, conflict and required effects. Reuse the existing versioning strategies. Keep local edit-versus-delete policy distinct from remote edit-versus-delete policy. |
 | Context | Keep drafts isolated until save or rollback. Overlay drafts on committed rows consistently for point reads, lists and counts. |
-| SQLite writer | Re-read the authoritative revision, apply the decision, persist document, operation metadata, failures and cursor together. Only committed state becomes visible to other contexts. |
+| SQLite writer | Re-read the authoritative revision, apply the decision, persist the document, server tag, failures and cursor together. Only committed state becomes visible to other contexts. |
 | Sync adapter | Network, bounded batches, retries, operation identity and server-specific version checks. No network operation should hold a database lock. |
 | Background reconciliation | Process previously unknown types in bounded batches. Never send unresolved rows. Let a reader preview a pending merge without silently marking it resolved. |
 
