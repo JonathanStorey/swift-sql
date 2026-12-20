@@ -55,16 +55,15 @@ extension Database {
             do {
                 try transaction { (connection: inout Connection) throws -> Void in
                     for (table, waiting) in received {
-                        // The app's drafts register their type here first, as the app encoded them from it: the type the
-                        // drafts met on insert. A draft of the app has `ours` and no `tag`; every server draft has a tag
-                        // but a refusal, which has no `ours`.
-                        if waiting.contains(where: { (draft: Row) -> Bool in draft.tag == nil && draft.ours != nil }),
-                           let type: any (Codable & SendableMetatype).Type = drafts.schemas.values.first(where: { (schema: Schema) -> Bool in schema.table == table })?.type {
-                            _ = try connection.schema(for: type)
+                        // An app edit supplies the type. Incoming records use only a type already
+                        // registered here. Refresh either before reading rows another writer may have left.
+                        let schema: Schema?
+                        if waiting.contains(where: { $0.tag == nil && $0.ours != nil }) {
+                            schema = drafts.schemas.values.first { $0.table == table }
+                        } else {
+                            schema = connection.schemas.values.first { $0.table == table }
                         }
-                        // A type registered on this connection merges now. Any other is stored as the server sent it, and
-                        // merges when its type is registered.
-                        let schema: Schema? = connection.schemas.values.first { (schema: Schema) -> Bool in schema.table == table }
+                        if let schema { try connection.register(schema) }
                         for draft: Row in waiting {
                             let stored: Row? = try connection.fetch(id: draft.id, in: table)
                             if draft.tag == nil, draft.ours != nil {

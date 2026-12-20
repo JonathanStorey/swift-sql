@@ -218,9 +218,7 @@ extension Database.Context {
             preconditionFailure("The id of \(type) cannot be stored: \(error)")
         }
         let decoded = try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> T? in
-            // Registering on the drafts settles nothing: a type registers before its first draft is written, and the
-            // drafts never run a transaction, whose rollback would forget it.
-            let schema: Database.Schema = try drafts.schema(for: type)
+            let schema: Database.Schema = drafts.draftSchema(for: type)
 
             if drafts.changed.contains(schema.table), let draft = try drafts.fetch(id: key, in: schema.table) {
                 return try? draft.decode(type)
@@ -316,7 +314,7 @@ extension Database.Context {
 
     /// Only container commits invalidate the settled rows. SQL overlays the current drafts separately.
     private func update<T: Codable & SendableMetatype>(_ type: T.Type, drafts: inout Database.Connection) throws -> String {
-        let schema = try drafts.schema(for: type)
+        let schema = drafts.draftSchema(for: type)
         let table = schema.table
         let version = try drafts.dataVersion(of: "container")
         if drafts.checked[table] != version {
@@ -332,7 +330,7 @@ extension Database.Context {
         drafts.connection.withLock { (drafts: inout Database.Connection) -> Void in
             do {
                 // As in `fetch(_:id:)`.
-                let schema: Database.Schema = try drafts.schema(for: type)
+                let schema: Database.Schema = drafts.draftSchema(for: type)
                 let now: Date = Date()
                 // A draft already kept: only its value changes, in one statement. A table with no drafts holds none.
                 if drafts.changed.contains(schema.table), try drafts.update(ours: ours, modified: now, id: id, in: schema.table) { return }

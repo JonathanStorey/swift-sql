@@ -28,6 +28,9 @@ public final class Database: Sendable {
         var statements: [String: OpaquePointer] = [:]
         /// The schema of each type registered on this connection, keyed by the type: see ``register(_:)``.
         var schemas: [ObjectIdentifier: Database.Schema] = [:]
+        /// Writer only. The last external data version reconciled for each registered type.
+        /// A cached schema alone says nothing about rows written by another connection.
+        var reconciledVersions: [ObjectIdentifier: Int64] = [:]
         /// The tables written since this was last emptied. On a database's own connection, the tables the transaction
         /// under way wrote, whose change counts move when it commits. On a context's drafts, the tables holding
         /// drafts, emptied when the drafts are cleared, so saving and listing read no table that holds none.

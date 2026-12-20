@@ -54,7 +54,7 @@ extension Database.Connection {
     /// and keeps its value, or NULL for a deletion, in `temp."<table>.settled"`, where a list fetch reads it in place
     /// of the container's row. What was settled before is cleared first, as it may have merged since.
     ///
-    /// None wait once the type is registered on the container, which settles them on disk, so this is usually one
+    /// Another connection can leave work even after local registration. This is usually one
     /// look through the container's rows waiting to upload, through their index, that finds nothing and writes
     /// nothing. A missing table means none.
     mutating func settle(_ schema: Database.Schema) throws {
@@ -261,9 +261,8 @@ extension Database.Context {
     /// every type. `limit` caps the rows read from each table, and the whole result; nil, or a negative limit, reads
     /// them all.
     ///
-    /// It only reads. A row waiting to merge, ``Database/Row/needsMerge``, is skipped: its type is not registered
-    /// yet, as a registered type's rows merge as they download, and it uploads once the type is registered. A row
-    /// with a failure is skipped too, until the app resolves it.
+    /// This read skips failures and pending merges. If another connection downloads unregistered
+    /// records, register their types again before collecting uploads to settle that work.
     /// - Throws: A ``DatabaseError`` for a table name that is empty, holds a double quote, or begins with `sqlite_` or `_`,
     ///   or a database error.
     func fetchPending(type: String? = nil, limit: Int? = nil) throws -> [(type: String, row: Database.Row)] {

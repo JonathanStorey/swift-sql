@@ -105,7 +105,7 @@ struct Counter: Codable, Equatable, Identifiable {
         let database: Database = try Database()
         #expect(throws: Abandon.self) {
             try database.transaction { (connection: inout Database.Connection) -> Void in
-                _ = try connection.schema(for: Person.self)
+                try connection.register(connection.schema(for: Person.self))
                 throw Abandon()
             }
         }

@@ -221,13 +221,9 @@ private func reviewIssue(
         try mac.sync()
         try phone.sync()
         let title = try mac.server.note("n1")?.title
-        reviewIssue("REG-001") {
-            #expect(title == "mine")
-        }
+        #expect(title == "mine")
         let waiting = try phone.row("n1")?.needsMerge
-        reviewIssue("REG-001") {
-            #expect(waiting == false)
-        }
+        #expect(waiting == false)
     }
 
     @Test func remoteEnvelopeAndDecodedIDAgree() throws {
@@ -405,9 +401,7 @@ extension ReviewRegressions {
         #expect(visible?.title == "mine" && visible?.body == "remote")
         try a.sync()
         let title = try server.note("n1")?.title
-        reviewIssue("REG-002") {
-            #expect(title == "mine")
-        }
+        #expect(title == "mine")
     }
 
     @Test func oneRemoteLikeAndTwoLocalLikesControl() throws {
