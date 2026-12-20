@@ -62,11 +62,11 @@ extension Scenarios {
                         try Reading.downloadAThousandNotes(from: server, into: &connection)
                         // The draft starts from the last commit, before the sync's edit.
                         try phone.draftEdit(note: "n1") { $0.body = "Drafted" }
-                        #expect(try phone.draft(note: "n1") == Note(id: "n1", title: "Title", body: "Drafted"))
+                        #expect(try phone.note("n1") == Note(id: "n1", title: "Title", body: "Drafted"))
                     }
                     // Once the sync commits, the draft is rebased onto it, and saves both changes.
                     let merged: Note = Note(id: "n1", title: "Synced", body: "Drafted")
-                    #expect(try phone.draft(note: "n1") == merged)
+                    #expect(try phone.note("n1") == merged)
                     try phone.save()
                     #expect(try phone.note("n1") == merged)
                     try phone.sync()

@@ -43,9 +43,9 @@ import Testing
     /// Lists ``PredicateTests/items`` in `database` under drafts that edit, delete, insert, and insert then delete,
     /// then again once the drafts are saved.
     static func listsDraftsAndSavedRowsTogether(_ database: Database) throws {
-        try database.transaction { (connection: inout Database.Connection) -> Void in
-            for item: Item in PredicateTests.items { try connection.write(item) }
-        }
+        let seeding: Database.Context = Database.Context(database)
+        for item: Item in PredicateTests.items { seeding.insert(item) }
+        try seeding.save()
         let context: Database.Context = Database.Context(database)
         let twin: Database.Context = Database.Context(database)
         var edited: Item = PredicateTests.items[1]
@@ -93,9 +93,9 @@ import Testing
             SortDescriptor(\Item.rank).sql(on: Database.Connection.document)!,
         ]
         // The table, made by the items' first write, which writing them again leaves as it is.
-        try database.transaction { (connection: inout Database.Connection) -> Void in
-            for item: Item in PredicateTests.items { try connection.write(item) }
-        }
+        let seeding: Database.Context = Database.Context(database)
+        for item: Item in PredicateTests.items { seeding.insert(item) }
+        try seeding.save()
         database.connection.withLock { (connection: inout Database.Connection) -> Void in
             for (index, term): (Int, String) in terms.enumerated() {
                 #expect(sqlite3_exec(connection.handle, #"CREATE INDEX "Item.\#(index)" ON "Item" (\#(term))"#, nil, nil, nil) == SQLITE_OK)
@@ -210,9 +210,9 @@ import Testing
             // A new file is stamped as it opens, and gets an index on text from a fetch repeated.
             let database: Database = try Database(at: URL(filePath: path))
             #expect(version(of: database) == Database.collationVersion)
-            try database.transaction { (connection: inout Database.Connection) -> Void in
-                for item: Item in PredicateTests.items { try connection.write(item) }
-            }
+            let seeding: Database.Context = Database.Context(database)
+            for item: Item in PredicateTests.items { seeding.insert(item) }
+            try seeding.save()
             let context: Database.Context = Database.Context(database)
             for _ in 0..<2 { listed = try context.fetch(Item.self, sortedBy: byTitle).map(\.id) }
             // As an OS update leaves it: built under another version.
@@ -253,10 +253,10 @@ import Testing
         theirs.rank = 50
         var renamed: Item = PredicateTests.items[4]
         renamed.title = "Renamed"
-        try database.transaction { (connection: inout Database.Connection) -> Void in
-            try connection.write(theirs)
-            try connection.write(renamed)
-        }
+        let other: Database.Context = Database.Context(database)
+        other.insert(theirs)
+        other.insert(renamed)
+        try other.save()
         // The draft keeps its title and takes the container's rank, so the predicate selects it.
         let listed: [Item] = try context.fetch(Item.self, where: #Predicate<Item> { $0.rank > 10 })
         #expect(listed.map(\.title) == ["Mine"] && listed.map(\.rank) == [50])
@@ -267,7 +267,8 @@ import Testing
         // Again, with nothing committed since: the same answer, with nothing to rebase.
         try ListFetchTests.check(context, against: twin, ids: 1...5, sortedBy: [SortDescriptor(\Item.rank)])
         // And after another commit.
-        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.erase(Item.self, id: 1) }
+        other.delete(Item.self, id: 1)
+        try other.save()
         try ListFetchTests.check(context, against: twin, ids: 1...5, sortedBy: [SortDescriptor(\Item.title)])
     }
 

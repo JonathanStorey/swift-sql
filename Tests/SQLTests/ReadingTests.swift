@@ -22,10 +22,12 @@ import Versioning
         let context: Database.Context = Database.Context(database)
         let note: Note = Note(id: "n1", title: "Title")
         #expect(try context.fetch(Note.self, id: "n1") == nil)
-        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.write(note) }
+        database.mainContext.insert(note)
+        try database.mainContext.save()
         #expect(try context.fetch(Note.self, id: "n1") == note)
         #expect(try context.fetch(Note.self, id: "n2") == nil)
-        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.erase(Note.self, id: "n1") }
+        database.mainContext.delete(Note.self, id: "n1")
+        try database.mainContext.save()
         #expect(try context.fetch(Note.self, id: "n1") == nil)
     }
 
@@ -44,9 +46,11 @@ import Versioning
         try ReadingTests.onDisk { (database: Database) throws -> Void in
             let context: Database.Context = Database.Context(database)
             let note: Note = Note(id: "n1", title: "Title")
-            try database.transaction { (connection: inout Database.Connection) -> Void in try connection.write(note) }
+            database.mainContext.insert(note)
+            try database.mainContext.save()
             try database.transaction { (connection: inout Database.Connection) -> Void in
-                try connection.write(Note(id: "n1", title: "Edited"))
+                // A sync's download of another device's edit, not committed yet.
+                try connection.insert(try Database.Row(synced: Note(id: "n1", title: "Edited"), tag: Data([1])), into: "Note")
                 // Holding the writer's lock: a read that needed it could not finish.
                 #expect(try context.fetch(Note.self, id: "n1") == note)
                 // So does the first touch, whose base is the last commit.
@@ -64,13 +68,14 @@ import Versioning
         try ReadingTests.onDisk { (database: Database) throws -> Void in
             let context: Database.Context = Database.Context(database)
             let note: Note = Note(id: "n1", title: "Title")
-            try database.transaction { (connection: inout Database.Connection) -> Void in try connection.write(note) }
+            database.mainContext.insert(note)
+            try database.mainContext.save()
             let inside: DispatchSemaphore = DispatchSemaphore(value: 0)
             let release: DispatchSemaphore = DispatchSemaphore(value: 0)
             let finished: DispatchSemaphore = DispatchSemaphore(value: 0)
             DispatchQueue.global().async {
                 try? database.transaction { (connection: inout Database.Connection) -> Void in
-                    try connection.write(Note(id: "n1", title: "Edited"))
+                    try connection.insert(try Database.Row(synced: Note(id: "n1", title: "Edited"), tag: Data([1])), into: "Note")
                     inside.signal()
                     _ = release.wait(timeout: .now() + 5)
                 }
@@ -105,7 +110,8 @@ import Versioning
         // outlives the container's connection, and only saving needs that connection.
         let database: Database = try Database()
         let note: Note = Note(id: "n1", title: "Title")
-        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.write(note) }
+        database.mainContext.insert(note)
+        try database.mainContext.save()
         let context: Database.Context = Database.Context(database)
         try database.close()
         #expect(try context.fetch(Note.self, id: "n1") == note)

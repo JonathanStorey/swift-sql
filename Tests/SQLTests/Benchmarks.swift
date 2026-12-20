@@ -83,12 +83,12 @@ struct Benchmarks {
         let context: Database.Context = Database.Context(database)
         for index: Int in 0..<count { try context.insert(json: texts[index], id: ids[index], tag: Data([1]), type: "Person") }
         try context.save()
-        try database.transaction { (connection: inout Database.Connection) -> Void in
-            for var person: Person in people {
-                person.age += 1
-                try connection.write(person)
-            }
+        let editing: Database.Context = Database.Context(database)
+        for var person: Person in people {
+            person.age += 1
+            editing.insert(person)
         }
+        try editing.save()
         let pending: Double = try nanoseconds(20) {
             sink &+= try context.fetchPending(type: "Person").count
         } / Double(count)
@@ -193,9 +193,9 @@ struct Benchmarks {
         }
 
         let settled: Database = try Database()
-        try settled.transaction { (connection: inout Database.Connection) -> Void in
-            for person: Person in people { try connection.write(person) }
-        }
+        let seeding: Database.Context = Database.Context(settled)
+        for person: Person in people { seeding.insert(person) }
+        try seeding.save()
         let launch: Double = try nanoseconds(20) {
             forget(settled)
             try settled.register(Person.self)
@@ -436,9 +436,9 @@ struct Benchmarks {
             person.lastName = index % 5 == 0 ? "Lovelace \(index)" : "Hopper \(index)"
             people.append(person)
         }
-        try database.transaction { (connection: inout Database.Connection) -> Void in
-            for person: Person in people { try connection.write(person) }
-        }
+        let seeding: Database.Context = Database.Context(database)
+        for person: Person in people { seeding.insert(person) }
+        try seeding.save()
         // Indexes of the library's own naming, on no row, hold the table at its cap, so the fetches below read every
         // row, as each shape's first fetch does, and cost no save anything. Counted as asked for in this launch, so
         // none gives way. Dropped before the indexed fetches.
@@ -489,15 +489,18 @@ struct Benchmarks {
             let shown: [Person] = try context.fetch(Person.self).filter { (person: Person) throws -> Bool in try predicate.evaluate(person) }
             sink &+= shown.sorted(using: byName).prefix(50).count
         } / 1_000
-        // A commit to a row no draft holds, so each fetch after it looks for stale drafts and rebases none.
+        // A save of a row no draft holds, so each fetch after it looks for stale drafts and rebases none.
         var other: Person = people[1]
+        let committing: Database.Context = Database.Context(database)
         let commit: Double = try nanoseconds(20) {
             other.age = (other.age + 1) % 100
-            try database.transaction { (connection: inout Database.Connection) -> Void in try connection.write(other) }
+            committing.insert(other)
+            try committing.save()
         } / 1_000
         let pageAfterCommit: Double = try nanoseconds(20) {
             other.age = (other.age + 1) % 100
-            try database.transaction { (connection: inout Database.Connection) -> Void in try connection.write(other) }
+            committing.insert(other)
+            try committing.save()
             sink &+= try drafted.fetch(Person.self, where: predicate, sortedBy: [byName], limit: 50).count
         } / 1_000 - commit
 
@@ -540,9 +543,11 @@ struct Benchmarks {
         let counted: Double = try nanoseconds(20) { sink &+= try indexing.fetchCount(Person.self, where: older) } / 1_000
         let countByListing: Double = try nanoseconds(5) { sink &+= try indexing.fetch(Person.self, where: older).count } / 1_000
         // What the index costs a write: the same commit of one row as above, now with the page's index to keep.
+        let committingIndexed: Database.Context = Database.Context(relaunched)
         let commitIndexed: Double = try nanoseconds(20) {
             other.age = (other.age + 1) % 100
-            try relaunched.transaction { (connection: inout Database.Connection) -> Void in try connection.write(other) }
+            committingIndexed.insert(other)
+            try committingIndexed.save()
         } / 1_000
 
         print("""
@@ -553,7 +558,7 @@ struct Benchmarks {
               First page of 50, per fetch    \(Int(page.rounded())) µs, 50 drafts \(Int(pageDrafts.rounded())) µs, after a commit \(Int(pageAfterCommit.rounded())) µs  (Swift: \(Int(pageSwift.rounded())) µs)
               Page of 50 older, by name      every row \(Int(scanPage.rounded())) µs; first fetch \(Int(firstPage.rounded())) µs, second, building its index, \(Int(secondPage.rounded())) µs, then \(Int(indexedPage.rounded())) µs, with 50 drafts \(Int(indexedPageDrafts.rounded())) µs
               Count older                    \(Int(counted.rounded())) µs  (listing them all: \(Int(countByListing.rounded())) µs)
-              Commit one row                 \(Int(commit.rounded())) µs, with the page's index \(Int(commitIndexed.rounded())) µs
+              Save one row                   \(Int(commit.rounded())) µs, with the page's index \(Int(commitIndexed.rounded())) µs
               Lookup by name                 every row \(Int(scanLookup.rounded())) µs; first fetch \(Int(firstLookup.rounded())) µs, second \(Int(secondLookup.rounded())) µs, then \(Int(indexedLookup.rounded())) µs
             """)
         #expect(sink > 0)

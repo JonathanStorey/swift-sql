@@ -272,7 +272,7 @@ extension Database {
 
                             guard let row: Row = written, row != stored else { continue }
                             if row.ours == nil && row.theirs == nil {
-                                if stored != nil { _ = try connection.remove(id: row.id, from: table) }
+                                if stored != nil { try connection.remove(id: row.id, from: table) }
                             } else {
                                 try connection.insert(row, into: table)
                             }
@@ -317,13 +317,6 @@ extension Database {
             try drafts.removeAll()
             context.tokens.withLock { (tokens: inout [String: Data?]) -> Void in tokens = [:] }
         }
-    }
-
-    /// The row with `id` in `table`, or nil when there is none.
-    ///
-    /// A table is created by the first write of its type, so a missing table means no rows rather than an error.
-    func fetch(id: Row.ID, in table: String) throws -> Row? {
-        try connection.withLock { connection in try connection.fetch(id: id, in: table) }
     }
 }
 
@@ -441,30 +434,21 @@ extension Database.Connection {
         return true
     }
 
-    /// Removes the row with `id` from `table` and returns it, or returns nil when there is none, as
-    /// `Dictionary.removeValue(forKey:)` does. A missing table means no rows rather than an error.
+    /// Removes the row with `id` from `table`, if there is one. A missing table means no rows rather than an error.
     ///
     /// This deletes the row itself. Deleting a value leaves a tombstone instead, a row whose `value` is nil, so the
-    /// deletion can sync; removing is for rows that are finished with, such as saved drafts.
-    mutating func remove(id: Database.Row.ID, from table: String) throws -> Database.Row? {
+    /// deletion can sync; removing is for rows that are finished with, such as a deletion the server has confirmed.
+    mutating func remove(id: Database.Row.ID, from table: String) throws {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
-        let sql: String = #"DELETE FROM main."\#(table)" WHERE id = ?1 RETURNING schema, modified, failure, ours, theirs, base, tag"#
         let statement: OpaquePointer
-        do { statement = try self.statement(sql) }
-        catch let error as DatabaseError where error.message.hasPrefix("no such table") { return nil }
+        do { statement = try self.statement(#"DELETE FROM main."\#(table)" WHERE id = ?1"#) }
+        catch let error as DatabaseError where error.message.hasPrefix("no such table") { return }
         defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
         let bound: Int32 = try bind(id, to: statement, at: 1)
         guard bound == SQLITE_OK else { throw DatabaseError(code: bound, handle: handle) }
-
         let stepped: Int32 = sqlite3_step(statement)
-        if stepped == SQLITE_DONE { return nil }
-        guard stepped == SQLITE_ROW else { throw DatabaseError(code: stepped, handle: handle) }
-        let removed: Database.Row = row(id, from: statement)
-        // Stepped to the end, so the statement is finished before it is reset.
-        let finished: Int32 = sqlite3_step(statement)
-        guard finished == SQLITE_DONE else { throw DatabaseError(code: finished, handle: handle) }
-        changed.insert(table)
-        return removed
+        guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
+        if sqlite3_changes(handle) > 0 { changed.insert(table) }
     }
 
     /// Every row in `table`, tombstones included, in no particular order. A missing table means none.
@@ -808,7 +792,7 @@ extension Database.Connection {
             settled.reconcile(as: schema.type, using: schema)
             guard settled != stored else { continue }
             // A merge of two deletions leaves nothing to keep.
-            if settled.ours == nil && settled.theirs == nil { _ = try remove(id: settled.id, from: schema.table) }
+            if settled.ours == nil && settled.theirs == nil { try remove(id: settled.id, from: schema.table) }
             else { try insert(settled, into: schema.table) }
         }
     }
@@ -840,7 +824,7 @@ extension Database.Connection {
         }
         guard let written else { return }
         if written.isDeleted && (written.tag == nil || written.ours == nil) {
-            if stored != nil { _ = try remove(id: written.id, from: table) }
+            if stored != nil { try remove(id: written.id, from: table) }
         } else {
             try insert(written, into: table)
         }
@@ -860,10 +844,11 @@ extension Database.Connection {
     }
 
     /// The names of the tables that hold rows, one per type, in no particular order: every table but SQLite's own
-    /// (`sqlite_…`) and this database's own (`_…`), such as the tokens table.
-    mutating func tables() throws -> [String] {
+    /// (`sqlite_…`) and this database's own (`_…`), such as the tokens table. `database` names whose tables:
+    /// `"main"`, this connection's own, or one attached to it, as a context reads its container through `"container"`.
+    mutating func tables(of database: String = "main") throws -> [String] {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
-        let list: OpaquePointer = try statement(#"SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite\_%' ESCAPE '\' AND name NOT LIKE '\_%' ESCAPE '\'"#)
+        let list: OpaquePointer = try statement(#"SELECT name FROM \#(database).sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite\_%' ESCAPE '\' AND name NOT LIKE '\_%' ESCAPE '\'"#)
         defer { sqlite3_reset(list) }
         var names: [String] = []
         var stepped: Int32 = sqlite3_step(list)
@@ -929,37 +914,42 @@ extension Database.Context {
     ///   or a database error.
     func fetchPending(type: String? = nil, limit: Int? = nil) throws -> [(type: String, row: Database.Row)] {
         if let type { try validate(type) }
-        return try container.transaction { (connection: inout Database.Connection) throws -> [(type: String, row: Database.Row)] in
-            guard let handle: OpaquePointer = connection.handle else { throw DatabaseError.closed }
-            // One table, or every table this database has created.
-            let tables: [String] = try type.map { (type: String) -> [String] in [type] } ?? connection.tables()
+        // Read through the container's file attached to the drafts, in one snapshot, as a list fetch reads: never
+        // waiting on the container's writer, so a sync's download on another thread goes on while it uploads.
+        return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> [(type: String, row: Database.Row)] in
+            try drafts.snapshot { (drafts: inout Database.Connection) throws -> [(type: String, row: Database.Row)] in
+                guard let handle: OpaquePointer = drafts.handle else { throw DatabaseError.closed }
+                // One table, or every table the container has created.
+                let tables: [String] = try type.map { (type: String) -> [String] in [type] } ?? drafts.tables(of: "container")
 
-            // The partial index on `modified` holds exactly the rows with `ours`, already in order.
-            var found: [(type: String, row: Database.Row)] = []
-            for table: String in tables {
-                let sql: String = #"SELECT schema, modified, failure, ours, theirs, base, tag, id FROM "\#(table)" WHERE ours IS NOT NULL AND failure IS NULL AND base IS NULL ORDER BY modified LIMIT ?1"#
-                let statement: OpaquePointer
-                do { statement = try connection.statement(sql) }
-                catch let error as DatabaseError where error.message.hasPrefix("no such table") { continue }
-                defer { sqlite3_reset(statement) }
-                // A negative limit is no limit.
-                let bound: Int32 = sqlite3_bind_int64(statement, 1, Int64(limit ?? -1))
-                guard bound == SQLITE_OK else { throw DatabaseError(code: bound, handle: handle) }
-                var stepped: Int32 = sqlite3_step(statement)
-                while stepped == SQLITE_ROW {
-                    found.append((type: table, row: row(try rowID(statement, 7), from: statement)))
-                    stepped = sqlite3_step(statement)
+                // The partial index on `modified` holds exactly the rows with `ours`, already in order.
+                var found: [(type: String, row: Database.Row)] = []
+                for table: String in tables {
+                    let sql: String = #"SELECT schema, modified, failure, ours, theirs, base, tag, id FROM container."\#(table)" WHERE ours IS NOT NULL AND failure IS NULL AND base IS NULL ORDER BY modified LIMIT ?1"#
+                    let statement: OpaquePointer
+                    do { statement = try drafts.statement(sql) }
+                    catch let error as DatabaseError where error.message.hasPrefix("no such table") { continue }
+                    defer { sqlite3_reset(statement) }
+                    // A negative limit is no limit.
+                    let bound: Int32 = sqlite3_bind_int64(statement, 1, Int64(limit ?? -1))
+                    guard bound == SQLITE_OK else { throw DatabaseError(code: bound, handle: handle) }
+                    var stepped: Int32 = sqlite3_step(statement)
+                    while stepped == SQLITE_ROW {
+                        found.append((type: table, row: row(try rowID(statement, 7), from: statement)))
+                        stepped = sqlite3_step(statement)
+                    }
+                    guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
                 }
-                guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
+                if tables.count > 1 { found.sort { $0.row.modified < $1.row.modified } }
+                if let limit, limit >= 0, found.count > limit { found.removeLast(found.count - limit) }
+                return found
             }
-            if tables.count > 1 { found.sort { $0.row.modified < $1.row.modified } }
-            if let limit, limit >= 0, found.count > limit { found.removeLast(found.count - limit) }
-            return found
         }
     }
 
     /// The token last saved for `zone`, or nil when there is none, so a fetch of changes starts from the beginning.
-    /// Read from the container's last commit; a token waiting in this context is not saved yet.
+    /// Read from the container's last commit, as ``fetchPending(type:limit:)`` reads; a token waiting in this context
+    /// is not saved yet.
     ///
     ///     let token: Data? = try context.fetchToken(zone: "Notes")
     ///
@@ -968,10 +958,10 @@ extension Database.Context {
     /// and is the same as `""`.
     /// - Throws: A database error.
     func fetchToken(zone: String? = nil) throws -> Data? {
-        try container.transaction { (connection: inout Database.Connection) throws -> Data? in
-            guard let handle: OpaquePointer = connection.handle else { throw DatabaseError.closed }
+        try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Data? in
+            guard let handle: OpaquePointer = drafts.handle else { throw DatabaseError.closed }
             let statement: OpaquePointer
-            do { statement = try connection.statement(#"SELECT token FROM "_tokens" WHERE zone = ?1"#) }
+            do { statement = try drafts.statement(#"SELECT token FROM container."_tokens" WHERE zone = ?1"#) }
             catch let error as DatabaseError where error.message.hasPrefix("no such table") { return nil }
             defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
             let bound: Int32 = sqlite3_bind_text(statement, 1, zone ?? "", -1, transient)

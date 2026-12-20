@@ -44,6 +44,8 @@ extension Scenarios {
             try Scenarios.play {
                 let server: TestServer = TestServer()
                 let phone: TestDevice = try TestDevice(server)
+                // Registered at launch, so each download is checked as it is saved: reading never writes.
+                try phone.register()
                 // Another version made the title a number.
                 server.write(#"{"id":"n1","title":7,"body":"","likes":0}"#, id: "n1")
                 try phone.sync()

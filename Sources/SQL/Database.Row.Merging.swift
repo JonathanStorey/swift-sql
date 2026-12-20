@@ -293,7 +293,7 @@ extension Database.Row {
         ours = merged == theirs ? nil : (merged ?? Self.tombstone)
         self.base = nil
         failure = nil
-        // The schema described the value before; a new one waits for a typed fetch to validate it.
+        // The schema described the value before; a new one waits for registering or a save to validate it.
         if value != previous { schema = nil }
     }
 }

@@ -9,16 +9,12 @@ extension Database {
 
         /// The draft and the disk row both changed the same property, so swift-versioning could not merge them.
         case localMergeConflict
-        /// A unique property's value is already held by another row of the same type.
-        case uniqueValueTaken
 
         // MARK: Reading the stored value
 
         /// The value, merged with the disk's, does not decode as the current type, so saving it would write data the
         /// app cannot read back.
         case schemaMismatch
-        /// swift-versioning could not migrate the value from an older schema.
-        case migrationFailed
 
         // MARK: Upload (disk to server)
 

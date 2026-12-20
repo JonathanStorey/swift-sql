@@ -67,9 +67,9 @@ struct Ticket: Codable, Equatable, Identifiable, Sendable {
 
     static func database() throws -> Database {
         let database: Database = try Database()
-        try database.transaction { (connection: inout Database.Connection) -> Void in
-            for ticket: Ticket in tickets { try connection.write(ticket) }
-        }
+        let seeding: Database.Context = Database.Context(database)
+        for ticket: Ticket in tickets { seeding.insert(ticket) }
+        try seeding.save()
         return database
     }
 

@@ -14,8 +14,9 @@ extension Scenarios {
                 phone.draft(note)
                 try phone.sync()
                 #expect(server.saves == 0)
-                #expect(try phone.note("n1") == nil)
-                #expect(try phone.draft(note: "n1") == note)
+                // Not stored until saved, while the main context reads its draft.
+                #expect(try phone.row("n1") == nil)
+                #expect(try phone.note("n1") == note)
                 try phone.save()
                 #expect(try phone.drafts().isEmpty)
                 try phone.sync()
@@ -62,7 +63,7 @@ extension Scenarios {
                 try mac.sync()
                 try phone.pull()
                 // Reading rebases the draft onto the download: the app's edit over the newest body.
-                #expect(try phone.draft(note: "n1") == Note(id: "n1", title: "Phone's title", body: "Mac's body"))
+                #expect(try phone.note("n1") == Note(id: "n1", title: "Phone's title", body: "Mac's body"))
                 let base: Note? = try phone.drafts().first?.base.map { (base: Data) throws -> Note in try JSONBDecoder().decode(Note.self, from: base) }
                 #expect(base == Note(id: "n1", title: "Title", body: "Mac's body"))
             }
@@ -71,7 +72,7 @@ extension Scenarios {
         @Test func aValueHeldBeforeADownloadSavesOnlyItsOwnChanges() throws {
             try Scenarios.play {
                 let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try Editing.synced()
-                guard var held: Note = try phone.draft(note: "n1") else {
+                guard var held: Note = try phone.note("n1") else {
                     Issue.record("The phone has no note.")
                     return
                 }
@@ -112,8 +113,9 @@ extension Scenarios {
                 try phone.pull()
                 #expect(throws: Database.Failure.localMergeConflict) { try phone.save() }
                 #expect(try phone.drafts().first?.failure == .localMergeConflict)
-                // The app takes the other device's version back, and the save goes through.
-                guard let kept: Note = try phone.note("n1") else {
+                // The app takes the other device's version back, read through a context without the failed draft,
+                // and the save goes through.
+                guard let kept: Note = try Database.Context(phone.database).fetch(Note.self, id: "n1") else {
                     Issue.record("The phone lost the note.")
                     return
                 }
