@@ -147,12 +147,13 @@ extension PredicateSQL {
         let term: String
         if let ordering = expression as? any SQLOrdering { term = try ordering.bareSQL(in: &self) } else { term = try condition(of: expression) }
         // Kept once translated, so only what the condition spells as it is, and only at the top, where SQLite can
-        // search an index for it: under `||` or `!` it cannot.
-        if let indexable = expression as? any SQLIndexable {
+        // search an index for it: under `||` or `!` it cannot. A list or object compares as `json()` text, which no
+        // index on the stored value serves.
+        if let indexable = expression as? any SQLIndexable, !term.hasPrefix("(json(") {
             if let indexed: (column: String, isEquality: Bool) = indexable.column(in: &self) {
                 if indexed.isEquality { equalities.append(indexed.column) } else { orderings.append(indexed.column) }
             }
-        } else {
+        } else if !(expression is any SQLIndexable) {
             let tested: Read? = read(expression)
             if let column: String = column(of: tested, against: nil, of: Bool.self) { equalities.append(column) }
         }
@@ -160,16 +161,13 @@ extension PredicateSQL {
     }
 
     /// `read` as an index column, when it is a stored value of the predicate's own value, of `type`, compared with
-    /// `constant`, a constant other than `nil`, a list or an object, or with no constant for a `Bool` tested alone: the
-    /// SQL its test spells, with the collation it compares text by. Otherwise `nil`, as for a `Decimal`, which compares
-    /// through `decimal_compare`, which no index serves.
+    /// `constant`, a constant, or with no constant for a `Bool` tested alone: the SQL its test spells, with the
+    /// collation it compares text by. Otherwise `nil`, as for a `Decimal`, which compares through `decimal_compare`,
+    /// which no index serves. The constant is not encoded again to look at it: the caller has left out a list or an
+    /// object, which compare as JSON text.
     fileprivate mutating func column(of read: Read?, against constant: Any?, of type: Any.Type) -> String? {
-        guard let read, read.variable == variable, Self.unwrapped(type) != Decimal.self else { return nil }
-        if let constant {
-            switch (constant as? any SQLConstant)?.constant?.json {
-            case nil, .null?, .array?, .object?: return nil
-            default: break
-            }
+        guard let read, read.variable == variable, Self.unwrapped(type) != Decimal.self, constant.map({ (constant: Any) -> Bool in constant is any SQLConstant }) ?? true else {
+            return nil
         }
         return (try? sql(of: read)).map { (value: String) -> String in value + Self.collation(type) }
     }
