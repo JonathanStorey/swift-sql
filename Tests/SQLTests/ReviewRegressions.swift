@@ -12,7 +12,7 @@ import CSQLite
 
 /// Each call covers a single expected mismatch. Setup and database errors must
 /// still fail the test. Remove the call and keep its assertion when fixing the ID.
-private func reviewIssue(
+func reviewIssue(
     _ id: Comment, sourceLocation: SourceLocation = #_sourceLocation,
     _ check: () throws -> Void
 ) rethrows {
