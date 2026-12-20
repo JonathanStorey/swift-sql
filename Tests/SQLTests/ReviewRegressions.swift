@@ -256,11 +256,10 @@ func reviewIssue(
         try phone.save()
         let colorPresent = try phone.row("n1")?.json?.contains("color")
         #expect(colorPresent == true)
+        #expect(try phone.row("n1")?.schema == nil)
         try phone.edit(note: "n1") { $0.title = "second" }
         try phone.sync()
-        reviewIssue("MERGE-002") {
-            #expect(server.json("n1")?.contains("color") == true)
-        }
+        #expect(server.json("n1")?.contains(#""color":"red""#) == true)
     }
 
     struct Contact: Identifiable, Codable {

@@ -74,10 +74,8 @@ extension Database.Row {
     ///
     /// Every other pair cannot happen: an inserted side had no ancestor, and an updated or deleted side had one.
     ///
-    /// When another version of the app wrote this row, top-level properties the app's type does not know are carried
-    /// forward from the version the draft checked out, so saving never drops them, and the result keeps this row's
-    /// schema. Any value
-    /// that is not the draft exactly as the app encoded it, merged or carried, must decode as the app's type.
+    /// A completed or merged value must decode as the app's type. Only stamp it when that
+    /// type reads every key, including fields introduced by a peer after checkout.
     ///
     /// The result keeps this row's server state, `theirs`, `base` and `tag`, and holds the written value in `ours`:
     /// nil when it is the server's version again, so the row is back in sync, and ``tombstone`` for a deletion. Its
@@ -148,17 +146,17 @@ extension Database.Row {
 
         // The decode check. A value the app encoded is valid by construction; a merged or completed one must still
         // decode as the app's type, or the app would write data it cannot read back.
+        var written: Database.Row = self
+        written.schema = draft.schema
         if changed, let value {
             do {
-                _ = try decoder.decode(entry.type, from: value)
+                let checked = try decoder.decode(entry.type, checking: value)
+                if !checked.readsEveryKey { written.schema = nil }
             } catch {
                 throw Database.Failure.schemaMismatch
             }
         }
 
-        var written: Database.Row = self
-        // Carried properties belong to the stored row's shape, which the app's own schema does not describe.
-        written.schema = carried ? schema : draft.schema
         written.modified = draft.modified
         written.failure = nil
         // Writing over a merge with the server that failed settles it as the app chose, or it would fail again.
