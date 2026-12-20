@@ -90,6 +90,45 @@ Two schedules fail. Reversing two successful replies restores the older tag and 
 
 Both full debug runs (SQLite 3.45.3 and 3.51.3) passed with **20 known assertions**. Run `SQL_REVIEW_STRICT=1 swift test --filter SyncProviderTests` to expose the two failures. These tests describe the behavior a provider should deliver. They add no upload storage to Swift SQL.
 
+### Merge correctness and preservation · [#42](https://github.com/JonathanStorey/swift-sql/pull/42)
+
+MERGE-001, MERGE-002 and API-002 run without known-issue wrappers. **17 known assertions remain.** The schema ID describes what the current model can read. A completed or merged document with unread keys remains unstamped. Validation tracks unique JSONB offsets so repeated reads cannot hide an unknown property.
+
+**Where extra fields live.** Suppose the server adds `color` while this device only knows about a note’s title, body and likes. The [snapshot test](../Tests/SQLTests/MergePreservationTests+Snapshots.swift) follows these transitions. A dash means the column is null.
+
+| Stage | Row | `base` | `ours` | `theirs` |
+|---|---|---|---|---|
+| Download | Stored | — | — | Original, red |
+| First insert | Draft | Original, red | Edited, modeled fields only | — |
+| Local save | Stored | — | Edited, red | Original, red |
+| New download awaiting reconciliation | Stored | Original, red | Edited, red | Original, blue |
+| Reconciled | Stored | — | Edited, blue | Original, blue |
+| Upload confirmed | Stored | — | — | Edited, blue |
+| Next insert | Draft | Edited, blue | Next edit, modeled fields only | — |
+
+The stored `base` exists only while an older common ancestor is needed. A successful merge clears it even when `schema` remains null. A fetch alone creates no draft.
+
+**Editing rules.** Carry unknown properties from the checkout before applying concurrent changes. Preserve nested objects and match identified elements by decoded identity, including renamed keys. Reject ambiguous duplicate identities when matching is required. Respect removals, including an optional set to nil. Preserve an untouched ordinary array. A changed array without stable identity replaces the entire array, including any unmodeled element properties.
+
+Compare a draft only with its own checkout to discard unchanged reinsertions. A changed scalar under a matching key avoids a full model round trip. Independent edits still reach the type’s merge strategy, even when their results match. [Focused tests](../Tests/SQLTests/MergePreservationTests.swift) cover repeated edits, reopen, concurrent changes, recursive objects, arrays and independent counters.
+
+**Verification.** Both Linux debug runs (SQLite 3.45.3 and 3.51.3) passed with 323 tests discovered, 13 opt-in benchmarks skipped and 17 known issues. All 31 focused cases passed under `SQL_REVIEW_STRICT=1`.
+
+**Performance.** [MergeBenchmarks.swift](../Tests/SQLTests/MergeBenchmarks.swift) isolates the merge and resolution operations. Times are median microseconds per operation from five alternating release runs on Linux, using the same harness on #41 and #42. Each run processes 10,000 rows or 10,000 total array elements.
+
+| Operation | #41 | #42 |
+|---|---:|---:|
+| Ordinary scalar edit | 0.51 | 0.87 |
+| Reinsert reordered keys | 0.56 | 1.63 |
+| Preserve a top-level field | 4.11 | 5.24 |
+| Preserve a deeply nested field | 3.37 | 28.44 |
+| Reorder and edit 10 identified elements | 10.52 | 102.28 |
+| Reorder and edit 100 identified elements | 93.53 | 912.83 |
+| Reorder and edit 1,000 identified elements | 840.65 | 8,470.44 |
+| Resolve a mixed-schema server merge | 5.41 | 5.67 |
+
+Reordered reinsertions produced 10,000 writes on #41 and zero on #42. The earlier nested and array paths dropped extra fields. The new path decodes both documents for identity and validates the result. Array cost grew roughly linearly over the measured range. The existing `savePerson` benchmark (best of five, 1,000 rows) put file-backed batch saves at 5.19 versus 5.53 µs per edit. A useful follow-up trial would collect element identities while decoding the checkout for comparison and avoid rebuilding unchanged subtrees. Require identical raw-field preservation and deletion results before accepting a speedup.
+
 ### Reproduced failures
 
 | ID | Observation | Test | Status | Resolution PR |
@@ -98,8 +137,8 @@ Both full debug runs (SQLite 3.45.3 and 3.51.3) passed with **20 known assertion
 | CTX-002 | Unchanged draft restores a deleted row | `untouchedDraftDoesNotRestoreDeletedRow` | Fixed | [#39](https://github.com/JonathanStorey/swift-sql/pull/39) |
 | JSON-001 | Integral decimal token loses precision | `wideIntegralFloatingTokenIsExact` | Reproduced | — |
 | JSON-002 | Interleaved container writes produce invalid JSONB | `outOfOrderContainerMustThrowOrYieldValidJSONB` | Reproduced | — |
-| MERGE-001 | Reordered keys create a spurious upload | `reorderedServerFieldsDoNotInventLocalChanges` | Reproduced | — |
-| MERGE-002 | A new unknown field disappears on the second save | `newUnknownFieldSurvivesTwoLocalSaves` | Reproduced | — |
+| MERGE-001 | Reordered keys create a spurious upload | `reorderedServerFieldsDoNotInventLocalChanges` | Fixed | [#42](https://github.com/JonathanStorey/swift-sql/pull/42) |
+| MERGE-002 | A new unknown field disappears on the second save | `newUnknownFieldSurvivesTwoLocalSaves` | Fixed | [#42](https://github.com/JonathanStorey/swift-sql/pull/42) |
 | REG-001 | Rollback forgets prior registrations | `registrationSurvivesUnrelatedSaveFailure` | Fixed | [#40](https://github.com/JonathanStorey/swift-sql/pull/40) |
 | REG-002 | Another writer can strand a pending merge | `anotherConnectionCannotStrandAMerge` | Fixed | [#40](https://github.com/JonathanStorey/swift-sql/pull/40) |
 | SQL-001 | Adjacent unsigned IDs collide | `adjacentUnsignedIDsRemainDistinct` | Fixed | [#38](https://github.com/JonathanStorey/swift-sql/pull/38) |
@@ -126,7 +165,7 @@ These cases separate agreed behavior from proposals.
 | ID | Observation | Test | Status | Resolution PR |
 |---|---|---|---|---|
 | API-001 | First insert checks out the latest commit | `firstInsertChecksOutTheLatestCommit` | First write chosen | [#39](https://github.com/JonathanStorey/swift-sql/pull/39) |
-| API-002 | An edit drops unknown nested properties | `editingNamePreservesUnknownNestedField` | Decision needed | — |
+| API-002 | An edit drops unknown nested properties | `editingNamePreservesUnknownNestedField` | Fixed | [#42](https://github.com/JonathanStorey/swift-sql/pull/42) |
 | API-003 | Invalid rows can consume a full page | `invalidFirstRowDoesNotStarveReadablePage` | Decision needed | — |
 | API-004 | Context reads survive writer closure | `existingContextRejectsReadsAfterDatabaseClose` | Decision needed | — |
 
@@ -239,7 +278,7 @@ For exact additive semantics, the server needs to return operation identity in t
 
 ### Field preservation must survive more than one save
 
-**Reproduced · MERGE-001, MERGE-002 and API-002.** While a title draft was open, the server added `color`. The first merge retained the key. Editing the title a second time removed `color` from the server. The carry-forward check sees only the old ancestor. When `carried` is false, the code stamps the merged bytes with the draft's schema after checking only decodability. Swift decodes successfully while ignoring the new key. The next save skips carry-forward. See [Database.Row.Merging L96–117](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Row.Merging.swift#L96-L117) and [Database.Row.Merging L149–168](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Row.Merging.swift#L149-L168).
+**Original findings · MERGE-001, MERGE-002 and API-002. Resolved in #42.** While a title draft was open, the server added `color`. The first merge retained the key. Editing the title a second time removed `color` from the server. The carry-forward check sees only the old ancestor. When `carried` is false, the code stamps the merged bytes with the draft's schema after checking only decodability. Swift decodes successfully while ignoring the new key. The next save skips carry-forward. See [Database.Row.Merging L96–117](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Row.Merging.swift#L96-L117) and [Database.Row.Merging L149–168](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Row.Merging.swift#L149-L168).
 
 Recheck the **result** of every nontrivial merge. Leave its schema unstamped whenever coverage is uncertain. Preserve changes as a patch of known fields applied to the original document, using the existing type rules for identified arrays and sets. Define removal semantics separately for missing optionals, explicit nulls and deleted array elements. For unsupported nested shapes, preserve the raw document and surface a conflict rather than dropping information. Editing a contact's name currently removes an unknown nested ZIP code, consistent with the documented top-level-only limitation. The count-based key coverage check also permits rereads to mask unknown keys. Track unique offsets per object during validation. See [JSONBDecoder L36–59](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/JSONBDecoder.swift#L36-L59) and [JSONBDecoder L506–520](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/JSONBDecoder.swift#L506-L520).
 

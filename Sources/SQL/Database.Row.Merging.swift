@@ -54,6 +54,23 @@ extension Database.Row {
         return Status(ancestor: base == Self.tombstone ? nil : (base ?? theirs), value: value)
     }
 
+    /// Compare a local edit with its own checkout. A pair of independently edited rows
+    /// must still reach the merge strategy even when their encoded values are equal.
+    private static func unchanged(_ edited: Data, from ancestor: Data, using entry: Database.Schema) throws -> Bool {
+        let decoder = JSONBDecoder()
+        if try decoder.hasChangedScalar(ancestor, edited) { return false }
+        // Round-trip through the model to account for omitted nils and the server's
+        // spelling of numbers. An unreadable ancestor can still be replaced by the app.
+        guard let model = try? decoder.decode(entry.type, from: ancestor) else { return false }
+        let projected = try JSONBEncoder().encode(model)
+        if projected == edited { return true }
+        // Dynamic keyed containers can encode in different orders. Key permutations
+        // preserve JSONB length, and JSONRepresentation compares objects unordered.
+        guard projected.count == edited.count else { return false }
+        return try decoder.decode(JSONRepresentation.self, from: projected)
+            == decoder.decode(JSONRepresentation.self, from: edited)
+    }
+
     /// This stored row with `draft` saved over it, or nil when there is nothing to write.
     ///
     ///     let written: Database.Row? = try stored.merging(draft, using: schema)   // nil: nothing to write
@@ -74,10 +91,8 @@ extension Database.Row {
     ///
     /// Every other pair cannot happen: an inserted side had no ancestor, and an updated or deleted side had one.
     ///
-    /// When another version of the app wrote this row, top-level properties the app's type does not know are carried
-    /// forward from the version the draft checked out, so saving never drops them, and the result keeps this row's
-    /// schema. Any value
-    /// that is not the draft exactly as the app encoded it, merged or carried, must decode as the app's type.
+    /// A completed or merged value must decode as the app's type. Only stamp it when that
+    /// type reads every key, including fields introduced by a peer after checkout.
     ///
     /// The result keeps this row's server state, `theirs`, `base` and `tag`, and holds the written value in `ours`:
     /// nil when it is the server's version again, so the row is back in sync, and ``tombstone`` for a deletion. Its
@@ -93,27 +108,24 @@ extension Database.Row {
         let ancestor: Data? = draft.base ?? draft.theirs
         let decoder: JSONBDecoder = JSONBDecoder()
 
-        // Carry forward. When another version of the app wrote this row, the version the draft came from may hold
-        // top-level properties the app's type does not know; the app dropped them when it decoded and encoded the
-        // value again. They are put back into the draft from that version, so a merge keeps them, and any change the
-        // other version made to them since wins. Nested objects are not completed.
-        var draft: Database.Row = draft
-        var carried: Bool = false
-        if schema != draft.schema, let ancestor, let drafted: Data = draft.value {
-            var root: JSONSchema = entry.schema
-            while case .annotated(let inner, _) = root { root = inner }
-            if case .object(let properties, _) = root,
-               case .object(let original) = try decoder.decode(JSONRepresentation.self, from: ancestor),
-               case .object(var completed) = try decoder.decode(JSONRepresentation.self, from: drafted) {
-                let known: Set<String> = Set(properties.map(\.key))
-                let unknown: JSONRepresentation.Object = original.filter { (pair: (key: String, value: JSONRepresentation)) -> Bool in
-                    !known.contains(pair.key) && !completed.contains { $0.key == pair.key }
-                }
-                if !unknown.isEmpty {
-                    completed += unknown
-                    draft.ours = try JSONBEncoder().encode(JSONRepresentation.object(completed))
-                    carried = true
-                }
+        if let ancestor, let edited = draft.value, ancestor != edited,
+           try Self.unchanged(edited, from: ancestor, using: entry) {
+            // An explicit resave can still resolve a failed server merge.
+            guard failure != nil, base != nil else { return nil }
+        }
+
+        // Complete from the checkout, never from a peer's newer version. The three-way
+        // merge can then distinguish an untouched field from a peer edit or deletion.
+        var draft = draft
+        var carried = false
+        if schema != draft.schema, let ancestor, let edited = draft.value, ancestor != edited {
+            let original = try decoder.decode(JSONRepresentation.self, from: ancestor)
+            let proposed = try decoder.decode(JSONRepresentation.self, from: edited)
+            let fields = PreservedFields(type: entry.type, original: ancestor, edited: edited)
+            let completed = try fields.complete(proposed, from: original, using: entry.schema)
+            if completed != proposed {
+                draft.ours = try JSONBEncoder().encode(completed)
+                carried = true
             }
         }
 
@@ -148,17 +160,17 @@ extension Database.Row {
 
         // The decode check. A value the app encoded is valid by construction; a merged or completed one must still
         // decode as the app's type, or the app would write data it cannot read back.
+        var written: Database.Row = self
+        written.schema = draft.schema
         if changed, let value {
             do {
-                _ = try decoder.decode(entry.type, from: value)
+                let checked = try decoder.decode(entry.type, checking: value)
+                if !checked.readsEveryKey { written.schema = nil }
             } catch {
                 throw Database.Failure.schemaMismatch
             }
         }
 
-        var written: Database.Row = self
-        // Carried properties belong to the stored row's shape, which the app's own schema does not describe.
-        written.schema = carried ? schema : draft.schema
         written.modified = draft.modified
         written.failure = nil
         // Writing over a merge with the server that failed settles it as the app chose, or it would fail again.

@@ -33,14 +33,63 @@ public struct JSONBDecoder {
         return try decoding.read(type, from: root, at: [])
     }
 
+    /// A common edit changes one scalar under the same key. Skip equal values by
+    /// their JSONB lengths. Leave reordered keys and noncanonical forms to the model.
+    func hasChangedScalar(_ original: Data, _ edited: Data) throws -> Bool {
+        try original.withUnsafeBytes { (lhs: UnsafeRawBufferPointer) in
+            try edited.withUnsafeBytes { (rhs: UnsafeRawBufferPointer) in
+                let a = JSONBDecoding(bytes: lhs.assumingMemoryBound(to: UInt8.self))
+                let b = JSONBDecoding(bytes: rhs.assumingMemoryBound(to: UInt8.self))
+                let left = try a.element(at: 0, end: lhs.count, codingPath: [])
+                let right = try b.element(at: 0, end: rhs.count, codingPath: [])
+                guard left.type == ElementType.object, right.type == ElementType.object else { return false }
+                var i = left.payload.lowerBound
+                var j = right.payload.lowerBound
+                while i < left.payload.upperBound, j < right.payload.upperBound {
+                    let key = try a.element(at: i, end: left.payload.upperBound, codingPath: [])
+                    let other = try b.element(at: j, end: right.payload.upperBound, codingPath: [])
+                    guard lhs[i..<key.payload.upperBound].elementsEqual(rhs[j..<other.payload.upperBound]) else { return false }
+                    i = key.payload.upperBound
+                    j = other.payload.upperBound
+                    let value = try a.element(at: i, end: left.payload.upperBound, codingPath: [])
+                    let next = try b.element(at: j, end: right.payload.upperBound, codingPath: [])
+                    if !lhs[i..<value.payload.upperBound].elementsEqual(rhs[j..<next.payload.upperBound]) {
+                        switch (value.type, next.type) {
+                        case (ElementType.int, ElementType.int), (ElementType.text, ElementType.text),
+                             (ElementType.true, ElementType.false), (ElementType.false, ElementType.true):
+                            return true
+                        default: return false
+                        }
+                    }
+                    i = value.payload.upperBound
+                    j = next.payload.upperBound
+                }
+                return false
+            }
+        }
+    }
+
+    /// Only the preservation pass needs identities. Ask the decoded elements themselves,
+    /// so renamed CodingKeys and computed IDs work without assuming a JSON key named "id".
+    typealias Identities = [[String]: [Int: AnyHashable]]
+
+    func identities(of type: any Decodable.Type, in data: Data) throws -> Identities {
+        try data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+            let decoding = JSONBDecoding(bytes: bytes.assumingMemoryBound(to: UInt8.self))
+            decoding.identities = [:]
+            let root = try decoding.element(at: 0, end: bytes.count, codingPath: [])
+            _ = try decoding.read(type, from: root, at: [])
+            return decoding.identities ?? [:]
+        }
+    }
+
     /// Decodes as ``decode(_:from:)`` does, and tells whether `type` read every key of every object in `data`.
     ///
     ///     let (person, readsEveryKey) = try JSONBDecoder().decode(Person.self, checking: blob)
     ///
     /// When it did not, the JSONB holds something the type would not write back, such as a field a newer version
-    /// added. When it did, the type describes every field, whatever the key order or number spelling. Keys are
-    /// counted, once each unless read again after another key, so a type that rereads a key that way could hide an
-    /// unknown one in the same object.
+    /// added. When it did, the type describes every field, whatever the key order or number spelling. Each entry has a unique
+    /// byte offset, even across nested or repeatedly requested containers.
     func decode<T: Decodable>(_ type: T.Type, checking data: Data) throws -> (value: T, readsEveryKey: Bool) {
         try data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) throws -> (value: T, readsEveryKey: Bool) in
             try decode(type, checking: bytes)
@@ -56,7 +105,7 @@ public struct JSONBDecoder {
             throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "The JSONB has \(decoding.bytes.count - root.payload.upperBound) bytes after its top-level value."))
         }
         let value: T = try decoding.read(type, from: root, at: [])
-        return (value: value, readsEveryKey: decoding.reads >= decoding.entries)
+        return (value: value, readsEveryKey: decoding.reads == decoding.entries)
     }
 }
 
@@ -76,10 +125,9 @@ private final class JSONBDecoding: Decoder, SingleValueDecodingContainer {
 
     /// Whether keyed containers count their entries and the keys read, for `decode(_:checking:)`.
     var counts: Bool = false
-    /// The entries of every object a keyed container was made for, while counting.
-    var entries: Int = 0
-    /// The keys found, while counting: once each, unless read again after another key.
-    var reads: Int = 0
+    var identities: JSONBDecoder.Identities?
+    var entries: Set<Int> = []
+    var reads: Set<Int> = []
 
     /// Stands in for a missing value, as `superDecoder()` reads when there is no `"super"` key.
     static let null: JSONBElement = (ElementType.null, 0..<0)
@@ -480,9 +528,6 @@ private final class JSONBKeyedContainer<Key: CodingKey>: KeyedDecodingContainerP
     let codingPath: [any CodingKey]
     /// The offset of the entry matched last, where the next search starts.
     private var cursor: Int
-    /// The offset of the entry counted last, while counting, so a key read again at once counts once, as
-    /// `decodeIfPresent` reads it through `contains`, `decodeNil`, and `decode`.
-    private var counted: Int = -1
 
     init(decoding: JSONBDecoding, object: Range<Int>, codingPath: [any CodingKey]) {
         self.decoding = decoding
@@ -496,7 +541,7 @@ private final class JSONBKeyedContainer<Key: CodingKey>: KeyedDecodingContainerP
         while offset < object.upperBound,
               let key: JSONBElement = try? decoding.element(at: offset, end: object.upperBound, codingPath: codingPath),
               let value: JSONBElement = try? decoding.element(at: key.payload.upperBound, end: object.upperBound, codingPath: codingPath) {
-            decoding.entries += 1
+            decoding.entries.insert(offset)
             offset = value.payload.upperBound
         }
     }
@@ -513,10 +558,7 @@ private final class JSONBKeyedContainer<Key: CodingKey>: KeyedDecodingContainerP
                 let value: JSONBElement = try decoding.element(at: key.payload.upperBound, end: object.upperBound, codingPath: codingPath)
                 if try decoding.text(key, equals: utf8, at: codingPath) {
                     cursor = offset
-                    if decoding.counts, offset != counted {
-                        decoding.reads += 1
-                        counted = offset
-                    }
+                    if decoding.counts { decoding.reads.insert(offset) }
                     return value
                 }
                 offset = value.payload.upperBound
@@ -651,6 +693,10 @@ private struct JSONBUnkeyedContainer: UnkeyedDecodingContainer {
     private mutating func next<T: Decodable>(_ type: T.Type) throws -> T {
         let element: JSONBElement = try peek(type)
         let value: T = try decoding.read(type, from: element, at: path)
+        if decoding.identities != nil, let item = value as? any Identifiable {
+            func identity<I: Identifiable>(_ item: I) -> AnyHashable { AnyHashable(item.id) }
+            decoding.identities?[codingPath.map(\.stringValue), default: [:]][currentIndex] = identity(item)
+        }
         advance(past: element)
         return value
     }

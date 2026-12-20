@@ -243,9 +243,7 @@ func reviewIssue(
         try phone.pull()
         try phone.insert(try #require(try phone.note("n1")))
         let pending = try phone.pending()
-        reviewIssue("MERGE-001") {
-            #expect(pending.isEmpty)
-        }
+        #expect(pending.isEmpty)
     }
 
     @Test func newUnknownFieldSurvivesTwoLocalSaves() throws {
@@ -256,11 +254,10 @@ func reviewIssue(
         try phone.save()
         let colorPresent = try phone.row("n1")?.json?.contains("color")
         #expect(colorPresent == true)
+        #expect(try phone.row("n1")?.schema == nil)
         try phone.edit(note: "n1") { $0.title = "second" }
         try phone.sync()
-        reviewIssue("MERGE-002") {
-            #expect(server.json("n1")?.contains("color") == true)
-        }
+        #expect(server.json("n1")?.contains(#""color":"red""#) == true)
     }
 
     struct Contact: Identifiable, Codable {
@@ -270,8 +267,6 @@ func reviewIssue(
         var address: Address
     }
 
-    // Proposed policy for forward compatibility. Current implementation
-    // explicitly only carries unknown fields at the top level.
     @Test func editingNamePreservesUnknownNestedField() throws {
         let db = try Database()
         let inbox = Database.Context(db)
@@ -285,9 +280,7 @@ func reviewIssue(
         app.insert(local)
         try app.save()
         let json = try inbox.fetchPending().first?.row.json
-        reviewIssue("API-002") {
-            #expect(json?.contains("0150") == true)
-        }
+        #expect(json?.contains("0150") == true)
     }
 
     // MARK: Swift evaluation compared with SQL
