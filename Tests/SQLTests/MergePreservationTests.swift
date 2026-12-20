@@ -148,4 +148,28 @@ import Versioning
         let value = try JSONBDecoder().decode(JSONRepresentation.self, from: bytes)
         #expect(value[["children", 0, "extra"]] == .bool(true))
     }
+
+    @Test func reinsertKeepsOriginalBytesAndModificationTime() throws {
+        let server = TestServer()
+        let phone = try TestDevice(server)
+        server.write(#"{"likes":2.0,"id":"n1","body":"B","title":"T","extra":true}"#, id: "n1")
+        try phone.register()
+        try phone.pull()
+        let before = try #require(try phone.row("n1"))
+        try phone.insert(try #require(try phone.note("n1")))
+        #expect(try phone.row("n1") == before)
+        #expect(try phone.pending().isEmpty)
+    }
+
+    @Test func equalIndependentLocalIncrementsStillMerge() throws {
+        let (_, phone, _) = try Scenarios.Editing.synced()
+        let peer = Database.Context(phone.database)
+        try phone.draftEdit(note: "n1") { $0.likes.rawValue += 1 }
+        var note = try #require(try peer.fetch(Note.self, id: "n1"))
+        note.likes.rawValue += 1
+        peer.insert(note)
+        try peer.save()
+        try phone.save()
+        #expect(try phone.note("n1")?.likes.rawValue == 2)
+    }
 }

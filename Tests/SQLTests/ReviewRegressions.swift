@@ -243,9 +243,7 @@ func reviewIssue(
         try phone.pull()
         try phone.insert(try #require(try phone.note("n1")))
         let pending = try phone.pending()
-        reviewIssue("MERGE-001") {
-            #expect(pending.isEmpty)
-        }
+        #expect(pending.isEmpty)
     }
 
     @Test func newUnknownFieldSurvivesTwoLocalSaves() throws {

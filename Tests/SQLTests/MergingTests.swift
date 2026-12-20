@@ -238,8 +238,8 @@ import Versioning
         let saved: NewerNote = try JSONBDecoder().decode(NewerNote.self, from: try #require(merged.value))
         #expect(saved.title == "Edited")
         #expect(saved.color == "red")
-        // The value still has the newer shape, so it keeps the newer schema.
-        #expect(merged.schema == stored.schema)
+        // This app cannot verify the newer schema against the edited bytes.
+        #expect(merged.schema == nil)
     }
 
     @Test func theirChangeToAPropertyTheAppDoesNotKnowWins() throws {

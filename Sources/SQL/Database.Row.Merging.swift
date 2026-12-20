@@ -54,6 +54,23 @@ extension Database.Row {
         return Status(ancestor: base == Self.tombstone ? nil : (base ?? theirs), value: value)
     }
 
+    /// Compare a local edit with its own checkout. A pair of independently edited rows
+    /// must still reach the merge strategy even when their encoded values are equal.
+    private static func unchanged(_ edited: Data, from ancestor: Data, using entry: Database.Schema) throws -> Bool {
+        let decoder = JSONBDecoder()
+        if try decoder.hasChangedScalar(ancestor, edited) { return false }
+        // Round-trip through the model to account for omitted nils and the server's
+        // spelling of numbers. An unreadable ancestor can still be replaced by the app.
+        guard let model = try? decoder.decode(entry.type, from: ancestor) else { return false }
+        let projected = try JSONBEncoder().encode(model)
+        if projected == edited { return true }
+        // Dynamic keyed containers can encode in different orders. Key permutations
+        // preserve JSONB length, and JSONRepresentation compares objects unordered.
+        guard projected.count == edited.count else { return false }
+        return try decoder.decode(JSONRepresentation.self, from: projected)
+            == decoder.decode(JSONRepresentation.self, from: edited)
+    }
+
     /// This stored row with `draft` saved over it, or nil when there is nothing to write.
     ///
     ///     let written: Database.Row? = try stored.merging(draft, using: schema)   // nil: nothing to write
@@ -90,6 +107,12 @@ extension Database.Row {
         // The version the app checked out.
         let ancestor: Data? = draft.base ?? draft.theirs
         let decoder: JSONBDecoder = JSONBDecoder()
+
+        if let ancestor, let edited = draft.value, ancestor != edited,
+           try Self.unchanged(edited, from: ancestor, using: entry) {
+            // An explicit resave can still resolve a failed server merge.
+            guard failure != nil, base != nil else { return nil }
+        }
 
         // Complete from the checkout, never from a peer's newer version. The three-way
         // merge can then distinguish an untouched field from a peer edit or deletion.

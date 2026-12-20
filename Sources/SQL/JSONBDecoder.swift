@@ -33,6 +33,42 @@ public struct JSONBDecoder {
         return try decoding.read(type, from: root, at: [])
     }
 
+    /// A common edit changes one scalar under the same key. Skip equal values by
+    /// their JSONB lengths. Leave reordered keys and noncanonical forms to the model.
+    func hasChangedScalar(_ original: Data, _ edited: Data) throws -> Bool {
+        try original.withUnsafeBytes { (lhs: UnsafeRawBufferPointer) in
+            try edited.withUnsafeBytes { (rhs: UnsafeRawBufferPointer) in
+                let a = JSONBDecoding(bytes: lhs.assumingMemoryBound(to: UInt8.self))
+                let b = JSONBDecoding(bytes: rhs.assumingMemoryBound(to: UInt8.self))
+                let left = try a.element(at: 0, end: lhs.count, codingPath: [])
+                let right = try b.element(at: 0, end: rhs.count, codingPath: [])
+                guard left.type == ElementType.object, right.type == ElementType.object else { return false }
+                var i = left.payload.lowerBound
+                var j = right.payload.lowerBound
+                while i < left.payload.upperBound, j < right.payload.upperBound {
+                    let key = try a.element(at: i, end: left.payload.upperBound, codingPath: [])
+                    let other = try b.element(at: j, end: right.payload.upperBound, codingPath: [])
+                    guard lhs[i..<key.payload.upperBound].elementsEqual(rhs[j..<other.payload.upperBound]) else { return false }
+                    i = key.payload.upperBound
+                    j = other.payload.upperBound
+                    let value = try a.element(at: i, end: left.payload.upperBound, codingPath: [])
+                    let next = try b.element(at: j, end: right.payload.upperBound, codingPath: [])
+                    if !lhs[i..<value.payload.upperBound].elementsEqual(rhs[j..<next.payload.upperBound]) {
+                        switch (value.type, next.type) {
+                        case (ElementType.int, ElementType.int), (ElementType.text, ElementType.text),
+                             (ElementType.true, ElementType.false), (ElementType.false, ElementType.true):
+                            return true
+                        default: return false
+                        }
+                    }
+                    i = value.payload.upperBound
+                    j = next.payload.upperBound
+                }
+                return false
+            }
+        }
+    }
+
     /// Only the preservation pass needs identities. Ask the decoded elements themselves,
     /// so renamed CodingKeys and computed IDs work without assuming a JSON key named "id".
     typealias Identities = [[String]: [Int: AnyHashable]]
