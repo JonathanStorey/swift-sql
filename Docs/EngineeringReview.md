@@ -82,6 +82,14 @@ SYNC-008 remains open for the developer-controlled server transaction API. No to
 
 **Design direction for SYNC-001 through SYNC-006.** Keep Swift SQL’s `base`, `ours` and `theirs` model. Leave upload tracking to the developer’s sync server or its adapter. No `sent` or `attempt` columns are planned. The six regressions remain open until the [protocol behavior](#bytes-cannot-tell-whether-an-upload-was-acknowledged) is implemented and tested.
 
+### Sync provider acceptance tests (#41)
+
+[SyncProviderTests.swift](../Tests/SQLTests/SyncProviderTests.swift) exercises six schedules. Four pass today. A tag-only reply confirms the submitted snapshot while a later edit stays pending. Duplicate replies preserve a later edit. A pull picks up a simulated server normalization before pushing a separate body edit. Reopening the database after losing a successful reply converges without another upload when there is no further edit.
+
+Two schedules fail. Reversing two successful replies restores the older tag and document before another pull. After an accepted increment and lost reply, reopening and incrementing again before pulling leaves both sides at 3 instead of 2. The restart tests close and reopen a file, without simulating an abrupt process kill. SYNC-010 extends SYNC-002 across a restart.
+
+Both full debug runs (SQLite 3.45.3 and 3.51.3) passed with **20 known assertions**. Run `SQL_REVIEW_STRICT=1 swift test --filter SyncProviderTests` to expose the two failures. These tests describe the behavior a provider should deliver. They add no upload storage to Swift SQL.
+
 ### Reproduced failures
 
 | ID | Observation | Test | Status | Resolution PR |
@@ -108,6 +116,8 @@ SYNC-008 remains open for the developer-controlled server transaction API. No to
 | SYNC-006 | A refusal blocks a corrected revision | `lateRefusalAppliesOnlyToRejectedRevision` | Reproduced | — |
 | SYNC-007 | Counting converts a download to a confirmation | `inboxReadCannotTurnDownloadIntoConfirmation` | Fixed | [#39](https://github.com/JonathanStorey/swift-sql/pull/39) |
 | SYNC-008 | A commit erases a concurrently staged cursor | `saveCannotEraseATokenStagedDuringCommit` | Open · server transaction design | — |
+| SYNC-009 | Reversed confirmations restore an older version | `reversedRepliesKeepLastAcceptedVersion` | Reproduced | — |
+| SYNC-010 | A lost reply and another increment across restart produce 3 | `reopenAfterLostReply(editAgain: true)` | Reproduced | — |
 
 ### Public API decisions
 
