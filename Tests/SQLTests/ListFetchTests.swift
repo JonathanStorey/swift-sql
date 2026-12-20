@@ -372,10 +372,22 @@ import Versioning
             }
         }
         let first: [Int] = try context.fetch(Item.self, sortedBy: byTitle).map(\.id)
-        // The shape's second fetch, while a save holds the writer: it reads without waiting, and builds nothing.
-        let second: [Int] = try database.connection.withLock { (_: inout Database.Connection) throws -> [Int] in
-            try context.fetch(Item.self, sortedBy: byTitle).map(\.id)
+        // The shape's second fetch, while another thread holds the writer as a save does: it reads without waiting,
+        // and builds nothing.
+        let holding: DispatchSemaphore = DispatchSemaphore(value: 0)
+        let release: DispatchSemaphore = DispatchSemaphore(value: 0)
+        let finished: DispatchSemaphore = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            database.connection.withLock { (_: inout Database.Connection) -> Void in
+                holding.signal()
+                _ = release.wait(timeout: .now() + 5)
+            }
+            finished.signal()
         }
+        #expect(holding.wait(timeout: .now() + 5) == .success)
+        let second: [Int] = try context.fetch(Item.self, sortedBy: byTitle).map(\.id)
+        release.signal()
+        #expect(finished.wait(timeout: .now() + 5) == .success)
         #expect(second == first)
         #expect(built() == 0)
         // The next fetch finds the writer free, and builds it.
