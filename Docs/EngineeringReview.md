@@ -1,0 +1,297 @@
+# swift-sql engineering review
+
+[JonathanStorey/swift-sql at 7e79099](https://github.com/JonathanStorey/swift-sql/tree/7e79099a7d789fe42aece76cb7509a77967b0ba4) · Swift 6.2.3 · Linux x86-64 · SQLite 3.45.3 and 3.51.3
+
+**Release recommendation** — Keep the SQLite and JSONB architecture. Fix row identity and context semantics before trusting local storage with irreplaceable data. Keep the sync adapter internal until it can track the history of each upload. The most important failures silently return plausible data, so a successful save or a quiet sync loop is insufficient evidence of correctness.
+
+| Priority | Failure | First change |
+|---|---|---|
+| P0 · public | Two distinct keys overwrite one row. A saved row can become reachable under the wrong key. | Introduce a lossless key codec and audit existing files. |
+| P0 · public | An unchanged draft can restore a deletion. A count can change which fields survive a save. | Keep an immutable edit origin. Share one merge decision between read and save. |
+| P0 · sync | A read can discard a download and advance the token. A concurrent token can disappear. | Give each incoming page its own immutable batch and transaction. |
+| P0 · sync | Delayed confirmations, refusals and lost replies lose edits, restore deleted records or miscount independent changes. | Persist the sent revision and track the server's acknowledgement of that operation. |
+| P0 · sync | A future field survives one merge and vanishes on the next edit. | Validate the final merged document before stamping its schema. |
+| P1 | Registration can silently stop working. Some accepted predicates disagree with Swift. The public JSONB codec can round or emit invalid data. | Separate schema knowledge from pending work. Tighten translation and codec checks. |
+
+P0 means a release blocker for the affected use. P1 means a correctness issue to address before promising those semantics. The sync findings use internal APIs through the repository's own test adapter. A normal package client can encounter the public findings without any server.
+
+## Progress tracker
+
+The tables track work against the original review below. Keep IDs stable. When resolving a finding, retain the regression test, remove the corresponding `reviewIssue` wrapper and update its row with the decision, verification and PR link. For a policy decision, agree on the contract first and test the chosen behavior. Keep benchmark results with the relevant change.
+
+[ReviewRegressions.swift](../Tests/SQLTests/ReviewRegressions.swift) contains 29 cases. At baseline, 22 reproduce bugs, four exercise proposed contracts and three are passing controls. There are 30 individual expected assertion failures. Each `reviewIssue` wraps one assertion with Swift Testing's non-intermittent `withKnownIssue`. An unexpected pass requires attention. Thrown setup and database errors still fail the run.
+
+```sh
+# Normal CI behavior
+swift test --filter ReviewRegressions
+
+# Surface all outstanding expectations as ordinary failures
+SQL_REVIEW_STRICT=1 swift test --filter ReviewRegressions
+
+# Focus on one case while developing a fix
+SQL_REVIEW_STRICT=1 swift test --filter adjacentUnsignedIDsRemainDistinct
+```
+
+### Reproduced failures
+
+| ID | Observation | Test | Status | Resolution PR |
+|---|---|---|---|---|
+| CTX-001 | Counting changes how a held edit saves | `countingDoesNotChangeWhatAHeldEditSaves` | Reproduced | — |
+| CTX-002 | Unchanged draft restores a deleted row | `untouchedDraftDoesNotRestoreDeletedRow` | Reproduced | — |
+| JSON-001 | Integral decimal token loses precision | `wideIntegralFloatingTokenIsExact` | Reproduced | — |
+| JSON-002 | Interleaved container writes produce invalid JSONB | `outOfOrderContainerMustThrowOrYieldValidJSONB` | Reproduced | — |
+| MERGE-001 | Reordered keys create a spurious upload | `reorderedServerFieldsDoNotInventLocalChanges` | Reproduced | — |
+| MERGE-002 | A new unknown field disappears on the second save | `newUnknownFieldSurvivesTwoLocalSaves` | Reproduced | — |
+| REG-001 | Rollback forgets prior registrations | `registrationSurvivesUnrelatedSaveFailure` | Reproduced | — |
+| REG-002 | Another writer can strand a pending merge | `anotherConnectionCannotStrandAMerge` | Reproduced | — |
+| SQL-001 | Adjacent unsigned IDs collide | `adjacentUnsignedIDsRemainDistinct` | Reproduced | — |
+| SQL-002 | Embedded zero truncates a key | `embeddedZeroDoesNotChangeID` | Reproduced | — |
+| SQL-003 | Envelope and document IDs disagree | `remoteEnvelopeAndDecodedIDAgree` | Reproduced | — |
+| SQL-004 | Decimal field equality rounds distinct numbers | `decimalColumnsCompareExactly` | Reproduced | — |
+| SQL-005 | Two failed unwraps compare equal | `twoMissingUnwrapsDoNotCompareEqual` | Reproduced | — |
+| SQL-006 | Array equality ignores Swift string equivalence | `arrayEqualityUsesSwiftStringSemantics` | Reproduced | — |
+| SYNC-001 | Equal independent increments collapse | `independentEqualIncrementsBothCount` | Reproduced | — |
+| SYNC-002 | A lost acknowledgement duplicates an increment | `lostAnswerFollowedByAnotherIncrementCountsOnceEach` | Reproduced | — |
+| SYNC-003 | Deletion during the first upload is lost | `deleteDuringFirstUploadStaysDeleted` | Reproduced | — |
+| SYNC-004 | Reverting during upload loses the undo | `undoDuringUploadSurvivesConfirmation` | Reproduced | — |
+| SYNC-005 | A delayed receipt reverses a newer pull | `oldConfirmationCannotUndoANewerPull` | Reproduced | — |
+| SYNC-006 | A refusal blocks a corrected revision | `lateRefusalAppliesOnlyToRejectedRevision` | Reproduced | — |
+| SYNC-007 | Counting converts a download to a confirmation | `inboxReadCannotTurnDownloadIntoConfirmation` | Reproduced | — |
+| SYNC-008 | A commit erases a concurrently staged cursor | `saveCannotEraseATokenStagedDuringCommit` | Reproduced | — |
+
+### Proposed contracts awaiting a decision
+
+These cases express candidate guarantees. Current behavior is documented or the contract needs clarification.
+
+| ID | Observation | Test | Status | Resolution PR |
+|---|---|---|---|---|
+| API-001 | First insertion of a held value overwrites a peer edit | `firstInsertOfPreviouslyFetchedValuePreservesPeerEdit` | Decision needed | — |
+| API-002 | An edit drops unknown nested properties | `editingNamePreservesUnknownNestedField` | Decision needed | — |
+| API-003 | Invalid rows can consume a full page | `invalidFirstRowDoesNotStarveReadablePage` | Decision needed | — |
+| API-004 | Context reads survive writer closure | `existingContextRejectsReadsAfterDatabaseClose` | Decision needed | — |
+
+### Follow-up work
+
+| ID | Work item | Status | Resolution PR |
+|---|---|---|---|
+| TEST-001 | Make random full sync reachable and check preservation of intent | Confirmed by inspection | — |
+| PERF-001 | Compare separate merge and upload indexes on real file workloads | Synthetic trial complete | — |
+| PERF-002 | Measure writer lock duration and peak memory with bounded batches | Proposed | — |
+| PERF-003 | Evaluate smaller draft tables and avoid unnecessary indexes | Proposed | — |
+| PERF-004 | Bound statement caches and measure query and index pressure | Proposed | — |
+| PERF-005 | Compare physical layouts for different key widths | Proposed | — |
+| DESIGN-001 | Define stable type names, enforce row invariants and plan migrations | Proposed | — |
+| DESIGN-002 | Isolate the sync adapter and expose actionable conflicts | Proposed | — |
+| DESIGN-003 | Review collation rebuilds, index replacement and recovery after commit | Inspection needed | — |
+| DESIGN-004 | Check decoder ownership and retained containers | Inspection needed | — |
+| DESIGN-005 | Check recoverable setup errors, runtime capabilities and public client examples | Proposed | — |
+
+## Baseline review
+
+### Evidence and scope
+
+The baseline covers the SQL target, C bridge, package and CI configuration, tests and relevant parts of the pinned `swift-versioning` dependency. Source links point to the reviewed revision so they remain useful after fixes.
+
+| Run | Result |
+|---|---|
+| Existing debug suite, each SQLite runtime | 255 passed and 11 opt-in benchmarks skipped. Swift Testing reports 266 including skips. |
+| Existing release runs on 3.45.3 | All 11 benchmarks passed twice and all 54 scenario tests passed with benchmarking enabled. A separate run isolated `listPerson`. |
+| Additional targeted cases, each SQLite runtime | The same 26 of 29 cases failed and the three controls passed. Some cases test a proposed policy or different symptoms of the same defect. |
+| Random convergence with the draw changed to `0..<11` in a scratch copy | Both tests passed across their existing 20 seeds. Their final-state assertions still miss lost or duplicated operations. |
+
+The original review used 3.45.3 headers and switched the runtime library to 3.51.3 for the second debug run, exercising `jsonb_each`. Darwin-specific comparators, Apple hardware, power loss and a live server were outside the scope of the review.
+
+## 1. Row identity and table design
+
+### Distinct IDs can target the same row
+
+**Reproduced through the public API · SQL-001 and SQL-002.** Inserting `UInt64.max - 1` and `UInt64.max` left a count of one. Fetching the smaller ID returned the larger document. Saving a note whose ID was `"a\0b"` made lookup by that ID return nil. Lookup by `"a"` returned the full note.
+
+The SQL table uses `ANY PRIMARY KEY` in a `STRICT` table. That preserves a bound value's storage class, but the conversion to `Double` has already rounded adjacent numbers that exceed `Int64`. For strings the bind supplies a length, then `rowID` uses a null-terminated C string when enumerating drafts for save. The key changes between draft and durable storage. See [Database.Rows L131–141](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Rows.swift#L131-L141), [Database.Rows L385–428](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Rows.swift#L385-L428) and [Database.Rows L444–458](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Rows.swift#L444-L458).
+
+* Continue using SQLite INTEGER for signed 64-bit IDs and the UUID fast path where the mapping is reversible. Use a tagged, lossless representation for other numeric and composite IDs, or reject unsupported IDs before mutating a draft. Encode composite objects deterministically, including key order. Define whether equivalent Unicode spellings represent the same ID.
+* Use explicit UTF-8 lengths on both read and write. Apply the same rule to zones, which currently bind with `-1` in [Database.Save L158–160](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Save.swift#L158-L160) and [Database.Listing L339–346](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Listing.swift#L339-L346).
+* Audit existing files by comparing the physical key with the ID decoded through the registered type. Detect collisions before rekeying, then migrate in a transaction with a backup. An overwritten document cannot be reconstructed from the remaining row alone.
+* **Also reproduced · SQL-003.** A download addressed to `n1` with body ID `other` returned a typed note identified as `other` from a lookup for `n1`. Verify envelope identity at ingestion when the type is known, otherwise at registration. Quarantine mismatches and keep the original payload for diagnosis. A type-specific ID extractor handles computed IDs and custom coding keys. See [Database.Context L427–430](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Context.swift#L427-L430) and [Database.Row.Merging L197–220](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Row.Merging.swift#L197-L220).
+
+### Keep the three documents and narrow their meaning
+
+The compact, per-type table is a reasonable starting point. Most synchronized rows need one document. An edited row needs the acknowledged version until the server accepts the edit. A diverged row sometimes needs a third version. The current `Row` serves durable storage, app drafts, downloads, receipts and refusals. The meaning of almost every nullable column changes across those roles. See [Database.Row L5–60](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Row.swift#L5-L60) and [Database.Save L57–130](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Save.swift#L57-L130).
+
+| Durable field | Meaning to enforce |
+|---|---|
+| `theirs` and `tag` | Latest accepted server representation and its opaque version. Represent a known server deletion separately from no server history. |
+| `ours` | Current local intent, including deletion. Clear only when that intent is accounted for. |
+| `base` | Ancestor shared by the two diverged versions. Preserve across subsequent downloads until resolution. Give an absent ancestor an explicit representation. |
+| `schema` | Proof that the final visible bytes are fully understood by the given codec. Track partial readability separately. |
+| `failure` | A reason, the side and revision it belongs to, and a resolution path. Preserve unknown future codes. |
+| `modified` and revision | Time for display or scheduling. Use a monotonically increasing local revision to match work. Millisecond timestamps can tie or move backwards. |
+
+Use separate representations for a local draft, an incoming event and a durable upload attempt. They can share a SQL connection and encoding helpers. For the durable table, start with constraints such as `CHECK(base IS NULL OR ours IS NOT NULL)`, `CHECK(theirs IS NULL OR tag IS NOT NULL)` and a 16-byte check for a non-null schema. Validate migration fixtures before enforcing them. Reserve top-level JSON null explicitly or encode deletion outside the document. The current `x'00'` is also valid JSONB null. Draft tables do not need the pending-upload index.
+
+**Other risks found by inspection.** Table names lose the module prefix and can change with refactoring. SQLite folds ASCII case in identifiers. Distinct Swift types can therefore share storage, while `schemas.values.first` picks a type by table name. Typed names also bypass the reserved-prefix validation used by downloads. A name starting with `_` is excluded from pending enumeration. Introduce a stable persisted type ID, explicit aliases for renames and a one-to-one registry that rejects ambiguous names. Keep internal SQL names independent of model names. See [Database.Rows L11–19](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Rows.swift#L11-L19), [Database.Rows L312–324](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Rows.swift#L312-L324), [Database.Rows L365–377](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Rows.swift#L365-L377) and [Database.Save L61–67](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Save.swift#L61-L67).
+
+## 2. Contexts, merging and reconciliation
+
+### Saving a draft depends on intervening reads
+
+**Reproduced · CTX-001 and CTX-002.** The following pairs use two public contexts on one database.
+
+| Sequence | Without an intervening count | With `editor.fetchCount` |
+|---|---|---|
+| Editor inserts the existing value unchanged. Peer removes the unsynced row. Editor saves. | Deleted row reappears. | Row stays deleted. |
+| Editor drafts a title. Peer saves a new body. Editor changes the title again on the held struct, reinserts and saves. The count runs just before the second insert. | Peer's body survives. | Old body overwrites the peer's body. |
+
+When the row is missing, [Database.Rows L275–294](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Rows.swift#L275-L294) treats the draft as fresh and drops its ancestor. A read instead synthesizes an empty row and runs the merge. Separately, [Database.Context L337–385](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Context.swift#L337-L385) mutates the draft's `base` and `ours` while fetching, even for a badge count. [Database.Context L390–405](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Context.swift#L390-L405) then replaces `ours` with a struct the caller still holds from an older version. The diff now misidentifies an old field as an intentional reversal.
+
+Run the same transition for a physically absent row and a tombstone, preserving the difference between an unchanged draft and a deliberate edit that should restore a row. Keep the original bytes and the caller's proposed value immutable across reads. Cache a derived preview against a container revision. When editing a preview, let the caller pass its revision explicitly.
+
+**Related design gap · API-001.** A peer change between a clean fetch and the first insert is lost because the first insert captures the latest row as the base. This follows the first-touch rule. Offer a revision-bearing checkout or `edit` closure for read-modify-write and document `insert` as a blind upsert. Do not retain every fetched record indefinitely.
+
+### One incoming page needs one owner
+
+**Reproduced · SYNC-007 and SYNC-008.** Staging a new title and token, counting notes on the inbox and then saving kept the old title and advanced the token. The count rebased an incoming draft and populated `ours`. A row with `ours` and a tag is interpreted as an upload confirmation. That combination can permanently skip a download. See [Database.Context L342–385](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Context.swift#L342-L385) and [Database.Save L80–99](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Save.swift#L80-L99).
+
+A separate test paused the SQLite commit using a hook, staged token 2 from another thread, finished the save of token 1 and saved again. The persisted token was still 1. The snapshot and unconditional clearing use separate holds of the token lock while `insert(token:)` does not acquire the drafts lock. A `Sendable` context protects memory here but loses a logical update. See [Database.Save L43–51](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Save.swift#L43-L51), [Database.Save L174–176](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Save.swift#L174-L176) and [Database.Context L466–472](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Context.swift#L466-L472).
+
+Give the adapter an immutable `SyncPage` containing typed events, zone, expected prior cursor and next cursor. The writer should check that the persisted cursor still matches, apply the whole page and advance it atomically. Reject stale pages. If retaining mutable staging, rotate the batch under one lock, preserve later additions and merge failures back without replacing newer work. Restrict typed read and rebase operations to app contexts.
+
+### Bytes cannot tell whether an upload was acknowledged
+
+**Reproduced using the repository's TestDevice and TestServer · SYNC-001 through SYNC-006.** These are controlled schedules with no network timing assumptions.
+
+| Schedule | Observed result | Why it matters |
+|---|---|---|
+| Two devices independently go from 0 to 1 like and save before syncing. | Server ends at **1**. The +1 and +2 control correctly gives 3. | The equality shortcut treats an independent edit as an echo. |
+| One device sends +1, loses the reply, then adds another +1 before pulling. | Server ends at **3**. | The merge counts the already accepted increment again. |
+| Delete a new note while its first upload is awaiting confirmation. | The next sync restores it. | Removing the last local row discards the pending deletion. |
+| Revert an edit to its original value during upload. | The sent edit wins. | `ours` cleared against the old server value before the reply arrived. |
+| Pull a newer server version, then deliver an old confirmation. | Server has `later`, device stays at `sent` even after another sync. | The old confirmation rewrites `theirs` and `tag` behind an advanced cursor. |
+| Correct the body before a refusal for the earlier body arrives. | The correction stays blocked. | The refusal is associated only with the record ID. |
+
+The receipt path unconditionally advances server state on the stored row, and the download path treats matching bytes as an acknowledgement. Removing the equality shortcut alone would double-apply legitimate echoes. See [Database.Rows L289–294](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Rows.swift#L289-L294), [Database.Save L80–129](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Save.swift#L80-L129), [Database.Context L443–464](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Context.swift#L443-L464) and the fixture's additive rule in [TestServer L7–16](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Tests/SQLTests/Scenarios/TestServer.swift#L7-L16).
+
+Persist an upload attempt **before sending**, with an operation ID, record key, local revision, expected server tag, sent document or deletion, and enough history to rebase subsequent edits. Retain deletion intent until outstanding creates resolve. Apply a response only to its matching attempt. On acceptance, advance the acknowledged ancestor if still applicable, then compare the current desired value with the accepted value. A delayed refusal for an obsolete revision must leave its replacement eligible. Treat tags as opaque and never order them lexically.
+
+For exact additive semantics, the server needs to return operation identity in the feed, support idempotent replay with a way to learn the result, or store mergeable per-device counters with stable identities. Without causal evidence, two equal independent increments and one lost acknowledgement can be indistinguishable. Define a conflict or a weaker guarantee for such backends. Serializing the sync loop reduces races but cannot resolve a lost acknowledgement across a crash.
+
+### Field preservation must survive more than one save
+
+**Reproduced · MERGE-001, MERGE-002 and API-002.** While a title draft was open, the server added `color`. The first merge retained the key. Editing the title a second time removed `color` from the server. The carry-forward check sees only the old ancestor. When `carried` is false, the code stamps the merged bytes with the draft's schema after checking only decodability. Swift decodes successfully while ignoring the new key. The next save skips carry-forward. See [Database.Row.Merging L96–117](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Row.Merging.swift#L96-L117) and [Database.Row.Merging L149–168](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Row.Merging.swift#L149-L168).
+
+Recheck the **result** of every nontrivial merge. Leave its schema unstamped whenever coverage is uncertain. Preserve changes as a patch of known fields applied to the original document, using the existing type rules for identified arrays and sets. Define removal semantics separately for missing optionals, explicit nulls and deleted array elements. For unsupported nested shapes, preserve the raw document and surface a conflict rather than dropping information. Editing a contact's name currently removes an unknown nested ZIP code, consistent with the documented top-level-only limitation. The count-based key coverage check also permits rereads to mask unknown keys. Track unique offsets per object during validation. See [JSONBDecoder L36–59](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/JSONBDecoder.swift#L36-L59) and [JSONBDecoder L506–520](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/JSONBDecoder.swift#L506-L520).
+
+An unchanged document with reordered server keys also became pending just by reading and reinserting it. Byte equality is a useful fast path. On unequal bytes, compare the model's intended delta against its decoded origin, preserving unknown fields and allowing independent equal deltas to reach `Mergeable`. Do not sort every payload on every read to address this.
+
+### Registration is not durable evidence of settlement
+
+**Reproduced · REG-001 and REG-002.** A failed save clears every previously registered schema. A later download left an unrelated pending merge excluded from upload. In a file shared by two database instances, the unregistered writer staged a merge. The registered instance could show the merged note, but calling `register` again and syncing left the server unchanged. Its cached registration returned early. See [Database.Rows L68–80](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Rows.swift#L68-L80), [Database.Schemas L50–71](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Schemas.swift#L50-L71) and [Database.Listing L291–310](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Listing.swift#L291-L310).
+
+Keep type metadata independent of work completion. On rollback discard only provisional registrations or restore the previous map. Track pending work durably per table and schema generation. Check it when another connection changes the file and drain eligible work before upload. A blocked record should have a visible reason. A valid, unstamped document with additional fields should not require a fresh full validation at every launch.
+
+### Where each operation should run
+
+| Location | Responsibility |
+|---|---|
+| Swift, pure transition function | Accept stored state and one explicit event. Compute next state, conflict and required effects. Reuse the existing versioning strategies. Keep local edit-versus-delete policy distinct from remote edit-versus-delete policy. |
+| Context | Own edit origins, user changes and cached previews. Point, list and count consume the same projection. Reads leave user intent intact. |
+| SQLite writer | Re-read the authoritative revision, apply the decision, persist document, operation metadata, failures and cursor together. Only committed state becomes visible to other contexts. |
+| Sync adapter | Network, bounded batches, retries, operation identity and server-specific version checks. No network operation should hold a database lock. |
+| Background reconciliation | Process previously unknown types and migrations in bounded batches. Never send unresolved rows. Let a reader preview a pending merge without silently marking it resolved. |
+
+Start with one transactional writer. If profiling shows that Swift decoding and merging hold it too long, compute from a snapshot outside the write lock and apply with an expected revision check. Recompute on mismatch. Keep SQL responsible for selection, joins, constraints and atomicity. Avoid reimplementing Swift custom merge rules in triggers.
+
+## 3. SQL, predicates and JSONB
+
+Keep the numbered bindings, explicit database qualifiers, `NOT EXISTS` checks before applying filters, and deterministic ID tie-breaker for sorted pages. The expression-index approach has a measurable benefit. The main correctness risk is promising exact Swift evaluation for more expressions than the translator can implement.
+
+| Reproduction | Cause and recommended change |
+|---|---|
+| Two unequal `Decimal` fields, `100000000000000000001` and `100000000000000000002`, compared equal. SQL-004. | [PredicateSQL L246–272](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/PredicateSQL.swift#L246-L272) selects exact comparison only when a number is constant. Stored-versus-stored equality falls through to `->>` and rounding. Use original numeric tokens on both sides and explicit optional/null handling. Reject computed decimal operands if exact text cannot be obtained. |
+| `$0.due! == $0.due!` selected all five items. Swift accepted three. SQL-005. | SQL `NULL IS NULL` succeeds when both evaluations should fail. Track evaluation failure separately from legitimate optional nil. Emit presence guards for mandatory equality or refuse that expression. See [PredicateSQL L251–272](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/PredicateSQL.swift#L251-L272) and [PredicateSQL L830–859](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/PredicateSQL.swift#L830-L859). |
+| An array containing an NFD spelling of “café” failed to match an NFC search array. Swift matched it. SQL-006. | Container equality compares rendered JSON text. Collation at a scalar string does not fix nested values, key order or custom `Equatable`. Restrict the exact subset, or apply an explicit Swift residual filter before limiting. See [PredicateSQL L265–272](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/PredicateSQL.swift#L265-L272). |
+| A sorted unreadable record A precedes readable B. An unrestricted query returns B. Limit one returns an empty page. API-003. | SQL limits candidates before `try?` discards decoding failures, including inside the container arm. Counts intentionally include unreadable values. Define candidate versus readable semantics. For readable pages, continue scanning within one snapshot or maintain validated eligibility. Skipping every failed row would hide readable conflicts. See [Database.Listing L184–195](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Listing.swift#L184-L195), [Database.Listing L237–260](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Listing.swift#L237-L260) and [ListFetchTests L347–359](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Tests/SQLTests/ListFetchTests.swift#L347-L359). |
+| SQLite's JSONB for `9007199254740993.0` decoded to `9007199254740992` as `Int64`. JSON-001. | [JSONBDecoder L181–186](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/JSONBDecoder.swift#L181-L186) checks integer exactness after rounding to `Double`. Parse decimal digits and exponent with checked scaling, or reject ambiguous input. Add boundary cases around fractions, hexadecimal tokens and integer limits. |
+| An interleaved custom `Encodable` completed but SQLite rejected the emitted JSONB. JSON-002. | Nonthrowing nested container methods suppress `prepare` errors and proceed. Latch the first encoding error and throw before returning data. Test all nested and super-encoder paths with `json_valid(blob, 8)`. See [JSONBEncoder L298–323](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/JSONBEncoder.swift#L298-L323) and [JSONBEncoder L373–388](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/JSONBEncoder.swift#L373-L388). |
+
+**Additional implementation risks from inspection**
+
+* **Statement growth.** Every SQL string is retained for the connection's lifetime. Dictionary keys and indices become SQL path literals, so a search over many keys creates many statements even with numbered constants. The six-index ceiling does not bound statement or index-request memory. Use a cost-limited LRU with finalization on eviction and bind dynamic paths where no expression index can be reused. Track prepare counts and memory. See [Database.Rows L336–350](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Rows.swift#L336-L350), [PredicateSQL L332–341](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/PredicateSQL.swift#L332-L341) and [Database.Indexes L31–41](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Indexes.swift#L31-L41).
+* **Index correctness and blocking.** A try-lock avoids waiting for the local writer, but successful acquisition performs DDL on the caller's path. Another connection can still hold a SQLite lock. A failed `CREATE INDEX` is recorded as settled, and an earlier drop may already have committed. Make replacement atomic, record errors, retry transient failures and prefer a maintenance queue. A failed collation rebuild should prevent use of stale text indexes. Store collation and format versions separately. See [Database.Indexes L61–76](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Indexes.swift#L61-L76) and [Database L93–114](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.swift#L93-L114).
+* **Recovery boundaries.** A throwing `drafts.removeAll()` after durable commit gives the caller an ambiguous failure. Replaying a partially cleared batch could repeat a non-idempotent merge. Swap out the committed batch atomically in memory, track its identity and separate cleanup from commit success. The draft snapshot also commits on error with journaling off. Make derived caches disposable and rebuild them on failure. See [Database.Save L164–177](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Save.swift#L164-L177), [Database.Rows L297–309](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Rows.swift#L297-L309) and [Database.Listing L16–38](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Listing.swift#L16-L38).
+* **Decoder lifetime.** The in-place decoder stores a borrowed pointer in a reference type. Review custom `Decodable` implementations that retain a keyed container or nested decoder. Give escaping state owned storage or invalidate all borrowed access when decoding returns. Add a lifetime test for the public decoder and the SQLite stepping path. See [JSONBDecoder L21–33](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/JSONBDecoder.swift#L21-L33), [JSONBDecoder L69–75](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/JSONBDecoder.swift#L69-L75) and [Database.Listing L241–251](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Listing.swift#L241-L251).
+
+## 4. Public surface
+
+1. **Keep `Row` internal.** I type-checked a client importing `SQL` normally and confirmed `fetchPending` and `fetchToken` are inaccessible. The public context documentation shows an adapter clients cannot implement. If sync is intended for consumers, add a dedicated adapter interface with opaque record IDs, versions, batches, pending operations and explicit acknowledgement or rejection. Otherwise move the adapter example to internal docs. See [Database.Context L22–34](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Context.swift#L22-L34), [Database.Context L414–472](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Context.swift#L414-L472) and [Database.Listing L296–345](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Listing.swift#L296-L345).
+2. **Offer recoverable mutation and setup errors.** Opening or attaching a reader, reading a busy file, encoding a nonfinite number and failing schema inference can terminate the process. Add throwing creation and mutation entry points, plus a supported-model contract. Preserve convenience calls during migration. Keep the SQLite error code but also supply operation, record ID and the failed stage where available. See [Database.Context L79–101](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Context.swift#L79-L101), [Database.Context L171–182](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Context.swift#L171-L182), [Database.Context L390–410](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Context.swift#L390-L410) and [Database.Schemas L56–66](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Schemas.swift#L56-L66).
+3. **Make conflicts actionable.** `fetch` returning nil combines missing, deleted and unreadable. Add an opt-in detailed lookup and a way to list unresolved failures and resolve one by ID and revision. `localMergeConflict` is documented as concurrent property edits, but ordinary field conflicts favor the draft. Delete-versus-edit is the primary thrown case. Update the documentation and cover the actual policy. See [Database.Failure L7–17](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Failure.swift#L7-L17) and [Database.Row.Merging L125–145](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Row.Merging.swift#L125-L145).
+4. **Clarify lifetime and concurrency.** A held `mainContext` can outlive its `unowned` database and trap. A separately retained context still returned a note after `close()` in API-004. Define whether close is writer-only. Prefer a shared storage owner with a closed flag for all contexts. Stage page-level operations atomically, since method-level locks alone cannot isolate multiple workflows on a shared context. See [Database.Context L36–45](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Context.swift#L36-L45), [Database.Context L106–120](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Context.swift#L106-L120) and [Database L146–164](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.swift#L146-L164).
+5. **Document the runtime boundary.** Check the actual SQLite version and JSONB capability when opening a store. Validate WAL activation for file-backed stores and document `synchronous=NORMAL` durability on power failure. A shared in-memory database lacks WAL and may wait on a writer. Use a public-client compilation test on Linux and macOS to keep the examples honest.
+
+## 5. Performance evidence and next trials
+
+### Existing release benchmarks
+
+The host had a two-CPU quota. Some full-suite work overlapped local compilation. The page run and final SQL trial ran separately. Treat timings as local indications. The checked-in harness often takes the best of five and times a cold operation just once. It does not establish production tail latency. See [Benchmarks L424–458](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Tests/SQLTests/Benchmarks.swift#L424-L458), [Benchmarks L518–562](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Tests/SQLTests/Benchmarks.swift#L518-L562) and [Benchmarks L645–657](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Tests/SQLTests/Benchmarks.swift#L645-L657).
+
+| Operation | Observed here | Implication |
+|---|---|---|
+| File, 10,000 people, age filter and 50 rows sorted by name | Isolated scan 2.391 ms, first request 2.684 ms, second including index build 14.614 ms, warm 0.155 ms, warm with 50 drafts 0.198 ms | Retain expression indexes. The second synchronous request is expensive. Across three runs the build request ranged from 14.6 to 24.3 ms. |
+| Count older people versus listing and counting | 0.950 ms versus 11.144 ms in the isolated run | Keep the SQL count, with an explicit visibility contract. |
+| File, 1,000 new people | Second full run, staging 7.25 µs per row, batched save 4.07 µs per row, individual insert and save 35.99 µs per row | Favor batching. The first two figures are separate best times. |
+| Registration, 10,000 rows | Settled pass 0.67–0.83 ms. Estimated full reconciliation 5.67–8.76 µs per row across two runs | Keep the cheap settled path. Measure dirty work and peak memory separately. |
+| Person encoding and decoding | Second run, JSONB 1.69 and 1.79 µs versus Foundation JSON 3.66 and 4.43 µs | Keep the direct codec while strengthening its tests. |
+
+In the isolated page run, the extra cost of building the index was about 12.2 ms over scanning. Each warm page saved about 2.24 ms. It would take roughly six **further** similar pages to recover that cost, before write overhead or reuse on later launches. Replace the fixed second-use rule with an optional prewarm API or budgeted background build informed by observed reuse. In [Benchmarks L541–551](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Tests/SQLTests/Benchmarks.swift#L541-L551), the “page index” write measurement also follows creation of an age index, while the earlier comparison uses filler indexes. Test equivalent fresh files with exactly 0, 1, 3 and 6 real indexes.
+
+### Measured trial — separate merge work from upload work
+
+The current partial index covers all rows with `ours`. Each new container data version can trigger a scan of those rows to discover whether any need merging. A large backlog of ordinary offline edits makes even a zero-result scan expensive. See [Database.Rows L131–139](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Rows.swift#L131-L139), [Database.Context L337–354](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Context.swift#L337-L354), [Database.Listing L70–86](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Listing.swift#L70-L86) and [Database.Listing L306–319](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Listing.swift#L306-L319).
+
+The experiment replaced the existing pending index in a synthetic table with the following pair, keeping both SELECT statements unchanged.
+
+```sql
+CREATE INDEX ready ON t(modified)
+ WHERE ours IS NOT NULL AND base IS NULL AND failure IS NULL;
+CREATE INDEX waiting ON t(id)
+ WHERE ours IS NOT NULL AND base IS NOT NULL AND failure IS NULL;
+```
+
+A standalone C experiment used 100,000 synthetic in-memory records, three warm-ups and 31 measurements per variant. It checks row counts and reports query plans, VM steps, median and p95. Times below are medians on 3.45.3. The VM step counts were identical on 3.51.3.
+
+| Workload | Current | Split indexes | VM steps, current → split |
+|---|---:|---:|---:|
+| Find zero merges among 1,000 edits | 42.86 µs | 0.16 µs | 4,007 → 7 |
+| Find zero merges among 100,000 edits | 5,629 µs | 0.15 µs | 400,007 → 7 |
+| Find 100 merges among 100,000 edits, 50,000 blocked | 5,080 µs | 12.42 µs | 401,107 → 1,107 |
+| Fetch 400 uploads behind the same blocked backlog | 2,535 µs | 45.97 µs | 207,008 → 4,808 |
+| Rewrite timestamps on 1,000 eligible rows in a fully edited table | 755 µs | 839 µs | 31,014 → 45,015 |
+
+This is the first optimization I would try in the package. The last row shows an **11% write cost** in that case. Each rewrite is one UPDATE that also sets membership columns to themselves. The experiment excludes WAL, attachments, Swift merging, allocation and checkpointing. An empty-index scan does not imply a sub-microsecond end-to-end fetch. Test representative devices before migrating files.
+
+### Next experiments, in order
+
+| Trial | Compare | Measure and decide |
+|---|---|---|
+| 1. Real backlog | Current versus split indexes on files with 1%, 50% and 100% local edits, zero to 50% failures, including unrelated-table commits | Page and count p95 after each commit, pending throughput, WAL bytes, save p95. Validate identical visible IDs and upload order. |
+| 2. Lock cost and memory | Current eager arrays of rows versus 100, 500 and 2,000-row batches. For a single atomic page keep one outer transaction. Compare optimistic off-lock merge with revision recheck. | Peak RSS, lock wait, commit p99, retries and reader latency on 1 KB and 100 KB documents. See [Database.Rows L235–260](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Rows.swift#L235-L260), [Database.Save L43–56](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Save.swift#L43-L56) and [Database.Listing L73–103](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Listing.swift#L73-L103). |
+| 3. Draft storage | Current full draft table and pending index versus a minimal draft table without that index. Vary 0, 1, 50 and 5,000 drafts. | Keystroke latency, cold draft creation, rebasing after one changed row and memory per context. Include many unrelated commits. |
+| 4. Query and cache pressure | Current caches versus bounded caches. Compare occasional and repeating queries, 10,000 different dictionary keys, sorted deep pages and selective versus broad predicates. | Statement memory, prepares, scan steps, temporary sorts, hit rate, first/second/warm latency. Validate indexed and unindexed results against Swift. |
+| 5. Physical layout | Current rowid table versus `WITHOUT ROWID` on integer, UUID and composite keys, with realistic secondary indexes. Include large `theirs` and small visible edits. | File size, page reads, WAL amplification, point-read latency and update cost. Wide primary keys increase secondary-index size. |
+
+## 6. Test strategy and implementation order
+
+The tests already cover many meaningful paths. SQLite validates codec output, predicate expectations use Swift evaluation, list tests compare against point reads, and scenarios cover relaunch, rollback and a real file under concurrent work. Keep those fixtures. A point-read implementation shared by both sides of an assertion can still make the same mistake twice.
+
+**Fix the random exercise first.** [ConvergenceScenarios L67–114](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Tests/SQLTests/Scenarios/ConvergenceScenarios.swift#L67-L114) draws `0..<10`, handles 0 through 9, and places `sync()` in `default`. Full sync occurs only during settlement. In the scratch variant both suites still passed. Use a named operation enum, explicit weights, deterministic seeds and coverage counters for each operation. The final comparison in [ConvergenceScenarios L149–172](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Tests/SQLTests/Scenarios/ConvergenceScenarios.swift#L149-L172) checks agreement with the server. A second oracle should track accepted operations and expected user intent independently, so convergence to an incorrect count fails.
+
+**Add these gates before release.**
+
+1. Run the supplied key and draft cases with disk and memory stores. Repeat each interleaving with no read, point read, list and count. Check both stored and returned IDs, the visible value and the next pending operation.
+2. Extend the current upload tests in [UploadingScenarios L9–40](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Tests/SQLTests/Scenarios/UploadingScenarios.swift#L9-L40) and [UploadingScenarios L94–114](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Tests/SQLTests/Scenarios/UploadingScenarios.swift#L94-L114) to include first creates, undo, corrected refusals, duplicated responses, delayed responses, restart after sending and cursor replay. Preserve equal and unequal increment controls.
+3. For migrations, run two app schemas against the same file over at least two edit cycles. Generate missing keys, nested future properties, unknown failure codes and reordered keys. Check raw server JSON after each save.
+4. Add file-backed failure injection at prepare, write, commit and post-commit cleanup. Test two open writers, busy snapshots, index creation failure, cursor replacement and stale registration. After reopen, assert both page and cursor persisted together and replay is safe.
+5. Run differential predicate cases on SQLite 3.45 and 3.51+, before and after indexing, including Apple Foundation on macOS. Include public-client tests without `@testable`, malformed codec inputs and randomized encode/decode sequences. The [CI workflow](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/.github/workflows/ci.yml#L8-L22) runs Linux alone.
+
+**Suggested order of changes** — First isolate key conversion and fix unchanged-draft saves. Then separate app edits from server events and preserve revision history. Next repair schema settlement and forward compatibility, then tighten predicate and codec guarantees. Introduce performance changes as independent measured patches. Keep the current adapter internal until the operation-history tests pass.
