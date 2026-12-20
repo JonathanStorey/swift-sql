@@ -440,12 +440,16 @@ struct Benchmarks {
             for person: Person in people { try connection.write(person) }
         }
         // Indexes of the library's own naming, on no row, hold the table at its cap, so the fetches below read every
-        // row, as each shape's first fetch does, and cost no save anything. Dropped before the indexed fetches.
-        let fillers: [String] = (0..<Database.indexesPerTable).map { (index: Int) -> String in #""Person(filler \#(index))""# }
+        // row, as each shape's first fetch does, and cost no save anything. Counted as asked for in this launch, so
+        // none gives way. Dropped before the indexed fetches.
+        let fillers: [String] = (0..<Database.indexesPerTable).map { (index: Int) -> String in "Person(filler \(index))" }
         database.connection.withLock { (connection: inout Database.Connection) -> Void in
             for filler: String in fillers {
-                #expect(sqlite3_exec(connection.handle, #"CREATE INDEX \#(filler) ON "Person" (id) WHERE 0"#, nil, nil, nil) == SQLITE_OK)
+                #expect(sqlite3_exec(connection.handle, #"CREATE INDEX "\#(filler)" ON "Person" (id) WHERE 0"#, nil, nil, nil) == SQLITE_OK)
             }
+        }
+        database.indexes.withLock { (indexes: inout [String: Bool]) -> Void in
+            for filler: String in fillers { indexes[filler] = true }
         }
         let predicate: Predicate<Person> = #Predicate<Person> { $0.age > 50 && $0.lastName.starts(with: "L") }
         let byName: SortDescriptor<Person> = SortDescriptor(\Person.lastName)
@@ -500,7 +504,7 @@ struct Benchmarks {
         let scanPage: Double = try nanoseconds(20) { sink &+= try context.fetch(Person.self, where: older, sortedBy: [byName], limit: 50).count } / 1_000
         let scanLookup: Double = try nanoseconds(20) { sink &+= try context.fetch(Person.self, where: named).count } / 1_000
         database.connection.withLock { (connection: inout Database.Connection) -> Void in
-            for filler: String in fillers { #expect(sqlite3_exec(connection.handle, "DROP INDEX \(filler)", nil, nil, nil) == SQLITE_OK) }
+            for filler: String in fillers { #expect(sqlite3_exec(connection.handle, #"DROP INDEX "\#(filler)""#, nil, nil, nil) == SQLITE_OK) }
         }
         let relaunched: Database = try Database(at: URL(filePath: path))
         let indexing: Database.Context = Database.Context(relaunched)
