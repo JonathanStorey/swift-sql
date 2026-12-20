@@ -90,6 +90,62 @@ extension Scenarios {
             }
         }
 
+        @Test func anUploadWhoseAnswerWasLostSettlesOnTheNextPull() throws {
+            try Scenarios.play {
+                let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try Editing.synced()
+                try phone.edit(note: "n1") { $0.title = "Sent" }
+                try phone.insert(Note(id: "n2", title: "New"))
+                // The server saves both, but its answers never arrive: the phone still thinks they wait.
+                _ = try phone.upload()
+                #expect(try server.note("n1")?.title == "Sent")
+                #expect(try server.note("n2")?.title == "New")
+                #expect(try phone.pending().count == 2)
+                let saves: Int = server.saves
+                // The next pull brings them back as the server's versions, which are what the phone holds.
+                try phone.sync()
+                #expect(server.saves == saves)
+                #expect(try phone.pending().isEmpty)
+                #expect(try phone.row("n1")?.tag == TestServer.tag(2))
+                #expect(try phone.row("n2")?.tag == TestServer.tag(1))
+                try mac.sync()
+                #expect(try mac.notes() == phone.notes())
+            }
+        }
+
+        @Test func pendingRowsUploadInBatches() throws {
+            try Scenarios.play {
+                let server: TestServer = TestServer()
+                let phone: TestDevice = try TestDevice(server)
+                for index: Int in 0..<5 { try phone.insert(Note(id: "n\(index)", title: "Note \(index)")) }
+                phone.database.mainContext.insert(Chore(id: "c1", task: "Sweep"))
+                try phone.save()
+                // Two rows at most per batch, across both types, each batch confirmed before the next is read.
+                var sent: [Database.Row.ID] = []
+                var batches: Int = 0
+                while true {
+                    let batch: [(type: String, row: Database.Row)] = try phone.inbox.fetchPending(limit: 2)
+                    if batch.isEmpty { break }
+                    batches += 1
+                    guard batches <= 3 else {
+                        Issue.record("A confirmed batch was read again.")
+                        return
+                    }
+                    #expect(batch.count == 2)
+                    var uploads: [TestDevice.Upload] = []
+                    for (type, row) in batch {
+                        sent.append(row.id)
+                        uploads.append((type: type, row: row, response: server.save(type: type, id: row.id, json: try row.json, expecting: nil)))
+                    }
+                    try phone.confirm(uploads)
+                }
+                #expect(Set(sent) == Set((0..<5).map { (index: Int) -> Database.Row.ID in .string("n\(index)") } + [.string("c1")]))
+                #expect(sent.count == 6)
+                #expect(server.noteIDs.count == 5)
+                #expect(server.json("c1", type: Database.tableName(for: Chore.self)) != nil)
+                #expect(try phone.pending().isEmpty)
+            }
+        }
+
         @Test func aRefusedNoteWaitsUntilTheAppChangesIt() throws {
             try Scenarios.play {
                 let server: TestServer = TestServer()

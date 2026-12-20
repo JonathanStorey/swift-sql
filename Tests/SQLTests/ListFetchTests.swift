@@ -303,4 +303,163 @@ import Testing
         #expect(throws: DatabaseError.self) { try context.fetch(Item.self, sortedBy: [SortDescriptor(\Item.kind)]) }
         #expect(throws: DatabaseError.self) { try context.fetch(Item.self, sortedBy: [SortDescriptor(\Item.titleLength)]) }
     }
+
+    // MARK: Edge cases
+
+    @Test func aNegativeLimitIsRefusedBeforeAnythingIsRead() throws {
+        let context: Database.Context = Database.Context(try PredicateTests.database())
+        #expect(throws: DatabaseError.self) { try context.fetch(Item.self, limit: -1) }
+        #expect(try context.fetch(Item.self, limit: 0).isEmpty)
+        #expect(try context.fetch(Item.self, limit: 1).count == 1)
+    }
+
+    @Test func aConstantListBindsOnceForEveryArm() throws {
+        // Every source at once: tally 1 waits in the container to merge (3 to 5 here, 3 to 4 there, so 6), tallies 2
+        // and 3 are the container's, a draft replaces 3, and a new draft adds 4.
+        let sync: SyncTests = SyncTests()
+        let database: Database = try sync.synced()
+        var local: SyncTests.Tally = sync.original
+        local.views.rawValue = 5
+        try sync.edit(local, in: database)
+        sync.forget(in: database)
+        var server: SyncTests.Tally = sync.original
+        server.views.rawValue = 4
+        try sync.download(server, tag: 2, in: database)
+        try sync.download(SyncTests.Tally(id: 2, title: "Two", views: SyncTests.Tally.Views(rawValue: 9)), tag: 1, in: database)
+        try sync.download(SyncTests.Tally(id: 3, title: "Three", views: SyncTests.Tally.Views(rawValue: 3)), tag: 1, in: database)
+        let context: Database.Context = Database.Context(database)
+        context.insert(SyncTests.Tally(id: 3, title: "Three", views: SyncTests.Tally.Views(rawValue: 7)))
+        context.insert(SyncTests.Tally(id: 4, title: "Four", views: SyncTests.Tally.Views(rawValue: 3)))
+
+        let wanted: [Int] = [3, 6, 9]
+        let byViews: Predicate<SyncTests.Tally> = #Predicate<SyncTests.Tally> { wanted.contains($0.views.rawValue) }
+        let byTitle: [SortDescriptor<SyncTests.Tally>] = [SortDescriptor(\SyncTests.Tally.title)]
+        // "Four" is the new draft, "Title" the merge settled in memory, "Two" the container's; the draft of 3 hides
+        // the container's 3, whose 3 views would match.
+        #expect(try context.fetch(SyncTests.Tally.self, where: byViews, sortedBy: byTitle).map(\.id) == [4, 1, 2])
+        #expect(try context.fetch(SyncTests.Tally.self, where: byViews, sortedBy: byTitle, limit: 2).map(\.id) == [4, 1])
+        #expect(try context.fetchCount(SyncTests.Tally.self, where: byViews) == 3)
+        let titles: [String] = ["Two", "Three"]
+        #expect(try context.fetch(SyncTests.Tally.self, where: #Predicate<SyncTests.Tally> { titles.contains($0.title) }, sortedBy: byTitle).map(\.id) == [3, 2])
+    }
+
+    @Test func aValueThatDoesNotDecodeIsSkippedButCounted() throws {
+        let database: Database = try PredicateTests.database()
+        // Another version of the app wrote item 6 with a title this one cannot read.
+        let unreadable: Database.Row = Database.Row(
+            id: .number("6"), schema: nil, modified: Date(), ours: try JSONBEncoder().encode(parsing: #"{"id":6,"title":7}"#)
+        )
+        try database.insert(unreadable, into: "Item")
+        let context: Database.Context = Database.Context(database)
+        // Listing decodes, so it skips the value; counting does not, so it counts every stored value.
+        #expect(try context.fetch(Item.self).count == PredicateTests.items.count)
+        #expect(try context.fetchCount(Item.self) == PredicateTests.items.count + 1)
+        #expect(try context.fetch(Item.self, id: 6) == nil)
+    }
+
+    @Test func anIndexWaitsForABusyWriterAndIsBuiltByTheNextFetch() throws {
+        let database: Database = try PredicateTests.database()
+        let context: Database.Context = Database.Context(database)
+        let byTitle: [SortDescriptor<Item>] = [SortDescriptor(\Item.title)]
+        /// How many indexes fetches built on the items' table.
+        func built() -> Int {
+            database.connection.withLock { (connection: inout Database.Connection) -> Int in
+                var statement: OpaquePointer? = nil
+                sqlite3_prepare_v2(connection.handle, #"SELECT count(*) FROM sqlite_schema WHERE tbl_name = 'Item' AND name LIKE 'Item(%'"#, -1, &statement, nil)
+                defer { sqlite3_finalize(statement) }
+                return sqlite3_step(statement) == SQLITE_ROW ? Int(sqlite3_column_int64(statement, 0)) : -1
+            }
+        }
+        let first: [Int] = try context.fetch(Item.self, sortedBy: byTitle).map(\.id)
+        // The shape's second fetch, while a save holds the writer: it reads without waiting, and builds nothing.
+        let second: [Int] = try database.connection.withLock { (_: inout Database.Connection) throws -> [Int] in
+            try context.fetch(Item.self, sortedBy: byTitle).map(\.id)
+        }
+        #expect(second == first)
+        #expect(built() == 0)
+        // The next fetch finds the writer free, and builds it.
+        #expect(try context.fetch(Item.self, sortedBy: byTitle).map(\.id) == first)
+        #expect(built() == 1)
+    }
+
+    @Test func aTypeWithOnlyDraftsListsWithoutItsTable() throws {
+        // Nothing of Item was ever saved, so the container has no table for it: the drafts list alone.
+        let context: Database.Context = Database.Context(try Database())
+        #expect(try context.fetch(Item.self).isEmpty)
+        #expect(try context.fetchCount(Item.self) == 0)
+        for item: Item in PredicateTests.items { context.insert(item) }
+        context.delete(Item.self, id: 2)
+        let byRank: [SortDescriptor<Item>] = [SortDescriptor(\Item.rank)]
+        #expect(try context.fetch(Item.self, sortedBy: byRank).map(\.id) == [3, 4, 1, 5])
+        #expect(try context.fetch(Item.self, where: #Predicate<Item> { $0.rank > 0 }, sortedBy: byRank, limit: 2).map(\.id) == [4, 1])
+        #expect(try context.fetchCount(Item.self, where: #Predicate<Item> { $0.rank > 0 }) == 3)
+        // Rolled back, nothing is left to list.
+        context.rollback()
+        #expect(try context.fetch(Item.self).isEmpty)
+    }
+
+    /// A value whose sort key every row shares, so the order is the ids'.
+    struct Tied<ID: Codable & Hashable & Sendable>: Codable, Identifiable, Equatable, Sendable {
+        var id: ID
+        var group: Int
+    }
+
+    @Test func tiesBreakByTheIdsStoredOrder() throws {
+        let database: Database = try Database()
+        let context: Database.Context = Database.Context(database)
+        // Text is ordered by its UTF-8 bytes: capitals first, a decomposed é ("e" then a combining accent) before
+        // anything beyond ASCII, unlike `String`'s order, which counts "e\u{301}" and "é" as equal.
+        let words: [String] = ["b", "a", "é", "e\u{301}", "Z", "ä", "10", "9"]
+        for word: String in words { context.insert(Tied(id: word, group: 0)) }
+        let byGroup: [SortDescriptor<Tied<String>>] = [SortDescriptor(\Tied<String>.group)]
+        let bytes: [String] = words.sorted { (lhs: String, rhs: String) -> Bool in Array(lhs.utf8).lexicographicallyPrecedes(Array(rhs.utf8)) }
+        #expect(try context.fetch(Tied<String>.self, sortedBy: byGroup).map(\.id) == bytes)
+        // A UUID is ordered by its 16 bytes, saved or drafted alike.
+        let uuids: [UUID] = (0..<8).map { (_: Int) -> UUID in UUID() }
+        for uuid: UUID in uuids.prefix(4) { context.insert(Tied(id: uuid, group: 0)) }
+        try context.save()
+        for uuid: UUID in uuids.suffix(4) { context.insert(Tied(id: uuid, group: 0)) }
+        let inOrder: [UUID] = uuids.sorted { (lhs: UUID, rhs: UUID) -> Bool in
+            withUnsafeBytes(of: lhs.uuid) { (left: UnsafeRawBufferPointer) -> Bool in
+                withUnsafeBytes(of: rhs.uuid) { (right: UnsafeRawBufferPointer) -> Bool in left.lexicographicallyPrecedes(right) }
+            }
+        }
+        #expect(try context.fetch(Tied<UUID>.self, sortedBy: [SortDescriptor(\Tied<UUID>.group)]).map(\.id) == inOrder)
+        #expect(try context.fetch(Tied<String>.self, sortedBy: byGroup).map(\.id) == bytes)
+    }
+
+    /// A value whose id is two fields, kept as JSONB.
+    struct Pair: Codable, Identifiable, Equatable, Sendable {
+        struct Key: Codable, Hashable, Sendable {
+            var shelf: Int
+            var slot: String
+        }
+
+        var id: Key
+        var name: String
+    }
+
+    @Test func compositeIdsListWithTheirDrafts() throws {
+        let database: Database = try Database()
+        let saving: Database.Context = Database.Context(database)
+        let pairs: [Pair] = [
+            Pair(id: Pair.Key(shelf: 1, slot: "a"), name: "One A"),
+            Pair(id: Pair.Key(shelf: 1, slot: "b"), name: "One B"),
+            Pair(id: Pair.Key(shelf: 2, slot: "a"), name: "Two A"),
+        ]
+        for pair: Pair in pairs { saving.insert(pair) }
+        try saving.save()
+        let context: Database.Context = Database.Context(database)
+        var renamed: Pair = pairs[1]
+        renamed.name = "Zed"
+        context.insert(renamed)
+        context.delete(Pair.self, id: pairs[2].id)
+        let byName: [SortDescriptor<Pair>] = [SortDescriptor(\Pair.name)]
+        #expect(try context.fetch(Pair.self, sortedBy: byName).map(\.name) == ["One A", "Zed"])
+        #expect(try context.fetchCount(Pair.self) == 2)
+        #expect(try context.fetch(Pair.self, where: #Predicate<Pair> { $0.id.shelf == 1 }, sortedBy: byName).map(\.name) == ["One A", "Zed"])
+        #expect(try context.fetch(Pair.self, id: pairs[1].id) == renamed)
+        try context.save()
+        #expect(try Database.Context(database).fetch(Pair.self, sortedBy: byName) == [pairs[0], renamed])
+    }
 }

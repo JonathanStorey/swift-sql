@@ -252,8 +252,9 @@ extension Database.Context {
     ///     let firstPage: [Note] = try context.fetch(Note.self, where: #Predicate { $0.rank > 2 }, sortedBy: [SortDescriptor(\.title)], limit: 50)
     ///
     /// SQLite filters, sorts and limits the drafts and the container's last commit together, in one query, so the
-    /// container's rows are never all decoded: only the ones returned. Values that sort the same come in order of
-    /// their ids; without `sort`, in no set order. The container is read in one snapshot, through its file attached
+    /// container's rows are never all decoded: only the ones returned. Values that sort the same come in the order
+    /// SQLite keeps their ids: numbers by value, a `UUID` by its bytes, other text by its UTF-8 bytes, which is not
+    /// always `String`'s order for text beyond ASCII; without `sort`, in no set order. The container is read in one snapshot, through its file attached
     /// read-only, so the query never waits on its writer, as ``fetch(_:id:)`` does not.
     ///
     /// Before the query, as ``fetch(_:id:)`` does for one value, each draft made from a value the container has moved
@@ -267,11 +268,15 @@ extension Database.Context {
     /// rows the predicate selects, and reads a sorted page in order, stopping at `limit`. A table keeps at most six,
     /// and one no fetch has asked for in a launch gives way to a new shape.
     /// - Throws: A ``DatabaseError`` when SQLite cannot run `predicate` or a descriptor of `sort` exactly as Swift
-    ///   does, such as one that reads a computed property or sorts by an enum, before anything is read; a database
-    ///   error reading; or an error decoding a version being merged.
+    ///   does, such as one that reads a computed property or sorts by an enum, or when `limit` is negative, before
+    ///   anything is read; a database error reading; or an error decoding a version being merged.
     public func fetch<T: Codable & Identifiable & SendableMetatype>(
         _ type: T.Type, where predicate: Predicate<T>? = nil, sortedBy sort: [SortDescriptor<T>] = [], limit: Int? = nil
     ) throws -> [T] where T.ID: Encodable {
+        // SQLite reads a negative limit as none, where `prefix(_:)` traps: neither is what a caller meant.
+        if let limit, limit < 0 {
+            throw DatabaseError(code: SQLITE_MISUSE, message: "A fetch of \(T.self) asked for a negative limit, \(limit).")
+        }
         // Translated before the drafts' lock, so a predicate SQLite cannot run throws without waiting.
         let condition: PredicateSQL? = try predicate.map { (predicate: Predicate<T>) throws -> PredicateSQL in try PredicateSQL(predicate, on: Database.Connection.document) }
         let order: [String] = try sort.map { (descriptor: SortDescriptor<T>) throws -> String in

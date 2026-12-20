@@ -67,7 +67,7 @@ extension Scenarios {
                 let index: Int = Int.random(in: 0..<count, using: &random)
                 let device: TestDevice = devices[index]
                 let id: String = ids[Int.random(in: 0..<ids.count, using: &random)]
-                switch Int.random(in: 0..<7, using: &random) {
+                switch Int.random(in: 0..<10, using: &random) {
                 case 0:
                     try device.insert(Note(id: id, title: "Created at \(step)"))
                     trace.append("\(step): device \(index) creates \(id)")
@@ -92,6 +92,22 @@ extension Scenarios {
                 case 5:
                     try device.resolve()
                     trace.append("\(step): device \(index) resolves")
+                case 6:
+                    // Held in the main context until a later save, while syncs land under it.
+                    if try device.note(id) != nil {
+                        try device.draftEdit(note: id) { $0.title = "Drafted at \(step)" }
+                        trace.append("\(step): device \(index) drafts \(id)")
+                    }
+                case 7:
+                    try device.save()
+                    trace.append("\(step): device \(index) saves its drafts")
+                case 8:
+                    // The server saves, but its answers are lost: the next pull brings them back.
+                    _ = try device.upload()
+                    trace.append("\(step): device \(index) uploads and loses the answers, server at save \(server.saves)")
+                case 9:
+                    try device.forgetToken()
+                    trace.append("\(step): device \(index) forgets its token")
                 default:
                     try device.sync()
                     trace.append("\(step): device \(index) syncs, server at save \(server.saves)")
@@ -112,9 +128,10 @@ extension Scenarios {
                 }
                 let before: Int = server.saves
                 for (index, device) in devices.enumerated() {
+                    try device.save()
                     try device.resolve()
                     try device.sync()
-                    trace.append("settle \(rounds): device \(index) resolves and syncs, server at save \(server.saves)")
+                    trace.append("settle \(rounds): device \(index) saves, resolves and syncs, server at save \(server.saves)")
                     if dumpsRows {
                         trace.append(contentsOf: try device.rows().map { (row: Database.Row) throws -> String in "    \(try TestDevice.describe(row))" })
                     }
@@ -138,7 +155,13 @@ extension Scenarios {
                     }
                 }
             }
+            // Every device lists what the server holds, in the same order, and counts it.
+            let sort: [SortDescriptor<Note>] = [SortDescriptor(\Note.title), SortDescriptor(\Note.id)]
+            let served: [Note] = try server.noteIDs.compactMap { (id: String) throws -> Note? in try server.note(id) }.sorted(using: sort)
             for (index, device) in devices.enumerated() {
+                if try device.notes() != served { problems.append("device \(index) lists \(try device.notes().map(\.id)), the server \(served.map(\.id))") }
+                if try device.database.mainContext.fetchCount(Note.self) != served.count { problems.append("device \(index) counts other than \(served.count)") }
+                if try !device.drafts().isEmpty { problems.append("device \(index) kept drafts") }
                 if try !device.pending().isEmpty { problems.append("device \(index) still has changes to send") }
                 for row: Database.Row in try device.rows() where row.failure != nil || row.base != nil {
                     problems.append("device \(index) left \(try TestDevice.describe(row))")
