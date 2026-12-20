@@ -50,14 +50,15 @@ extension Database.Connection {
         return sqlite3_column_int64(statement, 0)
     }
 
-    /// Settles in memory, as `type`, each of the container's rows of `table` waiting for a merge the server left,
+    /// Settles in memory each row in the schema's table waiting for a merge the server left,
     /// and keeps its value, or NULL for a deletion, in `temp."<table>.settled"`, where a list fetch reads it in place
     /// of the container's row. What was settled before is cleared first, as it may have merged since.
     ///
-    /// None wait once `type` is registered on the container, which settles them on disk, so this is usually one
+    /// None wait once the type is registered on the container, which settles them on disk, so this is usually one
     /// look through the container's rows waiting to upload, through their index, that finds nothing and writes
     /// nothing. A missing table means none.
-    mutating func settle<T: Codable & SendableMetatype>(_ table: String, as type: T.Type, using schema: Database.Schema) throws {
+    mutating func settle(_ schema: Database.Schema) throws {
+        let table = schema.table
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
         // Nothing settled before has no table to clear.
         if let clear: OpaquePointer = try statement(ifTablesExist: #"DELETE FROM temp."\#(table).settled""#) {
@@ -91,8 +92,8 @@ extension Database.Connection {
         let created: Int32 = sqlite3_exec(handle, create, nil, nil, nil)
         guard created == SQLITE_OK else { throw DatabaseError(code: created, handle: handle) }
         let insert: OpaquePointer = try statement(#"INSERT INTO temp."\#(table).settled" (id, ours) VALUES (?1, ?2)"#)
-        for var settled: Database.Row in rows {
-            settled.reconcile(as: type, using: schema)
+        for row in rows {
+            let settled = row.resolved(using: schema)
             defer { sqlite3_reset(insert); sqlite3_clear_bindings(insert) }
             var code: Int32 = try bind(settled.id, to: insert, at: 1)
             if code == SQLITE_OK { code = bind(settled.value, to: insert, at: 2) }
@@ -116,7 +117,7 @@ extension Database.Connection {
 
     /// The kept statement, bound, that reads `selecting`, such as ``document`` or `count(*)`, over the rows a context
     /// shows in `table`, those `predicate` selects or all, sorted by `order` then by id, at most `limit`, in one query
-    /// over the context's drafts, the rows ``settle(_:as:using:)`` kept, and the container's rows: each id's draft when
+    /// over the context's drafts, the rows ``settle(_:)`` kept, and the container's rows: each id's draft when
     /// it has one, otherwise its settled value, otherwise the container's, and never a deletion. Nil when no source
     /// holds a row. The caller steps it, then resets it and clears its bindings.
     ///

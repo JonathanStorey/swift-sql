@@ -46,11 +46,15 @@ CTX-001, CTX-002 and SYNC-007 pass without wrappers. API-001 records the agreed 
 
 **First write establishes the checkout.** A clean fetch creates no draft. The first insert or delete captures the current resolved value as `base`. A stale struct inserted for the first time can overwrite changes committed between fetch and insert. Once a draft exists, fetching and incrementing it again counts each writer's contribution once.
 
-**Pending server merges.** Point reads reconcile a copy when needed. Lists and counts share resolved rows in a temporary table until the container revision changes. The database writer handles durable reconciliation on registration and registered downloads. A future optimization could submit the fully resolved row to the writer only if the original stored row still matches. Measure repeated point reads of pending merges before adding that machinery.
+**Rows resolve, connections reconcile.** A committed row’s `read(_:using:)` resolves a copy when the schema is stale, a merge is pending or a failure needs review. The private resolver supplies the validated value and the resolved row in one pass. Drafts decode directly because their `base` tracks checkout. Lists and counts share temporary results until the container revision changes.
+
+Only the writer’s `Connection.reconcile` persists resolution during registration and registered downloads. Both overloads return `Void` and use `throws(DatabaseError)`. Merge conflicts and unreadable documents remain row failures. An unreadable storage key prevents safe addressing and raises a database error. [DatabaseTests.swift](../Tests/SQLTests/DatabaseTests.swift) compares read and write results and checks unchanged rows, rejected writes, rollback and malformed keys.
+
+Repeated point fetches can still resolve the same pending merge. Before the resolver refactor, a five-run file-backed trial with 1,000 pending counter rows measured a median 29.60 µs per point read before registration and 3.62 µs afterward. Registration took 30.32 ms. Keep persistence out of fetch. Reassess caching after measuring the single-decode path.
 
 [DraftIsolationTests.swift](../Tests/SQLTests/DraftIsolationTests.swift) covers memory and disk, repeated reads, deletions, rollback and counter edits. The deferred-merge test in [ListFetchTests.swift](../Tests/SQLTests/ListFetchTests.swift) checks first-write ancestry, rollback and registration. Nine focused tests passed in strict mode. The full debug suite passed on SQLite 3.45.3 and 3.51.3.
 
-Release measurements on Linux with SQLite 3.45.3, using `Benchmarks.savePerson` and `Benchmarks.listPerson`. Times in microseconds. One baseline run and two runs of the change give a preliminary comparison.
+Draft isolation measurements before the resolver refactor, in release mode on Linux with SQLite 3.45.3, using `Benchmarks.savePerson` and `Benchmarks.listPerson`. Times in microseconds. One baseline run and two runs of the change give a preliminary comparison.
 
 | Operation | #38 | #39 run 1 | #39 run 2 |
 |---|---:|---:|---:|

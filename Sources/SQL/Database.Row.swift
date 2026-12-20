@@ -110,12 +110,6 @@ extension Database {
             }
         }
 
-        /// Reads a draft or settled row without changing it. A tombstone or unreadable value is absent.
-        func read<T: Decodable>(_ type: T.Type) -> T? {
-            guard let value else { return nil }
-            return try? JSONBDecoder().decode(type, from: value)
-        }
-
         /// Decodes the document as `type`.
         /// - Throws: `DecodingError.valueNotFound` for a deleted row, or the decoder's error.
         func decode<T: Decodable>(_ type: T.Type = T.self) throws -> T {

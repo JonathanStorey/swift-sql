@@ -30,7 +30,7 @@ extension Database {
     /// Nothing needs it. Saving a context registers each type it saves, a context reads any row settled in memory, and
     /// server data never needs a type. What it buys is settling ahead of time, in one transaction: every row of each
     /// type's table that is not yet settled, one written by another version of the app, downloaded before the type
-    /// was known, or waiting to merge, is merged, validated, and stamped by ``Database/Row/reconcile(as:using:)``. From
+    /// was known, or waiting to merge, is merged, validated, and stamped by the connection. From
     /// then on, each download of those types settles as it arrives, so reads and uploads find their rows ready. When
     /// nothing has changed since the last launch, that is one pass over each table that decodes and writes nothing.
     ///

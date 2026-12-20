@@ -223,12 +223,12 @@ extension Database.Context {
             let schema: Database.Schema = try drafts.schema(for: type)
 
             if drafts.changed.contains(schema.table), let draft = try drafts.fetch(id: key, in: schema.table) {
-                return draft.read(type)
+                return try? draft.decode(type)
             }
             // Only committed rows can have a pending server merge. Settle a copy without taking
             // the writer lock or checking the result out as an edit.
-            guard var stored = try drafts.fetch(id: key, in: schema.table, of: "container") else { return nil }
-            return stored.needsMerge ? stored.reconcile(as: type, using: schema) : stored.read(type)
+            guard let stored = try drafts.fetch(id: key, in: schema.table, of: "container") else { return nil }
+            return stored.read(type, using: schema)
         }
         // A mismatched server envelope must never return another ID.
         return decoded?.id == id ? decoded : nil
@@ -320,7 +320,7 @@ extension Database.Context {
         let table = schema.table
         let version = try drafts.dataVersion(of: "container")
         if drafts.checked[table] != version {
-            try drafts.settle(table, as: type, using: schema)
+            try drafts.settle(schema)
             drafts.checked[table] = version
         }
         return table
@@ -336,12 +336,8 @@ extension Database.Context {
                 let now: Date = Date()
                 // A draft already kept: only its value changes, in one statement. A table with no drafts holds none.
                 if drafts.changed.contains(schema.table), try drafts.update(ours: ours, modified: now, id: id, in: schema.table) { return }
-                // The first touch, or the app's answer to a failed save: made from the value it now sees, so it is
-                // the app's choice that saves, as deleting again over a conflict must. The container's bytes, not a
-                // decoded copy, so fields the type lacks are kept; settled in memory only when a merge waits there,
-                // as a registered type's rows never do.
-                var stored: Database.Row? = try drafts.fetch(id: id, in: schema.table, of: "container")
-                if stored?.needsMerge == true { stored?.reconcile(as: type, using: schema) }
+                // Capture resolved bytes, including any fields the app's decoder did not consume.
+                let stored = try drafts.fetch(id: id, in: schema.table, of: "container")?.resolved(using: schema)
                 let draft: Database.Row = Database.Row(id: id, schema: schema.id, modified: now, ours: ours, base: stored?.value)
                 try drafts.insert(draft, into: schema.table)
             } catch {

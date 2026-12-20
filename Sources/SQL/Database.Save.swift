@@ -18,7 +18,7 @@ extension Database {
     /// Every other draft is the server's latest word on one record: its version in `theirs`, nil for a deletion,
     /// with its `tag`, and any refusal in `failure`; or, for an upload's confirmation, what was sent in `ours`, with
     /// the new `tag`. Its `base` stays nil. A draft of a
-    /// type registered on the database merges here, by the type's own rules, through ``Row/reconcile(as:using:)``. A
+    /// type registered on the database merges here, by the type's own rules, through the connection. A
     /// draft of any other type is stored as the server sent it, with an edit made here waiting in `ours` and the
     /// version it was made from in `base`, and the same reconcile merges it when its type is registered. Server data
     /// never needs a registered type.
@@ -112,28 +112,19 @@ extension Database {
                                     row.theirs = theirs
                                     row.tag = tag
                                     if row.value != stored?.value { row.schema = nil }
-                                    // A row still settled, such as the same version again under a new tag, needs no
-                                    // decoding.
-                                    if let schema, row.schema != schema.id || row.failure != nil || row.base != nil {
-                                        row.reconcile(as: schema.type, using: schema)
-                                    }
                                     written = row
                                 } else if let theirs {
-                                    var new: Row = Row(id: draft.id, schema: nil, modified: Date(), theirs: theirs, tag: tag)
-                                    if let schema { new.reconcile(as: schema.type, using: schema) }
-                                    written = new
+                                    written = Row(id: draft.id, schema: nil, modified: Date(), theirs: theirs, tag: tag)
+                                }
+                                if let schema, let written {
+                                    try connection.reconcile(written, over: stored, using: schema, refusal: draft.failure)
+                                    continue
                                 }
                             }
-                            // A refusal, stamped on whatever the draft left, so the row stops uploading until the app
-                            // resolves it.
-                            if let failure: Failure = draft.failure { written?.failure = failure }
-
-                            guard let row: Row = written, row != stored else { continue }
-                            if row.ours == nil && row.theirs == nil {
-                                if stored != nil { try connection.remove(id: row.id, from: table) }
-                            } else {
-                                try connection.insert(row, into: table)
-                            }
+                            // Confirmations, standalone refusals and unregistered downloads need no typed merge.
+                            guard var row = written else { continue }
+                            if let failure = draft.failure { row.failure = failure }
+                            try connection.persist(row, over: stored, in: table)
                         }
                     }
 

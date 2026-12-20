@@ -229,10 +229,10 @@ extension Database.Connection {
     }
 
     /// Settles every row of `schema`'s table that may not be: stamped with another schema or none, waiting to merge,
-    /// or with a failure. Each is reconciled by ``Database/Row/reconcile(as:using:)`` and written when that changed
+    /// or with a failure. Each is resolved by ``Database/Row/resolve(as:using:)`` and written when that changed
     /// it. A partial index cannot name the schema, so this reads the whole table, but decodes only the rows it finds:
     /// none, unless the type or its rows changed since the last launch.
-    mutating func reconcile(_ schema: Database.Schema) throws {
+    mutating func reconcile(_ schema: Database.Schema) throws(DatabaseError) {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
         let sql: String = #"SELECT schema, modified, failure, ours, theirs, base, tag, id FROM main."\#(schema.table)" WHERE schema IS NOT ?1 OR base IS NOT NULL OR failure IS NOT NULL"#
         // Read first, then write, so no write happens while the statement is stepping.
@@ -250,14 +250,42 @@ extension Database.Connection {
                 stepped = sqlite3_step(statement)
             }
             guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
+        } catch let error as DatabaseError {
+            throw error
+        } catch {
+            // Document failures belong to the row. Without a valid key we cannot address it.
+            throw DatabaseError(code: SQLITE_CORRUPT, message: "Invalid stored key in \(schema.table): \(error)")
         }
-        for stored: Database.Row in unsettled {
-            var settled: Database.Row = stored
-            settled.reconcile(as: schema.type, using: schema)
-            guard settled != stored else { continue }
-            // A merge of two deletions leaves nothing to keep.
-            if settled.ours == nil && settled.theirs == nil { try remove(id: settled.id, from: schema.table) }
-            else { try insert(settled, into: schema.table) }
+        for stored in unsettled {
+            try reconcile(stored, over: stored, using: schema)
+        }
+    }
+
+    /// Reconcile a stored row or an incoming version against the row read in this transaction.
+    /// Conflicts and schema mismatches stay on the row. Only storage errors escape.
+    mutating func reconcile(
+        _ candidate: Database.Row, over stored: Database.Row?, using schema: Database.Schema,
+        refusal: Database.Failure? = nil
+    ) throws(DatabaseError) {
+        var row = candidate.resolved(using: schema)
+        if let refusal { row.failure = refusal }
+        try persist(row, over: stored, in: schema.table)
+    }
+
+    /// Write a changed server row once. Two deletions leave nothing to store.
+    mutating func persist(_ row: Database.Row, over stored: Database.Row?, in table: String) throws(DatabaseError) {
+        guard row != stored else { return }
+        do {
+            if row.ours == nil && row.theirs == nil {
+                if stored != nil { try remove(id: row.id, from: table) }
+            } else {
+                try insert(row, into: table)
+            }
+        } catch let error as DatabaseError {
+            throw error
+        } catch {
+            // Binding a composite key can fail while encoding its SQLite representation.
+            throw DatabaseError(code: SQLITE_MISMATCH, message: "Cannot bind row ID in \(table): \(error)")
         }
     }
 
