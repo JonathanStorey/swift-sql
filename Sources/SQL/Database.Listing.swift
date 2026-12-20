@@ -341,7 +341,8 @@ extension Database.Context {
             guard let handle: OpaquePointer = drafts.handle else { throw DatabaseError.closed }
             guard let statement: OpaquePointer = try drafts.statement(ifTablesExist: #"SELECT token FROM container."_tokens" WHERE zone = ?1"#) else { return nil }
             defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
-            let bound: Int32 = sqlite3_bind_text(statement, 1, zone ?? "", -1, transient)
+            let name = zone ?? ""
+            let bound: Int32 = sqlite3_bind_text(statement, 1, name, Int32(name.utf8.count), transient)
             guard bound == SQLITE_OK else { throw DatabaseError(code: bound, handle: handle) }
             let stepped: Int32 = sqlite3_step(statement)
             if stepped == SQLITE_DONE { return nil }

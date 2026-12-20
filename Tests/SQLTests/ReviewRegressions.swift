@@ -105,13 +105,9 @@ private func reviewIssue(
         ctx.insert(full)
         try ctx.save()
         let fullKeyResult = try ctx.fetch(Note.self, id: full.id)
-        reviewIssue("SQL-002") {
-            #expect(fullKeyResult == full)
-        }
+        #expect(fullKeyResult == full)
         let prefixResult = try ctx.fetch(Note.self, id: "a")
-        reviewIssue("SQL-002") {
-            #expect(prefixResult == nil)
-        }
+        #expect(prefixResult == nil)
     }
 
     struct LargeKey: Identifiable, Codable {
@@ -124,13 +120,9 @@ private func reviewIssue(
         ctx.insert(LargeKey(id: UInt64.max))
         try ctx.save()
         let count = try ctx.fetchCount(LargeKey.self)
-        reviewIssue("SQL-001") {
-            #expect(count == 2)
-        }
+        #expect(count == 2)
         let smallerIDResult = try ctx.fetch(LargeKey.self, id: UInt64.max - 1)?.id
-        reviewIssue("SQL-001") {
-            #expect(smallerIDResult == UInt64.max - 1)
-        }
+        #expect(smallerIDResult == UInt64.max - 1)
     }
 
     // MARK: Adapter simulations using this repository's TestServer
@@ -249,9 +241,7 @@ private func reviewIssue(
         server.write(#"{"id":"other","title":"Title","body":"","likes":0}"#, id: "n1")
         try phone.pull()
         let note = try phone.note("n1")
-        reviewIssue("SQL-003") {
-            #expect(note == nil || note?.id == "n1")
-        }
+        #expect(note == nil || note?.id == "n1")
     }
 
     @Test func reorderedServerFieldsDoNotInventLocalChanges() throws {
