@@ -118,7 +118,7 @@ extension Database.Row {
         // merge can then distinguish an untouched field from a peer edit or deletion.
         var draft = draft
         var carried = false
-        if schema != draft.schema, let ancestor, let edited = draft.value, ancestor != edited {
+        if draft.schema != entry.id, let ancestor, let edited = draft.value, ancestor != edited {
             let original = try decoder.decode(JSONRepresentation.self, from: ancestor)
             let proposed = try decoder.decode(JSONRepresentation.self, from: edited)
             let fields = PreservedFields(type: entry.type, original: ancestor, edited: edited)
@@ -161,7 +161,7 @@ extension Database.Row {
         // The decode check. A value the app encoded is valid by construction; a merged or completed one must still
         // decode as the app's type, or the app would write data it cannot read back.
         var written: Database.Row = self
-        written.schema = draft.schema
+        written.schema = entry.id
         if changed, let value {
             do {
                 let checked = try decoder.decode(entry.type, checking: value)

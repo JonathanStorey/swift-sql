@@ -234,7 +234,10 @@ import Versioning
         var edited: Note = original
         edited.title = "Edited"
         let stored: Database.Row = try row(a, of: NewerNote.self)
-        let merged: Database.Row = try #require(try stored.merging(try row(ours: try encoded(edited), theirs: a), using: try Database.schema(for: Note.self)))
+        var draft = try row(ours: try encoded(edited))
+        draft.base = a
+        draft.schema = try Database.schema(for: NewerNote.self).id
+        let merged: Database.Row = try #require(try stored.merging(draft, using: try Database.schema(for: Note.self)))
         let saved: NewerNote = try JSONBDecoder().decode(NewerNote.self, from: try #require(merged.value))
         #expect(saved.title == "Edited")
         #expect(saved.color == "red")
@@ -250,7 +253,10 @@ import Versioning
         var edited: Note = original
         edited.title = "Edited"
         let stored: Database.Row = try row(try JSONBEncoder().encode(theirs), of: NewerNote.self)
-        let merged: Database.Row = try #require(try stored.merging(try row(ours: try encoded(edited), theirs: a), using: try Database.schema(for: Note.self)))
+        var draft = try row(ours: try encoded(edited))
+        draft.base = a
+        draft.schema = try Database.schema(for: NewerNote.self).id
+        let merged: Database.Row = try #require(try stored.merging(draft, using: try Database.schema(for: Note.self)))
         let saved: NewerNote = try JSONBDecoder().decode(NewerNote.self, from: try #require(merged.value))
         #expect(saved.title == "Edited")
         #expect(saved.color == "blue")
