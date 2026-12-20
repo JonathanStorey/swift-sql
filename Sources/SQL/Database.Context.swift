@@ -243,7 +243,7 @@ extension Database.Context {
             guard let value: Data = draft.value else { return nil }
             return try? JSONBDecoder().decode(type, from: value)
         }
-        // A legacy truncated key or a mismatched server envelope must never return another ID.
+        // A mismatched server envelope must never return another ID.
         return decoded?.id == id ? decoded : nil
     }
 

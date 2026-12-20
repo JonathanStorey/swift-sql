@@ -6,7 +6,7 @@
 
 | Priority | Failure | First change |
 |---|---|---|
-| P0 · public | Two distinct keys overwrite one row. A saved row can become reachable under the wrong key. | Introduce a lossless key codec and audit existing files. |
+| P0 · public | Two distinct keys overwrite one row. A saved row can become reachable under the wrong key. | Preserve the full ID when binding and reading keys. |
 | P0 · public | An unchanged draft can restore a deletion. A count can change which fields survive a save. | Keep an immutable edit origin. Share one merge decision between read and save. |
 | P0 · sync | A read can discard a download and advance the token. A concurrent token can disappear. | Give each incoming page its own immutable batch and transaction. |
 | P0 · sync | Delayed confirmations, refusals and lost replies lose edits, restore deleted records or miscount independent changes. | Persist the sent revision and track the server's acknowledgement of that operation. |
@@ -32,6 +32,12 @@ SQL_REVIEW_STRICT=1 swift test --filter ReviewRegressions
 SQL_REVIEW_STRICT=1 swift test --filter adjacentUnsignedIDsRemainDistinct
 ```
 
+### Row identity · [#38](https://github.com/JonathanStorey/swift-sql/pull/38)
+
+SQL-001 and SQL-002 now pass. Unsigned IDs above `Int64.max` use a tag and eight big-endian bytes. Text IDs and zone names preserve embedded zeros. SQL-003 passes for direct lookups, which reject a decoded ID different from the requested one. Validation at ingestion, list handling and quarantine remain open.
+
+Five assertions across three review cases now run without wrappers. The suite has 25 remaining known assertions. Added coverage checks file reopen, key ordering, pending uploads, edits, deletes and zone isolation. This pre-production change assumes fresh stores.
+
 ### Reproduced failures
 
 | ID | Observation | Test | Status | Resolution PR |
@@ -44,9 +50,9 @@ SQL_REVIEW_STRICT=1 swift test --filter adjacentUnsignedIDsRemainDistinct
 | MERGE-002 | A new unknown field disappears on the second save | `newUnknownFieldSurvivesTwoLocalSaves` | Reproduced | — |
 | REG-001 | Rollback forgets prior registrations | `registrationSurvivesUnrelatedSaveFailure` | Reproduced | — |
 | REG-002 | Another writer can strand a pending merge | `anotherConnectionCannotStrandAMerge` | Reproduced | — |
-| SQL-001 | Adjacent unsigned IDs collide | `adjacentUnsignedIDsRemainDistinct` | Reproduced | — |
-| SQL-002 | Embedded zero truncates a key | `embeddedZeroDoesNotChangeID` | Reproduced | — |
-| SQL-003 | Envelope and document IDs disagree | `remoteEnvelopeAndDecodedIDAgree` | Reproduced | — |
+| SQL-001 | Adjacent unsigned IDs collide | `adjacentUnsignedIDsRemainDistinct` | Fixed | [#38](https://github.com/JonathanStorey/swift-sql/pull/38) |
+| SQL-002 | Embedded zero truncates a key | `embeddedZeroDoesNotChangeID` | Fixed | [#38](https://github.com/JonathanStorey/swift-sql/pull/38) |
+| SQL-003 | Envelope and document IDs disagree | `remoteEnvelopeAndDecodedIDAgree` | Point lookup fixed | [#38](https://github.com/JonathanStorey/swift-sql/pull/38) |
 | SQL-004 | Decimal field equality rounds distinct numbers | `decimalColumnsCompareExactly` | Reproduced | — |
 | SQL-005 | Two failed unwraps compare equal | `twoMissingUnwrapsDoNotCompareEqual` | Reproduced | — |
 | SQL-006 | Array equality ignores Swift string equivalence | `arrayEqualityUsesSwiftStringSemantics` | Reproduced | — |
@@ -80,7 +86,7 @@ These cases express candidate guarantees. Current behavior is documented or the 
 | PERF-003 | Evaluate smaller draft tables and avoid unnecessary indexes | Proposed | — |
 | PERF-004 | Bound statement caches and measure query and index pressure | Proposed | — |
 | PERF-005 | Compare physical layouts for different key widths | Proposed | — |
-| DESIGN-001 | Define stable type names, enforce row invariants and plan migrations | Proposed | — |
+| DESIGN-001 | Define stable type names and enforce row invariants | Proposed | — |
 | DESIGN-002 | Isolate the sync adapter and expose actionable conflicts | Proposed | — |
 | DESIGN-003 | Review collation rebuilds, index replacement and recovery after commit | Inspection needed | — |
 | DESIGN-004 | Check decoder ownership and retained containers | Inspection needed | — |
@@ -111,7 +117,7 @@ The SQL table uses `ANY PRIMARY KEY` in a `STRICT` table. That preserves a bound
 
 * Continue using SQLite INTEGER for signed 64-bit IDs and the UUID fast path where the mapping is reversible. Use a tagged, lossless representation for other numeric and composite IDs, or reject unsupported IDs before mutating a draft. Encode composite objects deterministically, including key order. Define whether equivalent Unicode spellings represent the same ID.
 * Use explicit UTF-8 lengths on both read and write. Apply the same rule to zones, which currently bind with `-1` in [Database.Save L158–160](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Save.swift#L158-L160) and [Database.Listing L339–346](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Listing.swift#L339-L346).
-* Audit existing files by comparing the physical key with the ID decoded through the registered type. Detect collisions before rekeying, then migrate in a transaction with a backup. An overwritten document cannot be reconstructed from the remaining row alone.
+* Pre-production scope. Older on-disk formats require no compatibility or migration code.
 * **Also reproduced · SQL-003.** A download addressed to `n1` with body ID `other` returned a typed note identified as `other` from a lookup for `n1`. Verify envelope identity at ingestion when the type is known, otherwise at registration. Quarantine mismatches and keep the original payload for diagnosis. A type-specific ID extractor handles computed IDs and custom coding keys. See [Database.Context L427–430](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Context.swift#L427-L430) and [Database.Row.Merging L197–220](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Row.Merging.swift#L197-L220).
 
 ### Keep the three documents and narrow their meaning
@@ -127,7 +133,7 @@ The compact, per-type table is a reasonable starting point. Most synchronized ro
 | `failure` | A reason, the side and revision it belongs to, and a resolution path. Preserve unknown future codes. |
 | `modified` and revision | Time for display or scheduling. Use a monotonically increasing local revision to match work. Millisecond timestamps can tie or move backwards. |
 
-Use separate representations for a local draft, an incoming event and a durable upload attempt. They can share a SQL connection and encoding helpers. For the durable table, start with constraints such as `CHECK(base IS NULL OR ours IS NOT NULL)`, `CHECK(theirs IS NULL OR tag IS NOT NULL)` and a 16-byte check for a non-null schema. Validate migration fixtures before enforcing them. Reserve top-level JSON null explicitly or encode deletion outside the document. The current `x'00'` is also valid JSONB null. Draft tables do not need the pending-upload index.
+Use separate representations for a local draft, an incoming event and a durable upload attempt. They can share a SQL connection and encoding helpers. For the durable table, start with constraints such as `CHECK(base IS NULL OR ours IS NOT NULL)`, `CHECK(theirs IS NULL OR tag IS NOT NULL)` and a 16-byte check for a non-null schema. Reserve top-level JSON null explicitly or encode deletion outside the document. The current `x'00'` is also valid JSONB null. Draft tables do not need the pending-upload index.
 
 **Other risks found by inspection.** Table names lose the module prefix and can change with refactoring. SQLite folds ASCII case in identifiers. Distinct Swift types can therefore share storage, while `schemas.values.first` picks a type by table name. Typed names also bypass the reserved-prefix validation used by downloads. A name starting with `_` is excluded from pending enumeration. Introduce a stable persisted type ID, explicit aliases for renames and a one-to-one registry that rejects ambiguous names. Keep internal SQL names independent of model names. See [Database.Rows L11–19](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Rows.swift#L11-L19), [Database.Rows L312–324](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Rows.swift#L312-L324), [Database.Rows L365–377](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Rows.swift#L365-L377) and [Database.Save L61–67](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Save.swift#L61-L67).
 
@@ -197,7 +203,7 @@ Keep type metadata independent of work completion. On rollback discard only prov
 | Context | Own edit origins, user changes and cached previews. Point, list and count consume the same projection. Reads leave user intent intact. |
 | SQLite writer | Re-read the authoritative revision, apply the decision, persist document, operation metadata, failures and cursor together. Only committed state becomes visible to other contexts. |
 | Sync adapter | Network, bounded batches, retries, operation identity and server-specific version checks. No network operation should hold a database lock. |
-| Background reconciliation | Process previously unknown types and migrations in bounded batches. Never send unresolved rows. Let a reader preview a pending merge without silently marking it resolved. |
+| Background reconciliation | Process previously unknown types in bounded batches. Never send unresolved rows. Let a reader preview a pending merge without silently marking it resolved. |
 
 Start with one transactional writer. If profiling shows that Swift decoding and merging hold it too long, compute from a snapshot outside the write lock and apply with an expected revision check. Recompute on mismatch. Keep SQL responsible for selection, joins, constraints and atomicity. Avoid reimplementing Swift custom merge rules in triggers.
 
@@ -290,7 +296,7 @@ The tests already cover many meaningful paths. SQLite validates codec output, pr
 
 1. Run the supplied key and draft cases with disk and memory stores. Repeat each interleaving with no read, point read, list and count. Check both stored and returned IDs, the visible value and the next pending operation.
 2. Extend the current upload tests in [UploadingScenarios L9–40](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Tests/SQLTests/Scenarios/UploadingScenarios.swift#L9-L40) and [UploadingScenarios L94–114](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Tests/SQLTests/Scenarios/UploadingScenarios.swift#L94-L114) to include first creates, undo, corrected refusals, duplicated responses, delayed responses, restart after sending and cursor replay. Preserve equal and unequal increment controls.
-3. For migrations, run two app schemas against the same file over at least two edit cycles. Generate missing keys, nested future properties, unknown failure codes and reordered keys. Check raw server JSON after each save.
+3. Round-trip downloaded documents through at least two edit cycles. Generate missing keys, nested future properties, unknown failure codes and reordered keys. Check raw server JSON after each save.
 4. Add file-backed failure injection at prepare, write, commit and post-commit cleanup. Test two open writers, busy snapshots, index creation failure, cursor replacement and stale registration. After reopen, assert both page and cursor persisted together and replay is safe.
 5. Run differential predicate cases on SQLite 3.45 and 3.51+, before and after indexing, including Apple Foundation on macOS. Include public-client tests without `@testable`, malformed codec inputs and randomized encode/decode sequences. The [CI workflow](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/.github/workflows/ci.yml#L8-L22) runs Linux alone.
 

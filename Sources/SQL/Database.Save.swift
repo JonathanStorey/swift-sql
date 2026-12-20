@@ -66,13 +66,6 @@ extension Database {
                         // merges when its type is registered.
                         let schema: Schema? = connection.schemas.values.first { (schema: Schema) -> Bool in schema.table == table }
                         for draft: Row in waiting {
-                            // Older files may already hold a rounded REAL for this unsigned ID. Never
-                            // guess its owner or silently create a second row. The old key is indexed.
-                            if case .number(let text) = draft.id, text.utf8.count >= 19,
-                               let unsigned = UInt64(text), unsigned > Int64.max,
-                               try connection.withRow(id: .number(String(Double(unsigned))), in: table, { _ in true }) == true {
-                                throw DatabaseError(code: SQLITE_MISMATCH, message: "Ambiguous legacy REAL key in \(table) for \(text). Audit the stored IDs before saving.")
-                            }
                             let stored: Row? = try connection.fetch(id: draft.id, in: table)
                             if draft.tag == nil, draft.ours != nil {
                                 // The app's edit, merged over the stored row from the version it was made from, `base`.

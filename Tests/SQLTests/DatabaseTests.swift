@@ -220,24 +220,6 @@ import Versioning
         try reopened.close()
     }
 
-    @Test func ambiguousLegacyUnsignedKeyRollsBackSave() throws {
-        let db = try Database()
-        let table = Database.tableName(for: UnsignedRecord.self)
-        let record = UnsignedRecord(id: .max, value: 1)
-        let bytes = try JSONBEncoder().encode(record)
-        // This is the REAL key written by the previous codec for both UInt64.max and its neighbor.
-        let legacy = Database.Row(id: .number("1.8446744073709552e+19"), schema: nil, modified: Date(), ours: bytes)
-        try db.insert(legacy, into: table)
-        let context = db.mainContext
-        context.insert(UnsignedRecord(id: .max - 1, value: 2))
-        context.insert(token: Data([1]))
-        let error = #expect(throws: DatabaseError.self) { try context.save() }
-        #expect(error?.code == SQLITE_MISMATCH)
-        #expect(try db.fetch(id: legacy.id, in: table)?.ours == bytes)
-        #expect(try db.fetch(id: .number(String(UInt64.max - 1)), in: table) == nil)
-        #expect(try context.fetchToken() == nil)
-    }
-
     @Test func zeroBytesSeparateTextKeysAndZones() throws {
         let context = Database.Context(try Database())
         let keys = ["é", "é\0", "é\0雪", "é\0雪\0b"]
