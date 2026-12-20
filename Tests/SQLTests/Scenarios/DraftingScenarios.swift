@@ -14,7 +14,8 @@ extension Scenarios {
                 phone.draft(note)
                 try phone.sync()
                 #expect(server.saves == 0)
-                #expect(try phone.note("n1") == nil)
+                // Not stored until saved, while the main context reads its draft.
+                #expect(try phone.row("n1") == nil)
                 #expect(try phone.note("n1") == note)
                 try phone.save()
                 #expect(try phone.drafts().isEmpty)
@@ -112,8 +113,9 @@ extension Scenarios {
                 try phone.pull()
                 #expect(throws: Database.Failure.localMergeConflict) { try phone.save() }
                 #expect(try phone.drafts().first?.failure == .localMergeConflict)
-                // The app takes the other device's version back, and the save goes through.
-                guard let kept: Note = try phone.note("n1") else {
+                // The app takes the other device's version back, read through a context without the failed draft,
+                // and the save goes through.
+                guard let kept: Note = try Database.Context(phone.database).fetch(Note.self, id: "n1") else {
                     Issue.record("The phone lost the note.")
                     return
                 }
