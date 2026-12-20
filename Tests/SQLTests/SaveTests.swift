@@ -149,7 +149,7 @@ import Versioning
         let database: Database = try Database()
         #expect(throws: Abort.self) {
             try database.transaction { (connection: inout Database.Connection) -> Void in
-                try connection.write(Note(id: "n1", title: "Title"))
+                try connection.insert(try Database.Row(Note(id: "n1", title: "Title")), into: "Note")
                 throw Abort()
             }
         }
@@ -166,7 +166,7 @@ import Versioning
         let context: Database.Context = Database.Context(database)
         context.insert(Note(id: "n1", title: "Title"))
         try context.save()
-        _ = try database.transaction { (connection: inout Database.Connection) throws -> Note? in try connection.read(Note.self, id: "n1") }
+        _ = try database.transaction { (connection: inout Database.Connection) throws -> Database.Row? in try connection.fetch(id: .string("n1"), in: "Note") }
         #expect(count("Note", in: database) == 1)
     }
 

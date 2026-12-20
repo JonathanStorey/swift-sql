@@ -77,9 +77,9 @@ struct Item: Codable, Equatable, Identifiable, Sendable {
     /// A database holding ``items``, and the table they are in.
     static func database() throws -> Database {
         let database: Database = try Database()
-        try database.transaction { (connection: inout Database.Connection) -> Void in
-            for item: Item in items { try connection.write(item) }
-        }
+        let seeding: Database.Context = Database.Context(database)
+        for item: Item in items { seeding.insert(item) }
+        try seeding.save()
         return database
     }
 
@@ -296,7 +296,9 @@ struct Item: Codable, Equatable, Identifiable, Sendable {
 
     @Test func deletionsAreNeverSelected() throws {
         let database: Database = try PredicateTests.database()
-        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.erase(Item.self, id: 1) }
+        let deleting: Database.Context = Database.Context(database)
+        deleting.delete(Item.self, id: 1)
+        try deleting.save()
         let context: Database.Context = Database.Context(database)
         #expect(try context.fetch(Item.self, where: #Predicate<Item> { _ in true }).count == PredicateTests.items.count - 1)
         #expect(try context.fetch(Item.self).count == PredicateTests.items.count - 1)

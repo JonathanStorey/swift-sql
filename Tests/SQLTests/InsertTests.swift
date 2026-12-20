@@ -29,8 +29,9 @@ import Versioning
 
     @Test func richModelsRoundTrip() throws {
         let database: Database = try Database()
-        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.write(SQLTests.profile) }
-        let fetched: Profile? = try database.connection.withLock { connection in try connection.read(Profile.self, id: SQLTests.profile.id) }
+        database.mainContext.insert(SQLTests.profile)
+        try database.mainContext.save()
+        let fetched: Profile? = try Database.Context(database).fetch(Profile.self, id: SQLTests.profile.id)
         #expect(fetched == SQLTests.profile)
         // The same value JSONEncoder and JSONDecoder would give.
         let viaJSON: Profile = try JSONDecoder().decode(Profile.self, from: JSONEncoder().encode(SQLTests.profile))

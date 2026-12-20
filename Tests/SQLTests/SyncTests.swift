@@ -45,20 +45,27 @@ import Versioning
         }
     }
 
-    /// Writes `value` here, as the app does.
+    /// Saves `value` here, as the app does: inserted in the main context, whose save registers its type.
     func edit(_ value: Tally, in database: Database) throws {
-        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.write(value) }
+        database.mainContext.insert(value)
+        try database.mainContext.save()
+    }
+
+    /// Deletes tally 1 here, as the app does.
+    func delete(in database: Database) throws {
+        database.mainContext.delete(Tally.self, id: 1)
+        try database.mainContext.save()
     }
 
     /// Forgets the types registered on `database`'s connection, as a new launch does, so a download stays as it is
-    /// until a typed operation registers its type again.
+    /// until a save or ``Database/register(_:)`` registers its type again.
     func forget(in database: Database) {
         database.connection.withLock { (connection: inout Database.Connection) -> Void in connection.schemas = [:] }
     }
 
-    /// The typed fetch of tally 1.
+    /// Tally 1 as the app reads it, through the main context: settled in memory, never written.
     func fetch(in database: Database) throws -> Tally? {
-        try database.connection.withLock { (connection: inout Database.Connection) throws -> Tally? in try connection.read(Tally.self, id: 1) }
+        try database.mainContext.fetch(Tally.self, id: 1)
     }
 
     /// The stored row of tally 1.
@@ -92,8 +99,11 @@ import Versioning
         #expect(try row.theirs == encoded(original))
         #expect(row.ours == nil && row.base == nil && row.tag == Data([1]))
         #expect(row.schema == nil && !row.needsUpload && !row.needsMerge)
-        // A typed fetch validates it once and stamps the app's schema.
+        // A read decodes it and writes nothing.
         #expect(try fetch(in: database) == original)
+        #expect(try stored(in: database)?.schema == nil)
+        // Registering validates it once and stamps the app's schema.
+        try database.register(Tally.self)
         #expect(try stored(in: database)?.schema == (try Database.schema(for: Tally.self).id))
     }
 
@@ -171,7 +181,7 @@ import Versioning
 
     @Test func aRowInSyncTakesTheServersVersion() throws {
         let database: Database = try synced()
-        _ = try fetch(in: database)
+        try database.register(Tally.self)
         var server: Tally = original
         server.title = "Server"
         try download(server, tag: 2, in: database)
@@ -189,7 +199,7 @@ import Versioning
 
     @Test func theSameVersionAgainKeepsItsSchema() throws {
         let database: Database = try synced()
-        _ = try fetch(in: database)
+        try database.register(Tally.self)
         try download(original, tag: 2, in: database)
         let row: Database.Row = try #require(try stored(in: database))
         #expect(row.tag == Data([2]))
@@ -257,8 +267,11 @@ import Versioning
         let row: Database.Row = try #require(try stored(in: database))
         #expect(row.base == Database.Row.tombstone)
         #expect(row.status == .inserted)
-        // The fetch registers the type, which merges two ways: the edit here wins the conflict.
+        // A read merges two ways in memory, the edit here winning the conflict, and writes nothing.
         #expect(try fetch(in: database) == local)
+        #expect(try stored(in: database)?.needsMerge == true)
+        // Registering the type makes the same merge on disk.
+        try database.register(Tally.self)
         let merged: Database.Row = try #require(try stored(in: database))
         #expect(!merged.needsMerge && merged.needsUpload && merged.tag == Data([1]))
     }
@@ -271,7 +284,7 @@ import Versioning
 
     @Test func aServerDeletionOfARowDeletedHereRemovesIt() throws {
         let database: Database = try synced()
-        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.erase(Tally.self, id: 1) }
+        try delete(in: database)
         #expect(try stored(in: database)?.ours == Database.Row.tombstone)
         try download(nil, tag: 2, in: database)
         #expect(try stored(in: database) == nil)
@@ -307,13 +320,13 @@ import Versioning
 
     @Test func deletingAgainOverALocalMergeConflictDeletes() throws {
         let database: Database = try synced()
-        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.erase(Tally.self, id: 1) }
+        try delete(in: database)
         var server: Tally = original
         server.title = "Server"
         try download(server, tag: 2, in: database)
         #expect(try stored(in: database)?.failure == .localMergeConflict)
         // The app deletes again: the deletion wins, and waits to upload over the server's version.
-        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.erase(Tally.self, id: 1) }
+        try delete(in: database)
         let row: Database.Row = try #require(try stored(in: database))
         #expect(row.ours == Database.Row.tombstone && row.base == nil && row.failure == nil)
         #expect(try row.theirs == encoded(server) && row.tag == Data([2]))
@@ -349,7 +362,7 @@ import Versioning
 
     // MARK: Merging
 
-    @Test func fetchMergesByTheTypesOwnRules() throws {
+    @Test func aDownloadMergesByTheTypesOwnRules() throws {
         let database: Database = try synced()
         var local: Tally = original
         local.title = "Ours"
@@ -367,7 +380,7 @@ import Versioning
         #expect(!row.needsMerge && row.needsUpload && row.failure == nil && row.tag == Data([2]))
     }
 
-    @Test func fetchTakesTheServersVersionWhenNothingChangedHere() throws {
+    @Test func settlingTakesTheServersVersionWhenNothingChangedHere() throws {
         let database: Database = try Database()
         var server: Tally = original
         server.title = "Server"
@@ -377,14 +390,18 @@ import Versioning
             ours: try encoded(original), theirs: try encoded(server), base: try encoded(original), tag: Data([2])
         )
         try database.insert(row, into: table)
+        let before: Database.Row? = try stored(in: database)
+        // Read as the server's version, settled in memory only.
         #expect(try fetch(in: database) == server)
+        #expect(try stored(in: database) == before)
+        try database.register(Tally.self)
         let settled: Database.Row = try #require(try stored(in: database))
         #expect(settled.ours == nil && settled.base == nil && !settled.needsUpload)
     }
 
-    @Test func fetchStampsADeletionHereAgainstAnEditThere() throws {
+    @Test func aDeletionHereAgainstAnEditThereIsStamped() throws {
         let database: Database = try synced()
-        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.erase(Tally.self, id: 1) }
+        try delete(in: database)
         var server: Tally = original
         server.title = "Server"
         try download(server, tag: 2, in: database)
@@ -406,8 +423,9 @@ import Versioning
             ours: try encoded(local), theirs: server, base: try encoded(original), tag: Data([2])
         )
         try database.insert(row, into: table)
-        // The edit here still reads, and the stamp stays.
+        // The edit here still reads, and registering stamps why it waits.
         #expect(try fetch(in: database) == local)
+        try database.register(Tally.self)
         #expect(try stored(in: database)?.failure == .schemaMismatch)
         #expect(try fetch(in: database) == local)
         #expect(try stored(in: database)?.failure == .schemaMismatch)
@@ -470,7 +488,7 @@ import Versioning
 
     @Test func pendingSkipsAFailedMerge() throws {
         let database: Database = try synced()
-        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.erase(Tally.self, id: 1) }
+        try delete(in: database)
         var server: Tally = original
         server.title = "Server"
         try download(server, tag: 2, in: database)
@@ -510,7 +528,7 @@ import Versioning
 
     @Test func aConfirmedDeletionRemovesTheRow() throws {
         let database: Database = try synced()
-        try database.transaction { (connection: inout Database.Connection) -> Void in try connection.erase(Tally.self, id: 1) }
+        try delete(in: database)
         let sent: Database.Row = try #require(try pending(in: database).first?.row)
         #expect(try sent.json == nil)
         try receive(in: database) { (context: Database.Context) -> Void in
@@ -617,10 +635,10 @@ import Versioning
         #expect(try database.fetch(id: .number("3"), in: table) == nil)
     }
 
-    @Test func fetchThrowsADatabaseError() throws {
+    @Test func savingToAClosedDatabaseThrowsADatabaseError() throws {
         let database: Database = try synced()
         try database.close()
-        #expect(throws: DatabaseError.self) { try fetch(in: database) }
+        #expect(throws: DatabaseError.self) { try edit(original, in: database) }
     }
 
     @Test func jsonIsCompactText() throws {

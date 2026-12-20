@@ -130,9 +130,10 @@ final class TestDevice {
         try database.mainContext.save()
     }
 
-    /// The note with `id`, as the app reads it.
+    /// The note with `id`, as the app reads it, through the main context: its draft when it has one, otherwise the
+    /// database's last commit, settled in memory and never written.
     func note(_ id: String) throws -> Note? {
-        try database.transaction { (connection: inout Database.Connection) throws -> Note? in try connection.read(Note.self, id: id) }
+        try database.mainContext.fetch(Note.self, id: id)
     }
 
     /// Reads the note with `id`, changes it, and saves it, as an edit in the app does.
@@ -157,14 +158,9 @@ final class TestDevice {
         database.mainContext.delete(Note.self, id: id)
     }
 
-    /// The note with `id` as the app reads it through the main context: its draft, or the database's.
-    func draft(note id: String) throws -> Note? {
-        try database.mainContext.fetch(Note.self, id: id)
-    }
-
     /// Reads the note with `id` through the main context, changes it, and keeps it as a draft.
     func draftEdit(note id: String, _ change: (inout Note) -> Void) throws {
-        guard var note: Note = try draft(note: id) else {
+        guard var note: Note = try self.note(id) else {
             Issue.record("There is no note \(id) to edit.")
             return
         }

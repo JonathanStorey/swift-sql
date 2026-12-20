@@ -1,5 +1,5 @@
-public import Foundation
-public import Versioning
+import Foundation
+import Versioning
 
 extension Database {
     /// One stored document and its sync state, independent of any Swift type.
@@ -24,40 +24,40 @@ extension Database {
     ///
     /// A context's drafts have the same shape: `ours` is the app's edit, and `base` the container's value it is based
     /// on, nil when there was none; `theirs` and `tag` stay nil.
-    public struct Row: Sendable, Hashable, Identifiable {
+    struct Row: Sendable, Hashable, Identifiable {
         /// The value's id in its canonical JSON form: the scalar `JSONEncoder` writes (a number or a string), so
         /// rows written from raw data and from a value produce the same key. Composite ids are objects or arrays.
-        public typealias ID = JSONRepresentation
+        typealias ID = JSONRepresentation
 
         /// What `ours` holds for a deletion made here: JSONB `null`, one byte no value encodes to, so a deletion is
         /// never mistaken for no change.
-        public static let tombstone: Data = Data([0x00])
+        static let tombstone: Data = Data([0x00])
 
-        public var id: ID
+        var id: ID
         /// A schema that fully describes ``value``: the app would write it back unchanged. Nil when unknown, as for a
-        /// row downloaded from a server, until a fetch validates it.
-        public var schema: UUID?
+        /// row downloaded from a server, until registering its type or a save validates it.
+        var schema: UUID?
         /// When ``value`` last changed on this device.
-        public var modified: Date
+        var modified: Date
         /// Why the row is stuck, such as a merge conflict; nil when healthy.
-        public var failure: Failure?
+        var failure: Failure?
         /// This device's version as JSONB, or ``tombstone`` for a deletion made here; nil while it has no change of
         /// its own.
-        public var ours: Data?
+        var ours: Data?
         /// The server's version as JSONB, as of `tag`; nil when the server has none, because the row never synced or
         /// the server deleted it.
-        public var theirs: Data?
+        var theirs: Data?
         /// The server's version `ours` was made from, while the server has moved on to `theirs`: the ancestor of a
         /// merge still to make. Nil while `ours` was made from `theirs`, and ``tombstone`` when it was made from
         /// nothing, such as a row created here under an id the server then sent too.
-        public var base: Data?
+        var base: Data?
         /// The server's metadata for `theirs`, such as an ETag or `CKRecord` system fields; nil means never synced.
-        public var tag: Data?
+        var tag: Data?
 
         /// A new row holding `value`, as an app creates one: keyed by its `id`, modified now, and never synced.
         ///
         /// `schema` stays nil until the database writes the row and stamps it with the schema of the table's type.
-        public init<T: Codable & Identifiable>(_ value: T) throws where T.ID: Codable {
+        init<T: Codable & Identifiable>(_ value: T) throws where T.ID: Codable {
             self.init(
                 id: try ID(id: value.id),
                 schema: nil,
@@ -82,20 +82,20 @@ extension Database {
         }
 
         /// The document as JSONB: `ours` when this device has a change, otherwise `theirs`; nil when deleted.
-        public var value: Data? {
+        var value: Data? {
             guard let ours else { return theirs }
             return ours == Self.tombstone ? nil : ours
         }
 
         /// Whether the row is a tombstone for a deleted document.
-        public var isDeleted: Bool { value == nil }
+        var isDeleted: Bool { value == nil }
 
         /// Whether the row holds a change the server has not seen: it was never uploaded, or it was edited since.
-        public var needsUpload: Bool { ours != nil }
+        var needsUpload: Bool { ours != nil }
 
         /// Whether the server moved on under this device's change, so `ours` must merge with `theirs` before it
-        /// uploads. Registering the row's type, or fetching the rows to upload once it is, makes the merge.
-        public var needsMerge: Bool { base != nil }
+        /// uploads. Registering the row's type makes the merge, as a save makes it for a type already registered.
+        var needsMerge: Bool { base != nil }
 
         /// The document as compact JSON text, as a server stores it, or nil when deleted.
         ///
@@ -103,7 +103,7 @@ extension Database {
         ///
         /// Read without a type, so every field is written, including ones the app's type does not know.
         /// - Throws: `DecodingError` when the stored JSONB is not valid.
-        public var json: String? {
+        var json: String? {
             get throws {
                 guard let value: Data = value else { return nil }
                 return try JSONBDecoder().decode(JSONRepresentation.self, from: value).description
@@ -112,7 +112,7 @@ extension Database {
 
         /// Decodes the document as `type`.
         /// - Throws: `DecodingError.valueNotFound` for a deleted row, or the decoder's error.
-        public func decode<T: Decodable>(_ type: T.Type = T.self) throws -> T {
+        func decode<T: Decodable>(_ type: T.Type = T.self) throws -> T {
             guard let value: Data = value else {
                 throw DecodingError.valueNotFound(type, .init(codingPath: [], debugDescription: "The row \(id) is deleted."))
             }
