@@ -29,6 +29,10 @@ public struct JSONBEncoder {
         let encoding: JSONBEncoding = JSONBEncoding()
         // Closes every container the value opened; a value that writes nothing becomes an empty object.
         try encoding.write(value, at: [])
+        if let error = encoding.containerError { throw error }
+        if encoding.pendingSuper == encoding.bytes.count {
+            throw EncodingError.invalidValue((), .init(codingPath: [], debugDescription: "An empty super encoder has no JSON value."))
+        }
         return Data(encoding.bytes)
     }
 }
@@ -41,6 +45,10 @@ public struct JSONBEncoder {
 /// a tree and allows it, at the cost of an allocation per value).
 final class JSONBEncoding: Encoder, SingleValueEncodingContainer {
     var bytes: [UInt8] = []
+    // Nested container factories cannot throw. Retain the first failed
+    // preparation so even an unused child prevents returning malformed bytes.
+    var containerError: EncodingError?
+    var pendingSuper: Int = -1
     /// The header offsets of the arrays and objects still open, innermost last.
     var open: [Int] = []
     /// The container opened by the value being encoded, so asking for it again (as superclass encoding does)
@@ -99,8 +107,11 @@ final class JSONBEncoding: Encoder, SingleValueEncodingContainer {
     /// Makes the container at `depth` (with header at `start`) the innermost again, closing any nested container
     /// written before it, or throws if it was already closed.
     func prepare(depth: Int, start: Int, codingPath: [any CodingKey]) throws {
-        guard depth < open.count, open[depth] == start else {
-            throw EncodingError.invalidValue((), .init(codingPath: codingPath, debugDescription: "A container was written to after a later sibling or its parent; JSONB is written in order."))
+        guard depth < open.count, open[depth] == start, pendingSuper != bytes.count else {
+            if let containerError { throw containerError }
+            let error = EncodingError.invalidValue((), .init(codingPath: codingPath, debugDescription: "JSONB containers must finish each child before writing a sibling or parent."))
+            containerError = error
+            throw error
         }
         close(downTo: depth + 1)
     }
@@ -296,7 +307,7 @@ private struct JSONBKeyedContainer<Key: CodingKey>: KeyedEncodingContainerProtoc
     }
 
     mutating func nestedContainer<NestedKey: CodingKey>(keyedBy keyType: NestedKey.Type, forKey key: Key) -> KeyedEncodingContainer<NestedKey> {
-        // Not throwing by protocol; an out-of-order write surfaces on the nested container's first use instead.
+        // prepare retains any error for the outer encode call.
         try? writeKey(key)
         let opened: (depth: Int, start: Int) = encoding.openContainer(ElementType.object)
         return KeyedEncodingContainer(JSONBKeyedContainer<NestedKey>(encoding: encoding, depth: opened.depth, start: opened.start, codingPath: codingPath + [key]))
@@ -314,12 +325,14 @@ private struct JSONBKeyedContainer<Key: CodingKey>: KeyedEncodingContainerProtoc
         try? encoding.prepare(depth: depth, start: start, codingPath: codingPath)
         encoding.writeText("super")
         encoding.levelContainer = nil
+        encoding.pendingSuper = encoding.bytes.count
         return encoding
     }
 
     mutating func superEncoder(forKey key: Key) -> any Encoder {
         try? writeKey(key)
         encoding.levelContainer = nil
+        encoding.pendingSuper = encoding.bytes.count
         return encoding
     }
 }
@@ -385,6 +398,7 @@ private struct JSONBUnkeyedContainer: UnkeyedEncodingContainer {
     mutating func superEncoder() -> any Encoder {
         try? next()
         encoding.levelContainer = nil
+        encoding.pendingSuper = encoding.bytes.count
         return encoding
     }
 }

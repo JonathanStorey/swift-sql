@@ -322,9 +322,7 @@ func reviewIssue(
     @Test func wideIntegralFloatingTokenIsExact() throws {
         let data = SQLite().jsonb("9007199254740993.0")
         let integer = try JSONBDecoder().decode(Int64.self, from: data)
-        reviewIssue("JSON-001") {
-            #expect(integer == 9_007_199_254_740_993)
-        }
+        #expect(integer == 9_007_199_254_740_993)
     }
 
     // Proposed page semantics. Current counts explicitly include invalid rows.
@@ -420,13 +418,8 @@ extension ReviewRegressions {
         }
     }
 
-    @Test func outOfOrderContainerMustThrowOrYieldValidJSONB() throws {
-        let valid: Bool
-        do { valid = SQLite().inspect(try JSONBEncoder().encode(Interleaved())).isValid }
-        catch is EncodingError { valid = true }
-        reviewIssue("JSON-002") {
-            #expect(valid)
-        }
+    @Test func outOfOrderContainerThrows() {
+        #expect(throws: EncodingError.self) { try JSONBEncoder().encode(Interleaved()) }
     }
 
     // Policy probe. This records the difference between the lifetime of the

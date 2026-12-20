@@ -223,14 +223,49 @@ final class JSONBDecoding: Decoder, SingleValueDecodingContainer {
             }
             return value
         case ElementType.int5, ElementType.float, ElementType.float5:
-            let number: Double = try float(element, at: codingPath())
-            guard let value: I = I(exactly: number) else {
+            let number = String(decoding: bytes[element.payload], as: UTF8.self)
+            guard let value: I = Self.exactInteger(number, hex: element.type == ElementType.int5) else {
                 throw corrupted("Number \(number) does not fit in \(I.self).", at: codingPath())
             }
             return value
         default:
             throw mismatch(I.self, element, at: codingPath())
         }
+    }
+
+    /// Shift the decimal point in digits. A Double intermediate can round a
+    /// fraction to an integer or change the low bits of a wide identifier.
+    private static func exactInteger<I: FixedWidthInteger>(_ text: String, hex: Bool) -> I? {
+        let sign = text.first == "-" ? "-" : ""
+        let magnitude = text.dropFirst(text.first == "+" || text.first == "-" ? 1 : 0)
+        if hex {
+            guard magnitude.hasPrefix("0x") || magnitude.hasPrefix("0X") else { return nil }
+            return I(sign + magnitude.dropFirst(2), radix: 16)
+        }
+        let parts = magnitude.split(maxSplits: 1, omittingEmptySubsequences: false) { $0 == "e" || $0 == "E" }
+        guard let mantissa = parts.first else { return nil }
+        let decimal = mantissa.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false)
+        let digits = decimal.joined()
+        guard !digits.isEmpty, digits.utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
+        let significant = digits.drop(while: { $0 == "0" })
+        var exponent = 0
+        if parts.count == 2 {
+            let power = parts[1]
+            let unsigned = power.dropFirst(power.first == "-" || power.first == "+" ? 1 : 0)
+            guard !unsigned.isEmpty, unsigned.utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
+            guard let parsed = Int(power) else { return significant.isEmpty ? 0 : nil }
+            exponent = parsed
+        }
+        if significant.isEmpty { return 0 }
+        let fraction = decimal.count == 2 ? decimal[1].count : 0
+        // Bound both the subtraction and padding even for extreme exponents.
+        guard exponent >= fraction - significant.count, exponent <= fraction + I.bitWidth else { return nil }
+        let shift = exponent - fraction
+        if shift < 0 {
+            guard significant.suffix(-shift).allSatisfy({ $0 == "0" }) else { return nil }
+            return I(sign + significant.dropLast(-shift))
+        }
+        return I(sign + String(significant) + String(repeating: "0", count: shift))
     }
 
     /// Parses any number form, including JSON5's hexadecimal integers and `.5`-style floats. SQLite stores
