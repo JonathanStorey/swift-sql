@@ -628,13 +628,11 @@ extension Database.Connection {
     /// on an alias. Not `value`, which `json_each` names a column of its own, so a list's subquery would read that.
     static let document: String = "coalesce(ours, theirs)"
 
-    /// The values of `type` a context shows in `table`, those `predicate` selects or all, sorted by `order` then by
-    /// id, at most `limit`, in one query over the context's drafts, the rows ``settle(_:as:using:)`` kept, and the
-    /// container's rows: each id's draft when it has one, otherwise its settled value, otherwise the container's.
-    /// A deletion, or a value that does not decode as `type`, is never returned.
-    ///
-    ///     let query: PredicateSQL = try PredicateSQL(predicate, on: Database.Connection.document)
-    ///     let notes: [Note] = try drafts.fetch(Note.self, in: "Note", where: query, orderedBy: ["(coalesce(ours, theirs) ->> '$.title') COLLATE SWIFT"], limit: 50)
+    /// The kept statement, bound, that reads `selecting`, such as ``document`` or `count(*)`, over the rows a context
+    /// shows in `table`, those `predicate` selects or all, sorted by `order` then by id, at most `limit`, in one query
+    /// over the context's drafts, the rows ``settle(_:as:using:)`` kept, and the container's rows: each id's draft when
+    /// it has one, otherwise its settled value, otherwise the container's, and never a deletion. Nil when no source
+    /// holds a row. The caller steps it, then resets it and clears its bindings.
     ///
     /// `predicate` and `order` read ``document``, so an index the container has on an expression they spell serves
     /// them.
@@ -643,10 +641,8 @@ extension Database.Connection {
     /// where it reads it. A source with no rows, or no table, has no arm, and nothing checks for its ids: with no
     /// drafts, the query reads the container alone, as a query of one table, which an index can answer outright. With
     /// drafts, the container's arm is sorted and limited on its own as well, since only its first `limit` rows can
-    /// make the page: through an index, it stops there rather than reading the table. Only the rows returned are
-    /// decoded, straight from SQLite's buffer, into values that share nothing with the connection, so they can leave
-    /// its lock.
-    mutating func fetch<T: Decodable & SendableMetatype>(_ type: T.Type, in table: String, where predicate: PredicateSQL?, orderedBy order: [String], limit: Int?) throws -> sending [T] {
+    /// make the page: through an index, it stops there rather than reading the table.
+    private mutating func list(_ table: String, where predicate: PredicateSQL?, orderedBy order: [String], limit: Int?, selecting: String) throws -> OpaquePointer? {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
         // Whether each source holds a row: one step of a kept statement each, and false for a table not made yet.
         var holds: [Bool] = []
@@ -683,10 +679,10 @@ extension Database.Connection {
         var ownLimit: Bool = false
         switch (arms.isEmpty, saving) {
         case (true, nil):
-            return []
+            return nil
         case (true, let saving?):
             // The container alone: one table, sorted and limited as it is read.
-            sql = "SELECT \(document) " + saving + sorted + limited
+            sql = "SELECT \(selecting) " + saving + sorted + limited
         default:
             // Only the container's first `limit` rows can make the page, so its arm stops there, in a subquery of its
             // own, as an arm of a compound cannot sort alone.
@@ -694,10 +690,9 @@ extension Database.Connection {
                 ownLimit = limit != nil
                 arms.append("SELECT * FROM (SELECT id, ours, theirs \(saving)\(ownLimit ? sorted + limited : ""))")
             }
-            sql = "SELECT \(document) FROM (" + arms.joined(separator: " UNION ALL ") + ")" + sorted + limited
+            sql = "SELECT \(selecting) FROM (" + arms.joined(separator: " UNION ALL ") + ")" + sorted + limited
         }
         let statement: OpaquePointer = try self.statement(sql)
-        defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
 
         // The predicate's arguments for each arm, in the order the arms spell their `?`s, with the container's own
         // limit after its arguments when it has one, then the page's limit. Each bind runs only while the ones before
@@ -724,7 +719,30 @@ extension Database.Connection {
             index += 1
             code = sqlite3_bind_int64(statement, index, Int64(limit))
         }
-        guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
+        guard code == SQLITE_OK else {
+            sqlite3_reset(statement)
+            sqlite3_clear_bindings(statement)
+            throw DatabaseError(code: code, handle: handle)
+        }
+        return statement
+
+    }
+
+    /// The values of `type` a context shows in `table`, those `predicate` selects or all, sorted by `order` then by
+    /// id, at most `limit`, as ``list(_:where:orderedBy:limit:selecting:)`` reads them. A value that does not decode as
+    /// `type` is never returned.
+    ///
+    ///     let query: PredicateSQL = try PredicateSQL(predicate, on: Database.Connection.document)
+    ///     let notes: [Note] = try drafts.fetch(Note.self, in: "Note", where: query, orderedBy: ["(coalesce(ours, theirs) ->> '$.title') COLLATE SWIFT"], limit: 50)
+    ///
+    /// Only the rows returned are decoded, straight from SQLite's buffer, into values that share nothing with the
+    /// connection, so they can leave its lock.
+    mutating func fetch<T: Decodable & SendableMetatype>(_ type: T.Type, in table: String, where predicate: PredicateSQL?, orderedBy order: [String], limit: Int?) throws -> sending [T] {
+        guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
+        guard let statement: OpaquePointer = try list(table, where: predicate, orderedBy: order, limit: limit, selecting: Database.Connection.document) else {
+            return []
+        }
+        defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
 
         var values: [T] = []
         let decoder: JSONBDecoder = JSONBDecoder()
@@ -744,6 +762,20 @@ extension Database.Connection {
         }
         guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
         return values
+    }
+
+    /// How many values a context shows in `table`, those `predicate` selects or all, as
+    /// ``list(_:where:orderedBy:limit:selecting:)`` counts them: SQLite counts, through an index where one serves, and
+    /// nothing is decoded. A value that would not decode counts, as SQLite cannot tell.
+    ///
+    ///     let open: Int = try drafts.count(in: "Note", where: query)
+    mutating func count(in table: String, where predicate: PredicateSQL?) throws -> Int {
+        guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
+        guard let statement: OpaquePointer = try list(table, where: predicate, orderedBy: [], limit: nil, selecting: "count(*)") else { return 0 }
+        defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
+        let stepped: Int32 = sqlite3_step(statement)
+        guard stepped == SQLITE_ROW else { throw DatabaseError(code: stepped, handle: handle) }
+        return Int(sqlite3_column_int64(statement, 0))
     }
 
     /// Settles every row of `schema`'s table that may not be: stamped with another schema or none, waiting to merge,

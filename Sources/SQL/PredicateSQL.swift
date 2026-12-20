@@ -101,8 +101,8 @@ extension PredicateSQL {
     /// A stored value an expression reads: the variable it starts from, and the key path from that variable's value.
     fileprivate typealias Read = (variable: PredicateExpressions.VariableID, keyPath: AnyKeyPath)
 
-    /// A constant as JSON, to look at, and as the JSONB `JSONBEncoder` writes, as a stored value of its type is written,
-    /// to bind.
+    /// A constant as JSON, to look at, and for a list or an object, as the JSONB `JSONBEncoder` writes, as a stored
+    /// value of its type is written, to bind; a scalar binds by its JSON, and its JSONB may be empty.
     fileprivate typealias Constant = (json: JSONRepresentation, jsonb: Data)
 
     /// The table-valued function that reads a list's elements: `jsonb_each` keeps a list or object element as JSONB,
@@ -872,6 +872,15 @@ extension PredicateExpressions.DictionaryKeyDefaultValueSubscript: SQLExpression
 
 extension PredicateExpressions.Value: SQLExpression, SQLConstant {
     fileprivate var constant: PredicateSQL.Constant? {
+        // Text, a `Bool` and an integer, the constants most predicates hold, are their JSON as they are: encoding one
+        // and reading it back costs microseconds per fetch for the same JSON. A scalar binds by its JSON, so it needs
+        // no JSONB.
+        switch value {
+        case let text as String: return (.string(text), Data())
+        case let flag as Bool: return (.bool(flag), Data())
+        case let integer as any BinaryInteger: return (.number("\(integer)"), Data())
+        default: break
+        }
         guard let type = Output.self as? any Encodable.Type else { return nil }
         return encoded(as: type)
     }

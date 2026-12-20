@@ -292,27 +292,59 @@ extension Database.Context {
         }
         container.index(columns, on: Database.tableName(for: type))
         return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> [T] in
-            // As in `fetch(_:id:)`.
-            let schema: Database.Schema = try drafts.schema(for: type)
-            let table: String = schema.table
             // One snapshot of the container for the drafts' rebase and the query, so both read the same commit.
-            return try drafts.snapshot { (drafts: inout Database.Connection) throws -> [T] in
-                let version: Int64 = try drafts.dataVersion(of: "container")
-                if checked.withLock({ (checked: inout [String: Int64]) -> Int64? in checked[table] }) != version {
-                    // The container's rows waiting to merge, settled as a fetch by id settles them, so the query reads
-                    // what `fetch(_:id:)` returns. None, unless a download reached a type not registered yet.
-                    try drafts.settle(table, as: type, using: schema)
-                    // The drafts made from a value the container has since moved on from, rebased as `fetch(_:id:)`
-                    // rebases one, so a predicate and a sort read the app's edits over the newest values.
-                    for var draft: Database.Row in try drafts.fetchStale(in: table) {
-                        let stored: Database.Row? = try drafts.fetch(id: draft.id, in: table, of: "container")
-                        try rebase(&draft, onto: stored, as: type, using: schema, drafts: &drafts)
-                    }
-                    checked.withLock { (checked: inout [String: Int64]) -> Void in checked[table] = version }
-                }
+            try drafts.snapshot { (drafts: inout Database.Connection) throws -> [T] in
+                let table: String = try update(type, drafts: &drafts)
                 return try drafts.fetch(type, in: table, where: condition, orderedBy: order, limit: limit)
             }
         }
+    }
+
+    /// How many values of `type` the app sees through this context, those `predicate` selects or all, as
+    /// ``fetch(_:where:sortedBy:limit:)`` would list them, as SwiftData's `fetchCount(_:)` counts: SQLite counts, and
+    /// nothing is decoded, so a badge's count reads no value. A stored value that would not decode is counted.
+    ///
+    ///     let open: Int = try context.fetchCount(Note.self, where: #Predicate { !$0.isDone })
+    ///
+    /// The second count of a shape in a launch builds the index it reads through, as a list fetch does: the values it
+    /// tests for equality, then the first value it orders. A list fetch's index that begins with those serves it.
+    /// - Throws: A ``DatabaseError`` when SQLite cannot run `predicate` exactly as Swift does, before anything is
+    ///   read; a database error reading; or an error decoding a version being merged.
+    public func fetchCount<T: Codable & Identifiable & SendableMetatype>(_ type: T.Type, where predicate: Predicate<T>? = nil) throws -> Int where T.ID: Encodable {
+        // As in `fetch(_:where:sortedBy:limit:)`.
+        let condition: PredicateSQL? = try predicate.map { (predicate: Predicate<T>) throws -> PredicateSQL in try PredicateSQL(predicate, on: Database.Connection.document) }
+        container.index((condition?.equalities ?? []) + (condition?.orderings.prefix(1) ?? []), on: Database.tableName(for: type))
+        return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Int in
+            try drafts.snapshot { (drafts: inout Database.Connection) throws -> Int in
+                let table: String = try update(type, drafts: &drafts)
+                return try drafts.count(in: table, where: condition)
+            }
+        }
+    }
+
+    /// Brings the drafts of `type` up to date for a list fetch or a count, in the snapshot under way on `drafts`, the
+    /// context's connection, whose lock the caller holds, and returns the type's table.
+    ///
+    /// Each of the container's rows waiting for a merge is settled in memory, and each draft made from a value the
+    /// container has moved on from is rebased onto it, as ``fetch(_:id:)`` does for one, only when a commit has
+    /// reached the container since this context last did it for `type`: otherwise nothing is read.
+    private func update<T: Codable & SendableMetatype>(_ type: T.Type, drafts: inout Database.Connection) throws -> String {
+        // As in `fetch(_:id:)`.
+        let schema: Database.Schema = try drafts.schema(for: type)
+        let table: String = schema.table
+        let version: Int64 = try drafts.dataVersion(of: "container")
+        guard checked.withLock({ (checked: inout [String: Int64]) -> Int64? in checked[table] }) != version else { return table }
+        // The container's rows waiting to merge, settled as a fetch by id settles them, so the query reads what
+        // `fetch(_:id:)` returns. None, unless a download reached a type not registered yet.
+        try drafts.settle(table, as: type, using: schema)
+        // The drafts made from a value the container has since moved on from, rebased as `fetch(_:id:)` rebases one,
+        // so a predicate and a sort read the app's edits over the newest values.
+        for var draft: Database.Row in try drafts.fetchStale(in: table) {
+            let stored: Database.Row? = try drafts.fetch(id: draft.id, in: table, of: "container")
+            try rebase(&draft, onto: stored, as: type, using: schema, drafts: &drafts)
+        }
+        checked.withLock { (checked: inout [String: Int64]) -> Void in checked[table] = version }
+        return table
     }
 
     /// Rebases `draft` onto `stored`, the container's row for its id, read with it, when the container's value has
@@ -321,8 +353,8 @@ extension Database.Context {
     /// container's value its new `base`, written to the drafts. A merge that fails is stamped on the draft, which keeps
     /// its value. A draft still made from the container's value is left as it is.
     ///
-    /// The one rebase behind ``fetch(_:id:)`` and ``fetch(_:where:sortedBy:limit:)``, on `drafts`, the context's
-    /// connection, whose lock the caller holds.
+    /// The one rebase behind ``fetch(_:id:)``, ``fetch(_:where:sortedBy:limit:)`` and ``fetchCount(_:where:)``, on
+    /// `drafts`, the context's connection, whose lock the caller holds.
     private func rebase<T: Codable & SendableMetatype>(
         _ draft: inout Database.Row, onto stored: Database.Row?, as type: T.Type, using schema: Database.Schema, drafts: inout Database.Connection
     ) throws {

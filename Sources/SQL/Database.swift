@@ -92,6 +92,22 @@ public final class Database: Sendable {
         // The collations and functions predicates and sorts call, on every connection, so a context's own queries
         // find them too.
         if tuned == SQLITE_OK { tuned = PredicateSQL.register(on: handle) }
+        // An index on text keeps rows in the order its collation gave when it was built: Swift's own `String` order,
+        // or Foundation's lexical one, which an OS update can change, as a new Unicode version changes how some text
+        // normalizes, and then the index would hand back pages in the old order. So the file keeps the version its
+        // indexes were built under, and an open under another rebuilds every index on those collations. A file in
+        // use by another process may refuse, and then the next open tries again. Drafts in memory have no indexes.
+        if tuned == SQLITE_OK, path != ":memory:" {
+            var statement: OpaquePointer? = nil
+            var built: Int32 = 0
+            if sqlite3_prepare_v2(handle, "PRAGMA user_version", -1, &statement, nil) == SQLITE_OK, sqlite3_step(statement) == SQLITE_ROW {
+                built = sqlite3_column_int(statement, 0)
+            }
+            sqlite3_finalize(statement)
+            if built != Database.collationVersion {
+                sqlite3_exec(handle, "REINDEX SWIFT; REINDEX LEXICAL; PRAGMA user_version = \(Database.collationVersion)", nil, nil, nil)
+            }
+        }
         guard tuned == SQLITE_OK else {
             let message: String = String(cString: sqlite3_errmsg(handle))
             sqlite3_close(handle)
@@ -99,6 +115,18 @@ public final class Database: Sendable {
         }
         connection = Mutex(Connection(handle: handle))
     }
+
+    /// The version of the order the `SWIFT` and `LEXICAL` collations give text, which ``init(path:readOnlyURI:)``
+    /// keeps in a file's `user_version`: a 32-bit FNV-1a hash of the operating system's version, which names its
+    /// build, so every update counts as a change, and of this library's own collation code, numbered before it.
+    static let collationVersion: Int32 = {
+        var hash: UInt32 = 2_166_136_261
+        for byte: UInt8 in "1 \(ProcessInfo.processInfo.operatingSystemVersionString)".utf8 {
+            hash = (hash ^ UInt32(byte)) &* 16_777_619
+        }
+        // Never 0, a new file's own `user_version`, so a new file is stamped as it opens.
+        return Int32(bitPattern: hash == 0 ? 1 : hash)
+    }()
 
     deinit {
         // Nothing else can hold the connection now; a failure here has no one to report to.

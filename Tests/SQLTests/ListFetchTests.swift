@@ -23,6 +23,8 @@ import Testing
         if let predicate { shown = shown.filter { (item: Item) -> Bool in (try? predicate.evaluate(item)) ?? false } }
         let all: [Int] = (sort.isEmpty ? shown : shown.sorted(using: sort + [SortDescriptor(\Item.id)])).map(\.id)
         let expected: [Int] = limit.map { (limit: Int) -> [Int] in Array(all.prefix(limit)) } ?? all
+        // A count is of every value the predicate selects, whatever the sort and limit.
+        #expect(try context.fetchCount(Item.self, where: predicate) == shown.count, sourceLocation: sourceLocation)
         if !sort.isEmpty {
             #expect(listed == expected, sourceLocation: sourceLocation)
         } else if limit == nil {
@@ -186,6 +188,42 @@ import Testing
         // A fetch with nothing to search reads every row, and asks for nothing.
         for _ in 0..<2 { _ = try context.fetch(Item.self, where: #Predicate<Item> { $0.tags.contains("a") }) }
         #expect(built().count == Database.indexesPerTable)
+    }
+
+    @Test func aFileOpenedUnderAnotherCollationVersionRebuildsItsTextIndexes() throws {
+        let path: String = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).sqlite").path(percentEncoded: false)
+        defer {
+            for suffix: String in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: path + suffix) }
+        }
+        /// The file's `user_version`, which holds the collation version its text indexes were built under.
+        func version(of database: Database) -> Int32 {
+            database.connection.withLock { (connection: inout Database.Connection) -> Int32 in
+                var statement: OpaquePointer? = nil
+                sqlite3_prepare_v2(connection.handle, "PRAGMA user_version", -1, &statement, nil)
+                defer { sqlite3_finalize(statement) }
+                return sqlite3_step(statement) == SQLITE_ROW ? sqlite3_column_int(statement, 0) : -1
+            }
+        }
+        let byTitle: [SortDescriptor<Item>] = [SortDescriptor(\Item.title)]
+        var listed: [Int] = []
+        do {
+            // A new file is stamped as it opens, and gets an index on text from a fetch repeated.
+            let database: Database = try Database(at: URL(filePath: path))
+            #expect(version(of: database) == Database.collationVersion)
+            try database.transaction { (connection: inout Database.Connection) -> Void in
+                for item: Item in PredicateTests.items { try connection.write(item) }
+            }
+            let context: Database.Context = Database.Context(database)
+            for _ in 0..<2 { listed = try context.fetch(Item.self, sortedBy: byTitle).map(\.id) }
+            // As an OS update leaves it: built under another version.
+            database.connection.withLock { (connection: inout Database.Connection) -> Void in
+                #expect(sqlite3_exec(connection.handle, "PRAGMA user_version = 7", nil, nil, nil) == SQLITE_OK)
+            }
+        }
+        // Opened again, its text indexes are rebuilt and the file stamped with this version; it lists as before.
+        let reopened: Database = try Database(at: URL(filePath: path))
+        #expect(version(of: reopened) == Database.collationVersion)
+        #expect(try Database.Context(reopened).fetch(Item.self, sortedBy: byTitle).map(\.id) == listed)
     }
 
     @Test func listsDraftsAndSavedRowsInMemory() throws {
