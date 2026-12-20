@@ -483,12 +483,33 @@ struct Benchmarks {
             sink &+= try drafted.fetch(Person.self, where: predicate, sortedBy: [byName], limit: 50).count
         } / 1_000 - commit
 
+        // A page sorted by an indexed field, and a lookup by one, before and after the container has the indexes:
+        // created on the writer as the library would, on the very terms the fetch spells.
+        let older: Predicate<Person> = #Predicate<Person> { $0.age > 50 }
+        let name: String = people[7].lastName
+        let named: Predicate<Person> = #Predicate<Person> { $0.lastName == name }
+        let scanPage: Double = try nanoseconds(20) { sink &+= try context.fetch(Person.self, where: older, sortedBy: [byName], limit: 50).count } / 1_000
+        let scanLookup: Double = try nanoseconds(20) { sink &+= try context.fetch(Person.self, where: named).count } / 1_000
+        let term: String = byName.sql(on: Database.Connection.document)!
+        let created: Double = try nanoseconds(1) {
+            try database.connection.withLock { (connection: inout Database.Connection) throws -> Void in
+                let code: Int32 = sqlite3_exec(connection.handle, #"DROP INDEX IF EXISTS "Person.lastName"; CREATE INDEX "Person.lastName" ON "Person" (\#(term))"#, nil, nil, nil)
+                #expect(code == SQLITE_OK)
+            }
+        } / 1_000
+        let indexedPage: Double = try nanoseconds(200) { sink &+= try context.fetch(Person.self, where: older, sortedBy: [byName], limit: 50).count } / 1_000
+        let indexedPageDrafts: Double = try nanoseconds(200) { sink &+= try drafted.fetch(Person.self, where: older, sortedBy: [byName], limit: 50).count } / 1_000
+        let indexedLookup: Double = try nanoseconds(200) { sink &+= try context.fetch(Person.self, where: named).count } / 1_000
+
         print("""
             List Person, \(count) rows in a file, best of 5
               Translate the predicate        \(Int(translate.rounded())) ns per fetch
               Filter, per row                \(Int(filter.rounded())) ns, 50 drafts \(Int(filterDrafts.rounded())) ns  (Swift: fetch all, evaluate \(Int(filterSwift.rounded())) ns)
               Sort all, per row              \(Int(sort.rounded())) ns  (Swift: fetch all, sorted \(Int(sortSwift.rounded())) ns)
               First page of 50, per fetch    \(Int(page.rounded())) µs, 50 drafts \(Int(pageDrafts.rounded())) µs, after a commit \(Int(pageAfterCommit.rounded())) µs  (Swift: \(Int(pageSwift.rounded())) µs)
+              Page of 50 older, by name      \(Int(scanPage.rounded())) µs, indexed \(Int(indexedPage.rounded())) µs, indexed with 50 drafts \(Int(indexedPageDrafts.rounded())) µs
+              Lookup by name                 \(Int(scanLookup.rounded())) µs, indexed \(Int(indexedLookup.rounded())) µs
+              Create the index               \(Int(created.rounded())) µs, once
             """)
         #expect(sink > 0)
     }
