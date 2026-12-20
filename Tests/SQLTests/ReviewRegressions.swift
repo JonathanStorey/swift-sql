@@ -269,8 +269,6 @@ func reviewIssue(
         var address: Address
     }
 
-    // Proposed policy for forward compatibility. Current implementation
-    // explicitly only carries unknown fields at the top level.
     @Test func editingNamePreservesUnknownNestedField() throws {
         let db = try Database()
         let inbox = Database.Context(db)
@@ -284,9 +282,7 @@ func reviewIssue(
         app.insert(local)
         try app.save()
         let json = try inbox.fetchPending().first?.row.json
-        reviewIssue("API-002") {
-            #expect(json?.contains("0150") == true)
-        }
+        #expect(json?.contains("0150") == true)
     }
 
     // MARK: Swift evaluation compared with SQL

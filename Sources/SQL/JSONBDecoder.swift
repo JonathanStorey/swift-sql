@@ -33,6 +33,20 @@ public struct JSONBDecoder {
         return try decoding.read(type, from: root, at: [])
     }
 
+    /// Only the preservation pass needs identities. Ask the decoded elements themselves,
+    /// so renamed CodingKeys and computed IDs work without assuming a JSON key named "id".
+    typealias Identities = [[String]: [Int: AnyHashable]]
+
+    func identities(of type: any Decodable.Type, in data: Data) throws -> Identities {
+        try data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+            let decoding = JSONBDecoding(bytes: bytes.assumingMemoryBound(to: UInt8.self))
+            decoding.identities = [:]
+            let root = try decoding.element(at: 0, end: bytes.count, codingPath: [])
+            _ = try decoding.read(type, from: root, at: [])
+            return decoding.identities ?? [:]
+        }
+    }
+
     /// Decodes as ``decode(_:from:)`` does, and tells whether `type` read every key of every object in `data`.
     ///
     ///     let (person, readsEveryKey) = try JSONBDecoder().decode(Person.self, checking: blob)
@@ -75,6 +89,7 @@ private final class JSONBDecoding: Decoder, SingleValueDecodingContainer {
 
     /// Whether keyed containers count their entries and the keys read, for `decode(_:checking:)`.
     var counts: Bool = false
+    var identities: JSONBDecoder.Identities?
     var entries: Set<Int> = []
     var reads: Set<Int> = []
 
@@ -642,6 +657,10 @@ private struct JSONBUnkeyedContainer: UnkeyedDecodingContainer {
     private mutating func next<T: Decodable>(_ type: T.Type) throws -> T {
         let element: JSONBElement = try peek(type)
         let value: T = try decoding.read(type, from: element, at: path)
+        if decoding.identities != nil, let item = value as? any Identifiable {
+            func identity<I: Identifiable>(_ item: I) -> AnyHashable { AnyHashable(item.id) }
+            decoding.identities?[codingPath.map(\.stringValue), default: [:]][currentIndex] = identity(item)
+        }
         advance(past: element)
         return value
     }

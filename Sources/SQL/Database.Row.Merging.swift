@@ -91,27 +91,18 @@ extension Database.Row {
         let ancestor: Data? = draft.base ?? draft.theirs
         let decoder: JSONBDecoder = JSONBDecoder()
 
-        // Carry forward. When another version of the app wrote this row, the version the draft came from may hold
-        // top-level properties the app's type does not know; the app dropped them when it decoded and encoded the
-        // value again. They are put back into the draft from that version, so a merge keeps them, and any change the
-        // other version made to them since wins. Nested objects are not completed.
-        var draft: Database.Row = draft
-        var carried: Bool = false
-        if schema != draft.schema, let ancestor, let drafted: Data = draft.value {
-            var root: JSONSchema = entry.schema
-            while case .annotated(let inner, _) = root { root = inner }
-            if case .object(let properties, _) = root,
-               case .object(let original) = try decoder.decode(JSONRepresentation.self, from: ancestor),
-               case .object(var completed) = try decoder.decode(JSONRepresentation.self, from: drafted) {
-                let known: Set<String> = Set(properties.map(\.key))
-                let unknown: JSONRepresentation.Object = original.filter { (pair: (key: String, value: JSONRepresentation)) -> Bool in
-                    !known.contains(pair.key) && !completed.contains { $0.key == pair.key }
-                }
-                if !unknown.isEmpty {
-                    completed += unknown
-                    draft.ours = try JSONBEncoder().encode(JSONRepresentation.object(completed))
-                    carried = true
-                }
+        // Complete from the checkout, never from a peer's newer version. The three-way
+        // merge can then distinguish an untouched field from a peer edit or deletion.
+        var draft = draft
+        var carried = false
+        if schema != draft.schema, let ancestor, let edited = draft.value, ancestor != edited {
+            let original = try decoder.decode(JSONRepresentation.self, from: ancestor)
+            let proposed = try decoder.decode(JSONRepresentation.self, from: edited)
+            let fields = PreservedFields(type: entry.type, original: ancestor, edited: edited)
+            let completed = try fields.complete(proposed, from: original, using: entry.schema)
+            if completed != proposed {
+                draft.ours = try JSONBEncoder().encode(completed)
+                carried = true
             }
         }
 
