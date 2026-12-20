@@ -102,6 +102,92 @@ import Testing
         try ListFetchTests.listsDraftsAndSavedRowsTogether(database)
     }
 
+    @Test func aShapeFetchedTwiceGetsTheIndexItReadsThrough() throws {
+        let database: Database = try PredicateTests.database()
+        let context: Database.Context = Database.Context(database)
+        let document: String = Database.Connection.document
+        /// The names of the indexes fetches built on the items' table.
+        func built() -> [String] {
+            database.connection.withLock { (connection: inout Database.Connection) -> [String] in
+                var statement: OpaquePointer? = nil
+                sqlite3_prepare_v2(connection.handle, #"SELECT name FROM sqlite_schema WHERE tbl_name = 'Item' AND name LIKE 'Item(%'"#, -1, &statement, nil)
+                defer { sqlite3_finalize(statement) }
+                var names: [String] = []
+                while sqlite3_step(statement) == SQLITE_ROW { names.append(String(cString: sqlite3_column_text(statement, 0))) }
+                return names
+            }
+        }
+        /// How SQLite reads the container's rows for a fetch of this shape, as the fetch spells its query: each step
+        /// of its plan, such as `SEARCH shown USING INDEX …`.
+        func plan(_ predicate: Predicate<Item>?, _ sort: [SortDescriptor<Item>]) throws -> [String] {
+            let condition: String = try predicate.map { (predicate: Predicate<Item>) throws -> String in
+                " AND " + (try PredicateSQL(predicate, on: document).condition)
+            } ?? ""
+            let order: String = sort.isEmpty ? "" : " ORDER BY " + sort.map { (descriptor: SortDescriptor<Item>) -> String in descriptor.sql(on: document)! }.joined(separator: ", ") + ", id LIMIT 2"
+            let sql: String = #"EXPLAIN QUERY PLAN SELECT \#(document) FROM "Item" AS shown WHERE \#(document) IS NOT NULL AND \#(document) != x'00'"# + condition + order
+            return database.connection.withLock { (connection: inout Database.Connection) -> [String] in
+                var statement: OpaquePointer? = nil
+                sqlite3_prepare_v2(connection.handle, sql, -1, &statement, nil)
+                defer { sqlite3_finalize(statement) }
+                var steps: [String] = []
+                while sqlite3_step(statement) == SQLITE_ROW { steps.append(String(cString: sqlite3_column_text(statement, 3))) }
+                return steps
+            }
+        }
+        /// Fetches the shape twice, checking that the first builds nothing and the second builds one index, in place
+        /// of another when `replacing`, lists the same, and reads through an index, without a sort of its own.
+        func twice(_ predicate: Predicate<Item>?, _ sort: [SortDescriptor<Item>], replacing: Bool = false, sourceLocation: SourceLocation = #_sourceLocation) throws {
+            let before: Int = built().count - (replacing ? 1 : 0)
+            let first: [Int] = try context.fetch(Item.self, where: predicate, sortedBy: sort, limit: sort.isEmpty ? nil : 2).map(\.id)
+            #expect(built().count == before + (replacing ? 1 : 0), sourceLocation: sourceLocation)
+            let second: [Int] = try context.fetch(Item.self, where: predicate, sortedBy: sort, limit: sort.isEmpty ? nil : 2).map(\.id)
+            #expect(built().count == before + 1, sourceLocation: sourceLocation)
+            #expect(sort.isEmpty ? Set(second) == Set(first) : second == first, sourceLocation: sourceLocation)
+            let steps: [String] = try plan(predicate, sort)
+            #expect(steps.contains { (step: String) -> Bool in step.contains("USING INDEX Item(") }, "\(steps)", sourceLocation: sourceLocation)
+            #expect(!steps.contains { (step: String) -> Bool in step.contains("TEMP B-TREE") }, "\(steps)", sourceLocation: sourceLocation)
+        }
+
+        let title: String = "Plan"
+        // A page of the open items by title: their test, then the sort and the id that breaks its ties.
+        try twice(#Predicate<Item> { $0.isDone == false }, [SortDescriptor(\Item.title)])
+        // A shape whose columns begin the page's index, which serves it: no index of its own.
+        for _ in 0..<2 { _ = try context.fetch(Item.self, where: #Predicate<Item> { $0.isDone == false }) }
+        #expect(built().count == 1)
+        #expect(try plan(#Predicate<Item> { $0.isDone == false }, []).contains { (step: String) -> Bool in step.contains("USING INDEX Item(") })
+        // A lookup of text, compared as Swift compares it, through the index's collation.
+        try twice(#Predicate<Item> { $0.title == title }, [])
+        // A range, a stored Bool tested alone, and the constant on the left.
+        try twice(#Predicate<Item> { 1 < $0.rank && $0.isDone }, [])
+        // A sort alone, in reverse.
+        try twice(nil, [SortDescriptor(\Item.rank, order: .reverse)])
+        // Sorts alone up to the cap: a date, optional text, a Decimal's exact text, and text in reverse.
+        let more: [[SortDescriptor<Item>]] = [
+            [SortDescriptor(\Item.due)], [SortDescriptor(\Item.subtitle)], [SortDescriptor(\Item.price)], [SortDescriptor(\Item.title, order: .reverse)],
+        ]
+        for sort: [SortDescriptor<Item>] in more.prefix(Database.indexesPerTable - 4) { try twice(nil, sort) }
+        #expect(built().count == Database.indexesPerTable)
+
+        // Past the cap, while every index serves a shape asked for in this launch, a shape reads without one.
+        let byScore: [SortDescriptor<Item>] = [SortDescriptor(\Item.score)]
+        for _ in 0..<2 { _ = try context.fetch(Item.self, sortedBy: byScore, limit: 2) }
+        #expect(built().count == Database.indexesPerTable)
+        #expect(!built().contains { (name: String) -> Bool in name.contains("score") })
+
+        // A later launch, which has asked for nothing yet, asks for the page's shape once, then the new shape twice:
+        // an index no fetch asked for in this launch gives way, never the page's.
+        database.indexes.withLock { (indexes: inout [String: Bool]) -> Void in indexes.removeAll() }
+        let page: [String] = built().filter { (name: String) -> Bool in name.contains("title") && name.contains("isDone") }
+        _ = try context.fetch(Item.self, where: #Predicate<Item> { $0.isDone == false }, sortedBy: [SortDescriptor(\Item.title)], limit: 2)
+        try twice(nil, byScore, replacing: true)
+        #expect(built().count == Database.indexesPerTable)
+        #expect(built().contains { (name: String) -> Bool in name.contains("score") })
+        #expect(page.count == 1 && built().contains(page[0]))
+        // A fetch with nothing to search reads every row, and asks for nothing.
+        for _ in 0..<2 { _ = try context.fetch(Item.self, where: #Predicate<Item> { $0.tags.contains("a") }) }
+        #expect(built().count == Database.indexesPerTable)
+    }
+
     @Test func listsDraftsAndSavedRowsInMemory() throws {
         try ListFetchTests.listsDraftsAndSavedRowsTogether(try Database())
     }

@@ -439,6 +439,18 @@ struct Benchmarks {
         try database.transaction { (connection: inout Database.Connection) -> Void in
             for person: Person in people { try connection.write(person) }
         }
+        // Indexes of the library's own naming, on no row, hold the table at its cap, so the fetches below read every
+        // row, as each shape's first fetch does, and cost no save anything. Counted as asked for in this launch, so
+        // none gives way. Dropped before the indexed fetches.
+        let fillers: [String] = (0..<Database.indexesPerTable).map { (index: Int) -> String in "Person(filler \(index))" }
+        database.connection.withLock { (connection: inout Database.Connection) -> Void in
+            for filler: String in fillers {
+                #expect(sqlite3_exec(connection.handle, #"CREATE INDEX "\#(filler)" ON "Person" (id) WHERE 0"#, nil, nil, nil) == SQLITE_OK)
+            }
+        }
+        database.indexes.withLock { (indexes: inout [String: Bool]) -> Void in
+            for filler: String in fillers { indexes[filler] = true }
+        }
         let predicate: Predicate<Person> = #Predicate<Person> { $0.age > 50 && $0.lastName.starts(with: "L") }
         let byName: SortDescriptor<Person> = SortDescriptor(\Person.lastName)
         let context: Database.Context = Database.Context(database)
@@ -483,23 +495,45 @@ struct Benchmarks {
             sink &+= try drafted.fetch(Person.self, where: predicate, sortedBy: [byName], limit: 50).count
         } / 1_000 - commit
 
-        // A page sorted by an indexed field, and a lookup by one, before and after the container has the indexes:
-        // created on the writer as the library would, on the very terms the fetch spells.
+        // A page sorted by a field, and a lookup by one: read through every row while the table is at its cap, then
+        // through a second opening of the file, as a later launch, with the cap's fillers dropped: the first fetch of
+        // each shape reads every row, the second builds its index first, and the ones after read through it.
         let older: Predicate<Person> = #Predicate<Person> { $0.age > 50 }
         let name: String = people[7].lastName
         let named: Predicate<Person> = #Predicate<Person> { $0.lastName == name }
         let scanPage: Double = try nanoseconds(20) { sink &+= try context.fetch(Person.self, where: older, sortedBy: [byName], limit: 50).count } / 1_000
         let scanLookup: Double = try nanoseconds(20) { sink &+= try context.fetch(Person.self, where: named).count } / 1_000
-        let term: String = byName.sql(on: Database.Connection.document)!
-        let created: Double = try nanoseconds(1) {
-            try database.connection.withLock { (connection: inout Database.Connection) throws -> Void in
-                let code: Int32 = sqlite3_exec(connection.handle, #"DROP INDEX IF EXISTS "Person.lastName"; CREATE INDEX "Person.lastName" ON "Person" (\#(term))"#, nil, nil, nil)
-                #expect(code == SQLITE_OK)
-            }
+        database.connection.withLock { (connection: inout Database.Connection) -> Void in
+            for filler: String in fillers { #expect(sqlite3_exec(connection.handle, #"DROP INDEX "\#(filler)""#, nil, nil, nil) == SQLITE_OK) }
+        }
+        let relaunched: Database = try Database(at: URL(filePath: path))
+        let indexing: Database.Context = Database.Context(relaunched)
+        // Infers the type once, as any context's first fetch does, and asks for no index.
+        sink &+= try indexing.fetch(Person.self, limit: 1).count
+        /// One run of `body`, in µs: a shape's first and second fetches happen once.
+        func once(_ body: () throws -> Void) rethrows -> Double {
+            let components: (seconds: Int64, attoseconds: Int64) = try ContinuousClock().measure(body).components
+            return Double(components.seconds) * 1e6 + Double(components.attoseconds) / 1e12
+        }
+        let firstPage: Double = try once { sink &+= try indexing.fetch(Person.self, where: older, sortedBy: [byName], limit: 50).count }
+        let secondPage: Double = try once { sink &+= try indexing.fetch(Person.self, where: older, sortedBy: [byName], limit: 50).count }
+        let indexedPage: Double = try nanoseconds(200) { sink &+= try indexing.fetch(Person.self, where: older, sortedBy: [byName], limit: 50).count } / 1_000
+        let indexedDrafts: Database.Context = Database.Context(relaunched)
+        for index: Int in stride(from: 0, to: count, by: count / 50) {
+            var edited: Person = people[index]
+            edited.age += 1
+            indexedDrafts.insert(edited)
+        }
+        let indexedPageDrafts: Double = try nanoseconds(200) { sink &+= try indexedDrafts.fetch(Person.self, where: older, sortedBy: [byName], limit: 50).count } / 1_000
+        // The page's index begins with the name, so it serves the lookup from its first fetch, and none is built.
+        let firstLookup: Double = try once { sink &+= try indexing.fetch(Person.self, where: named).count }
+        let secondLookup: Double = try once { sink &+= try indexing.fetch(Person.self, where: named).count }
+        let indexedLookup: Double = try nanoseconds(200) { sink &+= try indexing.fetch(Person.self, where: named).count } / 1_000
+        // What the index costs a write: the same commit of one row as above, now with the page's index to keep.
+        let commitIndexed: Double = try nanoseconds(20) {
+            other.age = (other.age + 1) % 100
+            try relaunched.transaction { (connection: inout Database.Connection) -> Void in try connection.write(other) }
         } / 1_000
-        let indexedPage: Double = try nanoseconds(200) { sink &+= try context.fetch(Person.self, where: older, sortedBy: [byName], limit: 50).count } / 1_000
-        let indexedPageDrafts: Double = try nanoseconds(200) { sink &+= try drafted.fetch(Person.self, where: older, sortedBy: [byName], limit: 50).count } / 1_000
-        let indexedLookup: Double = try nanoseconds(200) { sink &+= try context.fetch(Person.self, where: named).count } / 1_000
 
         print("""
             List Person, \(count) rows in a file, best of 5
@@ -507,9 +541,9 @@ struct Benchmarks {
               Filter, per row                \(Int(filter.rounded())) ns, 50 drafts \(Int(filterDrafts.rounded())) ns  (Swift: fetch all, evaluate \(Int(filterSwift.rounded())) ns)
               Sort all, per row              \(Int(sort.rounded())) ns  (Swift: fetch all, sorted \(Int(sortSwift.rounded())) ns)
               First page of 50, per fetch    \(Int(page.rounded())) µs, 50 drafts \(Int(pageDrafts.rounded())) µs, after a commit \(Int(pageAfterCommit.rounded())) µs  (Swift: \(Int(pageSwift.rounded())) µs)
-              Page of 50 older, by name      \(Int(scanPage.rounded())) µs, indexed \(Int(indexedPage.rounded())) µs, indexed with 50 drafts \(Int(indexedPageDrafts.rounded())) µs
-              Lookup by name                 \(Int(scanLookup.rounded())) µs, indexed \(Int(indexedLookup.rounded())) µs
-              Create the index               \(Int(created.rounded())) µs, once
+              Page of 50 older, by name      every row \(Int(scanPage.rounded())) µs; first fetch \(Int(firstPage.rounded())) µs, second, building its index, \(Int(secondPage.rounded())) µs, then \(Int(indexedPage.rounded())) µs, with 50 drafts \(Int(indexedPageDrafts.rounded())) µs
+              Commit one row                 \(Int(commit.rounded())) µs, with the page's index \(Int(commitIndexed.rounded())) µs
+              Lookup by name                 every row \(Int(scanLookup.rounded())) µs; first fetch \(Int(firstLookup.rounded())) µs, second \(Int(secondLookup.rounded())) µs, then \(Int(indexedLookup.rounded())) µs
             """)
         #expect(sink > 0)
     }

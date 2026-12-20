@@ -259,6 +259,12 @@ extension Database.Context {
     /// on from is rebased onto it, and each of the container's rows waiting for a merge is settled in memory. Both
     /// happen only when a commit has reached the container since this context last did it for `type`, so a fetch
     /// over an unchanged container goes straight to the query.
+    ///
+    /// The second fetch of a shape in a launch, the same stored values tested for equality, the same sort, and with
+    /// no sort the same ordered value, builds the container an index for it first, when the writer is free: the
+    /// values tested, then the sort. From then on, in this launch and later ones, SQLite searches the index for the
+    /// rows the predicate selects, and reads a sorted page in order, stopping at `limit`. A table keeps at most six,
+    /// and one no fetch has asked for in a launch gives way to a new shape.
     /// - Throws: A ``DatabaseError`` when SQLite cannot run `predicate` or a descriptor of `sort` exactly as Swift
     ///   does, such as one that reads a computed property or sorts by an enum, before anything is read; a database
     ///   error reading; or an error decoding a version being merged.
@@ -273,6 +279,18 @@ extension Database.Context {
             }
             return term
         }
+        // The index this shape reads through: the values it tests for equality, then its sort and the id that breaks
+        // its ties, so SQLite reads the page in order and stops at its limit, or without a sort the first value it
+        // orders. Built by the container on the second fetch of the shape, before the drafts' lock, as the container's
+        // lock is never taken under it.
+        var columns: [String] = condition?.equalities ?? []
+        if !order.isEmpty {
+            // Ascending is an index's own order, so a lookup of the same value finds this index by its name.
+            columns += order.map { (term: String) -> String in term.hasSuffix(" ASC") ? String(term.dropLast(4)) : term } + ["id"]
+        } else if let ordering: String = condition?.orderings.first {
+            columns.append(ordering)
+        }
+        container.index(columns, on: Database.tableName(for: type))
         return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> [T] in
             // As in `fetch(_:id:)`.
             let schema: Database.Schema = try drafts.schema(for: type)
