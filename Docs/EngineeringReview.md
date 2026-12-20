@@ -129,6 +129,31 @@ Compare a draft only with its own checkout to discard unchanged reinsertions. A 
 
 Reordered reinsertions produced 10,000 writes on #41 and zero on #42. The earlier nested and array paths dropped extra fields. The new path decodes both documents for identity and validates the result. Array cost grew roughly linearly over the measured range. The existing `savePerson` benchmark (best of five, 1,000 rows) put file-backed batch saves at 5.19 versus 5.53 µs per edit. A useful follow-up trial would collect element identities while decoding the checkout for comparison and avoid rebuilding unchanged subtrees. Require identical raw-field preservation and deletion results before accepting a speedup.
 
+### Checkout metadata and JSONB preservation · [#43](https://github.com/JonathanStorey/swift-sql/pull/43)
+
+**Draft metadata.** On first insert or delete, an app draft copies the resolved document into `base` and its schema ID into `schema`. A new record or a checkout without verified coverage uses null. Subsequent edits update only the proposed value and modification time. A peer download cannot change what the draft checked out. Save uses the registered model to interpret the edit and validates any merged result. The stored row’s schema continues to describe its current value. The SQLite representation remains a nullable 16-byte UUID. No columns or public APIs changed.
+
+**What changed in the merge.** The scalar comparison follows the first different branch into nested objects and arrays. Ambiguous differences still use model comparison. When the checkout needs preservation, copy unmodeled JSONB key/value pairs directly into the edit, including the original encoded number and object bytes. For a completed draft with known extra fields, validate readability and leave the schema unset. After a three-way merge, check key coverage again since a peer may have introduced or removed fields.
+
+**Identity and lifetime.** Swift Versioning keeps its identity paths internal. A guessed path would fail for a computed ID such as `section + number`. When an array needs matching, each document supplies its actual Swift IDs once, indexed by element byte offset for that merge. The offsets expire with the borrowed buffers. [Tests](../Tests/SQLTests/PreservationOptimizationTests.swift) cover computed identities, repeated IDs in separate arrays, dictionary removal, reordered keys and byte preservation of an unknown subtree containing `UInt64.max`. The [checkout tests](../Tests/SQLTests/MergePreservationTests+Snapshots.swift) check the draft before and after a peer update.
+
+**Performance trials.** First, skipping redundant subtree comparisons reduced the nested case to 14.7 µs. Direct JSONB copying and offset indexing reduced it to 8.4 µs. Skipping redundant key counting on completed drafts reduced it further. Intermediate results are exploratory Linux release measurements. The final comparison below uses five alternating runs of the same [benchmark suite](../Tests/SQLTests/MergeBenchmarks.swift) on #42 and #43. The only harness adjustment sets the draft schema to match the new checkout semantics. Times are median µs per document, including the full collection for array cases.
+
+| Operation | #42 | #43 |
+|---|---:|---:|
+| Ordinary scalar edit | 0.725 | 0.737 |
+| Reinsert reordered keys | 1.513 | 1.605 |
+| Preserve a top-level field | 4.872 | 2.690 |
+| Preserve a deeply nested field | 26.709 | 7.054 |
+| Reorder and edit 10 identified elements | 95.229 | 45.002 |
+| Reorder and edit 100 identified elements | 847.783 | 387.320 |
+| Reorder and edit 1,000 identified elements | 8,266.195 | 3,908.393 |
+| Resolve a mixed-schema server merge | 5.674 | 5.883 |
+
+Nested preservation took 74% less time. The 1,000-element case took 53% less time, still above the 3 ms target. Reordered reinsertions produced zero writes on both revisions and took 0.092 µs longer on #43. Mixed-schema reconciliation took 0.209 µs longer. Small differences need repeated measurements on target devices. The existing `savePerson` file-backed batch save measured 5.58 µs per edit on both revisions (best of five, 1,000 rows), above the 5.4 µs target.
+
+**Verification.** Both full Linux debug suites (SQLite 3.45.3 and 3.51.3) passed with 327 tests discovered, 13 opt-in benchmarks skipped and 17 known issues. Strict mode passed all 35 focused debug tests and all 37 focused release tests including two benchmarks.
+
 ### Reproduced failures
 
 | ID | Observation | Test | Status | Resolution PR |
