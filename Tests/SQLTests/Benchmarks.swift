@@ -521,6 +521,7 @@ struct Benchmarks {
             indexedDrafts.insert(edited)
         }
         let indexedPageDrafts: Double = try nanoseconds(200) { sink &+= try indexedDrafts.fetch(Person.self, where: older, sortedBy: [byName], limit: 50).count } / 1_000
+        // The page's index begins with the name, so it serves the lookup from its first fetch, and none is built.
         let firstLookup: Double = try once { sink &+= try indexing.fetch(Person.self, where: named).count }
         let secondLookup: Double = try once { sink &+= try indexing.fetch(Person.self, where: named).count }
         let indexedLookup: Double = try nanoseconds(200) { sink &+= try indexing.fetch(Person.self, where: named).count } / 1_000
@@ -532,7 +533,7 @@ struct Benchmarks {
               Sort all, per row              \(Int(sort.rounded())) ns  (Swift: fetch all, sorted \(Int(sortSwift.rounded())) ns)
               First page of 50, per fetch    \(Int(page.rounded())) µs, 50 drafts \(Int(pageDrafts.rounded())) µs, after a commit \(Int(pageAfterCommit.rounded())) µs  (Swift: \(Int(pageSwift.rounded())) µs)
               Page of 50 older, by name      every row \(Int(scanPage.rounded())) µs; first fetch \(Int(firstPage.rounded())) µs, second, building its index, \(Int(secondPage.rounded())) µs, then \(Int(indexedPage.rounded())) µs, with 50 drafts \(Int(indexedPageDrafts.rounded())) µs
-              Lookup by name                 every row \(Int(scanLookup.rounded())) µs; first fetch \(Int(firstLookup.rounded())) µs, second, building its index, \(Int(secondLookup.rounded())) µs, then \(Int(indexedLookup.rounded())) µs
+              Lookup by name                 every row \(Int(scanLookup.rounded())) µs; first fetch \(Int(firstLookup.rounded())) µs, second \(Int(secondLookup.rounded())) µs, then \(Int(indexedLookup.rounded())) µs
             """)
         #expect(sink > 0)
     }
