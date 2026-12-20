@@ -39,7 +39,7 @@ public struct JSONBEncoder {
 /// buffer. Arrays and objects are written in order, so a container can only be written while it is the innermost
 /// one still open; writing to a container after a sibling or its parent has moved on throws (`JSONEncoder` builds
 /// a tree and allows it, at the cost of an allocation per value).
-private final class JSONBEncoding: Encoder, SingleValueEncodingContainer {
+final class JSONBEncoding: Encoder, SingleValueEncodingContainer {
     var bytes: [UInt8] = []
     /// The header offsets of the arrays and objects still open, innermost last.
     var open: [Int] = []

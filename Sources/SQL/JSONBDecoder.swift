@@ -42,44 +42,8 @@ public struct JSONBDecoder {
                 let b = JSONBDecoding(bytes: rhs.assumingMemoryBound(to: UInt8.self))
                 let left = try a.element(at: 0, end: lhs.count, codingPath: [])
                 let right = try b.element(at: 0, end: rhs.count, codingPath: [])
-                guard left.type == ElementType.object, right.type == ElementType.object else { return false }
-                var i = left.payload.lowerBound
-                var j = right.payload.lowerBound
-                while i < left.payload.upperBound, j < right.payload.upperBound {
-                    let key = try a.element(at: i, end: left.payload.upperBound, codingPath: [])
-                    let other = try b.element(at: j, end: right.payload.upperBound, codingPath: [])
-                    guard lhs[i..<key.payload.upperBound].elementsEqual(rhs[j..<other.payload.upperBound]) else { return false }
-                    i = key.payload.upperBound
-                    j = other.payload.upperBound
-                    let value = try a.element(at: i, end: left.payload.upperBound, codingPath: [])
-                    let next = try b.element(at: j, end: right.payload.upperBound, codingPath: [])
-                    if !lhs[i..<value.payload.upperBound].elementsEqual(rhs[j..<next.payload.upperBound]) {
-                        switch (value.type, next.type) {
-                        case (ElementType.int, ElementType.int), (ElementType.text, ElementType.text),
-                             (ElementType.true, ElementType.false), (ElementType.false, ElementType.true):
-                            return true
-                        default: return false
-                        }
-                    }
-                    i = value.payload.upperBound
-                    j = next.payload.upperBound
-                }
-                return false
+                return try a.changedScalar(left, comparedWith: b, right)
             }
-        }
-    }
-
-    /// Only the preservation pass needs identities. Ask the decoded elements themselves,
-    /// so renamed CodingKeys and computed IDs work without assuming a JSON key named "id".
-    typealias Identities = [[String]: [Int: AnyHashable]]
-
-    func identities(of type: any Decodable.Type, in data: Data) throws -> Identities {
-        try data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
-            let decoding = JSONBDecoding(bytes: bytes.assumingMemoryBound(to: UInt8.self))
-            decoding.identities = [:]
-            let root = try decoding.element(at: 0, end: bytes.count, codingPath: [])
-            _ = try decoding.read(type, from: root, at: [])
-            return decoding.identities ?? [:]
         }
     }
 
@@ -110,12 +74,12 @@ public struct JSONBDecoder {
 }
 
 /// One JSONB element: its type, and where its payload lies in the buffer.
-private typealias JSONBElement = (type: UInt8, payload: Range<Int>)
+typealias JSONBElement = (type: UInt8, payload: Range<Int>)
 
 /// The decoder's whole state: the JSONB bytes, and the element being decoded.
 ///
 /// It is also the single-value container: a value's `init(from:)` that asks for one reads the current element.
-private final class JSONBDecoding: Decoder, SingleValueDecodingContainer {
+final class JSONBDecoding: Decoder, SingleValueDecodingContainer {
     /// The JSONB, borrowed for the length of one `decode`: read in place, never copied.
     let bytes: UnsafeBufferPointer<UInt8>
     /// The element the current `init(from:)` decodes.
@@ -125,7 +89,7 @@ private final class JSONBDecoding: Decoder, SingleValueDecodingContainer {
 
     /// Whether keyed containers count their entries and the keys read, for `decode(_:checking:)`.
     var counts: Bool = false
-    var identities: JSONBDecoder.Identities?
+    var identities: [Int: AnyHashable]?
     var entries: Set<Int> = []
     var reads: Set<Int> = []
 
@@ -136,6 +100,38 @@ private final class JSONBDecoding: Decoder, SingleValueDecodingContainer {
         self.bytes = bytes
         self.element = element
         self.codingPath = codingPath
+    }
+
+    /// Descend only along the first differing branch. A changed scalar proves
+    /// the draft changed. A different key order still requires model comparison.
+    func changedScalar(_ left: JSONBElement, comparedWith other: JSONBDecoding, _ right: JSONBElement) throws -> Bool {
+        switch (left.type, right.type) {
+        case (ElementType.int, ElementType.int), (ElementType.text, ElementType.text):
+            return !bytes[left.payload].elementsEqual(other.bytes[right.payload])
+        case (ElementType.true, ElementType.false), (ElementType.false, ElementType.true):
+            return true
+        case (ElementType.object, ElementType.object), (ElementType.array, ElementType.array):
+            var i = left.payload.lowerBound
+            var j = right.payload.lowerBound
+            while i < left.payload.upperBound, j < right.payload.upperBound {
+                if left.type == ElementType.object {
+                    let key = try element(at: i, end: left.payload.upperBound, codingPath: [])
+                    let second = try other.element(at: j, end: right.payload.upperBound, codingPath: [])
+                    guard bytes[i..<key.payload.upperBound].elementsEqual(other.bytes[j..<second.payload.upperBound]) else { return false }
+                    i = key.payload.upperBound
+                    j = second.payload.upperBound
+                }
+                let value = try element(at: i, end: left.payload.upperBound, codingPath: [])
+                let next = try other.element(at: j, end: right.payload.upperBound, codingPath: [])
+                if !bytes[i..<value.payload.upperBound].elementsEqual(other.bytes[j..<next.payload.upperBound]) {
+                    return try changedScalar(value, comparedWith: other, next)
+                }
+                i = value.payload.upperBound
+                j = next.payload.upperBound
+            }
+            return false
+        default: return false
+        }
     }
 
     // MARK: Elements
@@ -695,7 +691,7 @@ private struct JSONBUnkeyedContainer: UnkeyedDecodingContainer {
         let value: T = try decoding.read(type, from: element, at: path)
         if decoding.identities != nil, let item = value as? any Identifiable {
             func identity<I: Identifiable>(_ item: I) -> AnyHashable { AnyHashable(item.id) }
-            decoding.identities?[codingPath.map(\.stringValue), default: [:]][currentIndex] = identity(item)
+            decoding.identities?[offset] = identity(item)
         }
         advance(past: element)
         return value

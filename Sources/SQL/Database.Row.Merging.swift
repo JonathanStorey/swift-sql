@@ -118,22 +118,17 @@ extension Database.Row {
         // merge can then distinguish an untouched field from a peer edit or deletion.
         var draft = draft
         var carried = false
-        if draft.schema != entry.id, let ancestor, let edited = draft.value, ancestor != edited {
-            let original = try decoder.decode(JSONRepresentation.self, from: ancestor)
-            let proposed = try decoder.decode(JSONRepresentation.self, from: edited)
-            let fields = PreservedFields(type: entry.type, original: ancestor, edited: edited)
-            let completed = try fields.complete(proposed, from: original, using: entry.schema)
-            if completed != proposed {
-                draft.ours = try JSONBEncoder().encode(completed)
-                carried = true
-            }
+        if draft.schema != entry.id, let ancestor, let edited = draft.value, ancestor != edited,
+           let completed = try decoder.complete(edited, from: ancestor, using: entry) {
+            draft.ours = completed
+            carried = true
         }
 
         // What this row did since the app checked it out: the same four answers as `status`, against that version.
         let theirChange: Status = Status(ancestor: ancestor, value: self.value)
         // The value to write, and whether it is anything but the draft exactly as the app encoded it.
         let value: Data?
-        var changed: Bool = carried
+        var merged = false
         switch (draft.status, theirChange) {
         case (.unmodified, _), (.deleted, .deleted):
             // Nothing new, unless a merge with the server failed under this row: the app writing its version again,
@@ -153,7 +148,7 @@ extension Database.Row {
             // every conflict with the draft's side instead of throwing.
             value = try Self.merge(ours, stored, from: ancestor, using: entry.merge)
             if value == stored { return nil }
-            changed = true
+            merged = true
         case (.inserted, .updated), (.inserted, .deleted), (.updated, .inserted), (.deleted, .inserted):
             preconditionFailure("An inserted side had no base, and an updated or deleted side had one.")
         }
@@ -162,10 +157,18 @@ extension Database.Row {
         // decode as the app's type, or the app would write data it cannot read back.
         var written: Database.Row = self
         written.schema = entry.id
-        if changed, let value {
+        if merged || carried, let value {
             do {
-                let checked = try decoder.decode(entry.type, checking: value)
-                if !checked.readsEveryKey { written.schema = nil }
+                if merged {
+                    // The peer may have added or removed unmodeled fields.
+                    let checked = try decoder.decode(entry.type, checking: value)
+                    if !checked.readsEveryKey { written.schema = nil }
+                } else {
+                    // A completed draft still contains the fields we just copied.
+                    // Check readability without counting every key again.
+                    _ = try decoder.decode(entry.type, from: value)
+                    written.schema = nil
+                }
             } catch {
                 throw Database.Failure.schemaMismatch
             }
