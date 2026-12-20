@@ -12,7 +12,7 @@ import Versioning
 ///
 /// ``sync()`` is ``pull()`` then ``push()``, and a push is ``upload()`` then ``confirm(_:)``, so a scenario can step
 /// between them: edit while an upload is in flight, or upload without pulling to meet a conflict.
-final class TestDevice {
+final class TestDevice: Sendable {
     /// One row sent to the server, and the server's answer.
     typealias Upload = (type: String, row: Database.Row, response: TestServer.Response)
 
@@ -134,6 +134,11 @@ final class TestDevice {
     /// database's last commit, settled in memory and never written.
     func note(_ id: String) throws -> Note? {
         try database.mainContext.fetch(Note.self, id: id)
+    }
+
+    /// The notes as the app lists them, through the main context: by title, then id, up to `limit`, drafts included.
+    func notes(limit: Int? = nil) throws -> [Note] {
+        try database.mainContext.fetch(Note.self, sortedBy: [SortDescriptor(\Note.title), SortDescriptor(\Note.id)], limit: limit)
     }
 
     /// Reads the note with `id`, changes it, and saves it, as an edit in the app does.

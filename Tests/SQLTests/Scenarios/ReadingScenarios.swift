@@ -55,6 +55,42 @@ extension Scenarios {
             }
         }
 
+        @Test func aBackgroundDownloadAndTheAppsEditsBothLand() async throws {
+            let path: String = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).sqlite").path(percentEncoded: false)
+            defer {
+                for suffix: String in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: path + suffix) }
+            }
+            let server: TestServer = TestServer()
+            let phone: TestDevice = try TestDevice(server, at: URL(filePath: path))
+            try phone.insert(Note(id: "n1", title: "Title"))
+            try phone.sync()
+            for index: Int in 0..<1_000 {
+                server.write(#"{"id":"d\#(index)","title":"Downloaded \#(index)","body":"","likes":0}"#, id: "d\(index)")
+            }
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                // The sync adapter downloads on another thread, in its own context.
+                group.addTask { try phone.pull() }
+                // The app edits, inserts, lists and saves in its main context meanwhile.
+                group.addTask {
+                    for index: Int in 0..<20 {
+                        try phone.edit(note: "n1") { $0.likes.rawValue += 1 }
+                        try phone.insert(Note(id: "a\(index)", title: "App \(index)"))
+                        // At least n1 and the notes inserted so far, whatever part of the download has landed.
+                        #expect(try phone.notes(limit: 10).count >= min(index + 2, 10))
+                    }
+                }
+                try await group.waitForAll()
+            }
+            // Both landed, and neither undid the other.
+            #expect(try phone.database.mainContext.fetchCount(Note.self) == 1_021)
+            #expect(try phone.note("n1")?.likes.rawValue == 20)
+            #expect(try phone.note("d999")?.title == "Downloaded 999")
+            #expect(try phone.note("a19")?.title == "App 19")
+            try phone.push()
+            #expect(server.noteIDs.count == 1_021)
+            #expect(try phone.pending().isEmpty)
+        }
+
         @Test func aDraftMadeDuringASyncKeepsTheSyncsChangesOnSave() throws {
             try Scenarios.play(iterations: 10) {
                 try Reading.onDisk { (server: TestServer, phone: TestDevice) throws -> Void in

@@ -40,6 +40,43 @@ extension Scenarios {
             }
         }
 
+        @Test func aRelaunchFromTheFileKeepsWhatWasSavedAndDropsDrafts() throws {
+            try Scenarios.play(iterations: 10) {
+                let url: URL = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).sqlite")
+                defer {
+                    for suffix: String in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: url.path(percentEncoded: false) + suffix) }
+                }
+                let server: TestServer = TestServer()
+                var listed: [Note] = []
+                do {
+                    let phone: TestDevice = try TestDevice(server, at: url)
+                    for index: Int in 0..<10 { try phone.insert(Note(id: "n\(index)", title: "Note \(index)")) }
+                    // The second sync's pull brings back the first's uploads, and saves the token after them.
+                    try phone.sync()
+                    try phone.sync()
+                    listed = try phone.notes()
+                    // A draft never saved is the launch's alone.
+                    try phone.draftEdit(note: "n0") { $0.title = "Never saved" }
+                    phone.draft(Note(id: "n10", title: "Never saved either"))
+                }
+                // The app quits, and launches again from its file.
+                let phone: TestDevice = try TestDevice(server, at: url)
+                try phone.register()
+                #expect(listed.count == 10)
+                #expect(try phone.notes() == listed)
+                #expect(try phone.inbox.fetchToken() == TestServer.tag(10))
+                #expect(try phone.pending().isEmpty)
+                // The token holds: the next pull brings only what changed since.
+                server.write(#"{"id":"n0","title":"From the mac","body":"","likes":0}"#, id: "n0")
+                #expect(server.changes(since: 10).changes.count == 1)
+                try phone.pull()
+                #expect(try phone.note("n0")?.title == "From the mac")
+                #expect(try phone.inbox.fetchToken() == TestServer.tag(11))
+                try phone.sync()
+                #expect(try phone.pending().isEmpty)
+            }
+        }
+
         @Test func aPageWithARecordThatIsNotJSONRollsBackWhole() throws {
             try Scenarios.play {
                 let server: TestServer = TestServer()
