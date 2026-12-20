@@ -28,8 +28,13 @@ public final class Database: Sendable {
         var statements: [String: OpaquePointer] = [:]
         /// The schema of each type registered on this connection, keyed by the type: see ``register(_:)``.
         var schemas: [ObjectIdentifier: Database.Schema] = [:]
-        /// The tables written in the transaction under way, whose change counts move when it commits.
+        /// The tables written since this was last emptied. On a database's own connection, the tables the transaction
+        /// under way wrote, whose change counts move when it commits. On a context's drafts, the tables holding
+        /// drafts, emptied when the drafts are cleared, so saving and listing read no table that holds none.
         var changed: Set<String> = []
+        /// On a context's drafts, the tables whose rows waiting to merge in the container are settled for a list
+        /// fetch, in `temp."<table>.settled"`.
+        var settled: Set<String> = []
     }
 
     /// The connection and its statements. Every statement runs while holding it.
