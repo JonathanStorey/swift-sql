@@ -69,10 +69,8 @@ extension Database {
                             if draft.tag == nil, draft.ours != nil {
                                 // The app's edit, merged over the stored row from the version it was made from, `base`.
                                 guard let schema else { preconditionFailure("The app's drafts register their type before saving.") }
-                                var edit: Row = draft
-                                edit.schema = schema.id
                                 failed = (table: table, id: draft.id)
-                                try connection.merge(edit, over: stored, into: table, using: schema)
+                                try connection.merge(draft, over: stored, into: table, using: schema)
                                 failed = nil
                                 continue
                             }

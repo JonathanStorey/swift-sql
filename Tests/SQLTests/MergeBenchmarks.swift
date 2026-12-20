@@ -56,7 +56,7 @@ struct MergeBenchmarks {
     ) throws where T.ID: Codable {
         let entry = try Database.schema(for: T.self)
         var draft = try Database.Row(edited)
-        draft.schema = entry.id
+        draft.schema = unknown ? nil : entry.id
         draft.base = try JSONBEncoder().encode(parsing: original)
         let stored = Database.Row(id: draft.id, schema: unknown ? nil : entry.id, modified: Date(), theirs: draft.base)
         var written = 0

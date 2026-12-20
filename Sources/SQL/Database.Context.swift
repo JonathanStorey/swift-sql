@@ -336,7 +336,7 @@ extension Database.Context {
                 if drafts.changed.contains(schema.table), try drafts.update(ours: ours, modified: now, id: id, in: schema.table) { return }
                 // Capture resolved bytes, including any fields the app's decoder did not consume.
                 let stored = try drafts.fetch(id: id, in: schema.table, of: "container")?.resolved(using: schema)
-                let draft: Database.Row = Database.Row(id: id, schema: schema.id, modified: now, ours: ours, base: stored?.value)
+                let draft: Database.Row = Database.Row(id: id, schema: stored?.value == nil ? nil : stored?.schema, modified: now, ours: ours, base: stored?.value)
                 try drafts.insert(draft, into: schema.table)
             } catch {
                 // The drafts live in memory, and the container is read without a lock to wait on: only a closed or

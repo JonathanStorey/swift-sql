@@ -36,6 +36,7 @@ extension Database {
         var id: ID
         /// A schema that fully describes ``value``: the app would write it back unchanged. Nil when unknown, as for a
         /// row downloaded from a server, until registering its type or a save validates it.
+        /// On an app draft this describes the checkout in ``base``, independent of later edits or downloads.
         var schema: UUID?
         /// When ``value`` last changed on this device.
         var modified: Date
