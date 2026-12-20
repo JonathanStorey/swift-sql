@@ -57,11 +57,6 @@ extension Database {
         let drafts: Database
         /// The change tokens waiting for ``save()``, keyed by zone, `""` for none; a nil token forgets that zone's.
         let tokens: Mutex<[String: Data?]> = Mutex([:])
-        /// The container's `data_version` when each table's drafts were last brought up to date for a list fetch,
-        /// keyed by table: while it stays the same, no commit has moved a value a draft was made from, and the rows
-        /// settled for the query still stand. Read and written only under the drafts' lock.
-        private let checked: Mutex<[String: Int64]> = Mutex([:])
-
         /// A new, empty context for `container`, separate from its ``Database/mainContext``, as
         /// `ModelContext(container)` is: it keeps `container` alive for as long as the context lives.
         ///
@@ -207,16 +202,15 @@ extension Database.Context {
     /// The container's row is read as ``insert(_:)`` reads it, from its last commit without waiting or writing, and
     /// settled as `type` in memory.
     ///
-    /// A draft is rebased as it is read, when the container's value moved since its `base`, such as by a download:
-    /// the draft is merged with the container's value from `base`, as ``save()`` will merge it, the draft winning each
-    /// conflict; the merge becomes the draft, and the container's value its new `base`. Only a fetch rebases: an
-    /// insert keeps the `base` the app's value came from, the one its last fetch showed. So the app reads its own edits over
-    /// the newest values, and a struct it read before still saves as the changes it made. A merge that fails, such as
-    /// a deletion here of a value edited there, is stamped on the draft, which keeps its value; ``save()`` meets the
-    /// same failure until the app inserts or deletes again, which settles it as the app chooses.
+    /// Reads preview the draft merged over the latest commit. They keep the original edit and its
+    /// ancestor intact, so reinserting a held value still compares it with the first touch. On conflict
+    /// the draft remains visible and only a save records the failure.
+    ///
+    /// A preview can include peer changes. Continue editing the original held value until save.
+    /// Reinserting a merged preview as a local edit can count a peer's contribution twice for additive fields.
     ///
     /// A type with no schema, or an id that cannot encode, is a programmer error and traps.
-    /// - Throws: A database error reading the container or writing the draft, or an error decoding a version being
+    /// - Throws: A database error reading the container or draft, or an error decoding a version being
     ///   merged.
     public func fetch<T: Codable & Identifiable & SendableMetatype>(_ type: T.Type, id: T.ID) throws -> T? where T.ID: Encodable {
         let key: Database.Row.ID
@@ -235,12 +229,11 @@ extension Database.Context {
             // container's writer: a sync's transaction on another thread goes on while the app reads.
             var stored: Database.Row? = try drafts.fetch(id: key, in: schema.table, of: "container")
             // A table with no drafts is not read for one.
-            guard drafts.changed.contains(schema.table), var draft: Database.Row = try drafts.fetch(id: key, in: schema.table) else {
+            guard drafts.changed.contains(schema.table), let draft: Database.Row = try drafts.fetch(id: key, in: schema.table) else {
                 // No draft: the container's value, decoded straight away when it is settled.
                 return stored?.reconcile(as: type, using: schema)
             }
-            try rebase(&draft, onto: stored, as: type, using: schema, drafts: &drafts)
-            guard let value: Data = draft.value else { return nil }
+            guard let value = try preview(draft, over: stored, as: type, using: schema) else { return nil }
             return try? JSONBDecoder().decode(type, from: value)
         }
         // A mismatched server envelope must never return another ID.
@@ -259,10 +252,7 @@ extension Database.Context {
     /// always `String`'s order for text beyond ASCII; without `sort`, in no set order. The container is read in one snapshot, through its file attached
     /// read-only, so the query never waits on its writer, as ``fetch(_:id:)`` does not.
     ///
-    /// Before the query, as ``fetch(_:id:)`` does for one value, each draft made from a value the container has moved
-    /// on from is rebased onto it, and each of the container's rows waiting for a merge is settled in memory. Both
-    /// happen only when a commit has reached the container since this context last did it for `type`, so a fetch
-    /// over an unchanged container goes straight to the query.
+    /// Lists and counts cache the same previews in memory until a draft changes or the container commits.
     ///
     /// The second fetch of a shape in a launch, the same stored values tested for equality, the same sort, and with
     /// no sort the same ordered value, builds the container an index for it first, when the writer is free: the
@@ -300,7 +290,7 @@ extension Database.Context {
         }
         container.index(columns, on: Database.tableName(for: type))
         return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> [T] in
-            // One snapshot of the container for the drafts' rebase and the query, so both read the same commit.
+            // One snapshot of the container for the previews and the query, so both read the same commit.
             try drafts.snapshot { (drafts: inout Database.Connection) throws -> [T] in
                 let table: String = try update(type, drafts: &drafts)
                 return try drafts.fetch(type, in: table, where: condition, orderedBy: order, limit: limit)
@@ -330,61 +320,42 @@ extension Database.Context {
         }
     }
 
-    /// Brings the drafts of `type` up to date for a list fetch or a count, in the snapshot under way on `drafts`, the
-    /// context's connection, whose lock the caller holds, and returns the type's table.
-    ///
-    /// Each of the container's rows waiting for a merge is settled in memory, and each draft made from a value the
-    /// container has moved on from is rebased onto it, as ``fetch(_:id:)`` does for one, only when a commit has
-    /// reached the container since this context last did it for `type`: otherwise nothing is read.
+    /// Refresh previews inside the list or count snapshot after a commit or a change to this table's drafts.
     private func update<T: Codable & SendableMetatype>(_ type: T.Type, drafts: inout Database.Connection) throws -> String {
         // As in `fetch(_:id:)`.
         let schema: Database.Schema = try drafts.schema(for: type)
         let table: String = schema.table
         let version: Int64 = try drafts.dataVersion(of: "container")
-        guard checked.withLock({ (checked: inout [String: Int64]) -> Int64? in checked[table] }) != version else { return table }
-        // The container's rows waiting to merge, settled as a fetch by id settles them, so the query reads what
-        // `fetch(_:id:)` returns. None, unless a download reached a type not registered yet.
+        guard drafts.checked[table] != version else { return table }
+        // A preview overrides both the settled container value and the unmodified draft in SQL.
+        // Clear the revision first so a failed refresh cannot leave a partially valid cache.
+        drafts.checked[table] = nil
         try drafts.settle(table, as: type, using: schema)
-        // The drafts made from a value the container has since moved on from, rebased as `fetch(_:id:)` rebases one,
-        // so a predicate and a sort read the app's edits over the newest values. A table with no drafts has none.
         if drafts.changed.contains(table) {
-            for var draft: Database.Row in try drafts.fetchStale(in: table) {
-                let stored: Database.Row? = try drafts.fetch(id: draft.id, in: table, of: "container")
-                try rebase(&draft, onto: stored, as: type, using: schema, drafts: &drafts)
+            for draft in try drafts.fetchStale(in: table) {
+                let stored = try drafts.fetch(id: draft.id, in: table, of: "container")
+                let value = try preview(draft, over: stored, as: type, using: schema)
+                try drafts.cachePreview(value, id: draft.id, in: table)
             }
         }
-        checked.withLock { (checked: inout [String: Int64]) -> Void in checked[table] = version }
+        drafts.checked[table] = version
         return table
     }
 
-    /// Rebases `draft` onto `stored`, the container's row for its id, read with it, when the container's value has
-    /// moved on from the draft's `base`, such as by a download: the draft is merged with the container's value from
-    /// `base`, as ``save()`` will merge it, the draft winning each conflict; the merge becomes the draft, and the
-    /// container's value its new `base`, written to the drafts. A merge that fails is stamped on the draft, which keeps
-    /// its value. A draft still made from the container's value is left as it is.
-    ///
-    /// The one rebase behind ``fetch(_:id:)``, ``fetch(_:where:sortedBy:limit:)`` and ``fetchCount(_:where:)``, on
-    /// `drafts`, the context's connection, whose lock the caller holds.
-    private func rebase<T: Codable & SendableMetatype>(
-        _ draft: inout Database.Row, onto stored: Database.Row?, as type: T.Type, using schema: Database.Schema, drafts: inout Database.Connection
-    ) throws {
-        // A merge the server left waiting is settled in memory first, so `base` is compared with what the app saw.
-        var stored: Database.Row? = stored
-        if stored?.needsMerge == true { stored?.reconcile(as: type, using: schema) }
-        let current: Data? = stored?.value
-        guard current != draft.base else { return }
+    /// Compute the value a save would produce without modifying the edit or any incoming event.
+    private func preview<T: Codable & SendableMetatype>(
+        _ draft: Database.Row, over stored: Database.Row?, as type: T.Type, using schema: Database.Schema
+    ) throws -> Data? {
+        guard draft.tag == nil, draft.ours != nil else { return draft.value }
+        var current = stored ?? Database.Row(id: draft.id, schema: nil, modified: draft.modified)
+        if current.needsMerge { current.reconcile(as: type, using: schema) }
+        guard current.value != draft.base else { return draft.value }
         do {
-            // With no row, the container's value is gone, and an empty row stands for it.
-            let under: Database.Row = stored ?? Database.Row(id: draft.id, schema: nil, modified: draft.modified)
-            // Nil is nothing to write: the draft changes nothing the container does not already hold.
-            let merged: Database.Row? = try under.merging(draft, using: schema)
-            draft.ours = (merged != nil ? merged?.value : current) ?? Database.Row.tombstone
-            draft.base = current
-            draft.failure = nil
-        } catch let failure as Database.Failure {
-            draft.failure = failure
+            guard let merged = try current.merging(draft, using: schema) else { return current.value }
+            return merged.value
+        } catch is Database.Failure {
+            return draft.value
         }
-        try drafts.insert(draft, into: schema.table)
     }
 
     /// Keeps `ours`, a value of `type` or a ``Database/Row/tombstone``, as the draft for `id`: the one write behind

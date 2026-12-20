@@ -168,6 +168,7 @@ extension Database.Connection {
         guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
         let stepped: Int32 = sqlite3_step(statement)
         guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
+        checked[table] = nil
         changed.insert(table)
     }
 
@@ -190,6 +191,7 @@ extension Database.Connection {
         let stepped: Int32 = sqlite3_step(statement)
         guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
         guard sqlite3_changes(handle) > 0 else { return false }
+        checked[table] = nil
         changed.insert(table)
         return true
     }
@@ -206,7 +208,10 @@ extension Database.Connection {
         guard bound == SQLITE_OK else { throw DatabaseError(code: bound, handle: handle) }
         let stepped: Int32 = sqlite3_step(statement)
         guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
-        if sqlite3_changes(handle) > 0 { changed.insert(table) }
+        if sqlite3_changes(handle) > 0 {
+            checked[table] = nil
+            changed.insert(table)
+        }
     }
 
     /// Every row in `table`, tombstones included, in no particular order. A missing table means none.
@@ -267,25 +272,16 @@ extension Database.Connection {
     ///     try connection.merge(draft, over: try connection.fetch(id: draft.id, in: table), into: table, using: schema)
     ///
     /// The draft is merged with `stored` by ``Database/Row/merging(_:using:)``, measured against `draft.base`, the
-    /// version it checked out; written as it is when nothing is stored; or left alone when there is nothing to write.
+    /// version it checked out. A missing row has the same value as a deletion.
     /// A tombstone the server never saw, or one it already has, removes the row instead, as there is nothing to tell
     /// it.
     /// - Throws: A ``Database/Failure`` before anything is written, such as a delete of a row edited since, or a
     ///   database error.
     mutating func merge(_ draft: Database.Row, over stored: Database.Row?, into table: String, using schema: Database.Schema) throws {
-        // Not `stored?.merging(draft) ?? draft`: a stored row that merges to nil means nothing to write, not the draft.
-        let written: Database.Row?
-        if let stored {
-            written = try stored.merging(draft, using: schema)
-        } else {
-            // A new row, or one removed since the app checked it out. Its `theirs` is the server's version, which a
-            // row with no stored version has none of, and a failure stamped on the draft is not the disk's.
-            var fresh: Database.Row = draft
-            fresh.theirs = nil
-            fresh.base = nil
-            fresh.failure = nil
-            written = fresh
-        }
+        // Even a missing row has a history when the draft has an ancestor. An unchanged
+        // draft follows a peer deletion, while a deliberate edit can restore the value.
+        let current = stored ?? Database.Row(id: draft.id, schema: nil, modified: draft.modified)
+        let written = try current.merging(draft, using: schema)
         guard let written else { return }
         if written.isDeleted && (written.tag == nil || written.ours == nil) {
             if stored != nil { try remove(id: written.id, from: table) }
@@ -305,6 +301,7 @@ extension Database.Connection {
             let cleared: Int32 = sqlite3_step(statement)
             sqlite3_reset(statement)
             guard cleared == SQLITE_DONE else { throw DatabaseError(code: cleared, handle: handle) }
+            checked[table] = nil
             changed.remove(table)
         }
     }

@@ -62,10 +62,10 @@ extension Scenarios {
                 try mac.edit(note: "n1") { $0.body = "Mac's body" }
                 try mac.sync()
                 try phone.pull()
-                // Reading rebases the draft onto the download: the app's edit over the newest body.
+                // Reading previews the newest body while preserving the original edit ancestor.
                 #expect(try phone.note("n1") == Note(id: "n1", title: "Phone's title", body: "Mac's body"))
                 let base: Note? = try phone.drafts().first?.base.map { (base: Data) throws -> Note in try JSONBDecoder().decode(Note.self, from: base) }
-                #expect(base == Note(id: "n1", title: "Title", body: "Mac's body"))
+                #expect(base == Note(id: "n1", title: "Title", body: "Body"))
             }
         }
 

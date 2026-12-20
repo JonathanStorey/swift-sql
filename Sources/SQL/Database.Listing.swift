@@ -84,28 +84,33 @@ extension Database.Connection {
             }
             guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
         }
-        guard !rows.isEmpty else { return }
-
-        // Shaped as a row, `ours` holding the settled value, so a list fetch's test reads it as it reads the others.
-        let create: String = #"CREATE TABLE IF NOT EXISTS temp."\#(table).settled" (id ANY PRIMARY KEY NOT NULL, ours BLOB, theirs BLOB) STRICT"#
-        let created: Int32 = sqlite3_exec(handle, create, nil, nil, nil)
-        guard created == SQLITE_OK else { throw DatabaseError(code: created, handle: handle) }
-        let insert: OpaquePointer = try statement(#"INSERT INTO temp."\#(table).settled" (id, ours) VALUES (?1, ?2)"#)
-        for var settled: Database.Row in rows {
-            settled.reconcile(as: type, using: schema)
-            defer { sqlite3_reset(insert); sqlite3_clear_bindings(insert) }
-            var code: Int32 = try bind(settled.id, to: insert, at: 1)
-            if code == SQLITE_OK { code = bind(settled.value, to: insert, at: 2) }
-            guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
-            let stepped: Int32 = sqlite3_step(insert)
-            guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
+        for var row in rows {
+            row.reconcile(as: type, using: schema)
+            try cachePreview(row.value, id: row.id, in: table)
         }
-        self.settled.insert(table)
+    }
+
+    /// A NULL preview masks a deleted row. A draft preview replaces any pending server merge for its ID.
+    mutating func cachePreview(_ value: Data?, id: Database.Row.ID, in table: String) throws {
+        guard let handle else { throw DatabaseError.closed }
+        if !settled.contains(table) {
+            let sql = #"CREATE TABLE IF NOT EXISTS temp."\#(table).settled" (id ANY PRIMARY KEY NOT NULL, ours BLOB, theirs BLOB) STRICT"#
+            let code = sqlite3_exec(handle, sql, nil, nil, nil)
+            guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
+            settled.insert(table)
+        }
+        let insert = try statement(#"INSERT OR REPLACE INTO temp."\#(table).settled" (id, ours) VALUES (?1, ?2)"#)
+        defer { sqlite3_reset(insert); sqlite3_clear_bindings(insert) }
+        var code = try bind(id, to: insert, at: 1)
+        if code == SQLITE_OK { code = bind(value, to: insert, at: 2) }
+        guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
+        let result = sqlite3_step(insert)
+        guard result == SQLITE_DONE else { throw DatabaseError(code: result, handle: handle) }
     }
 
     /// The drafts in `table` made from a value the container has moved on from: those whose `base` is not the
     /// container's value for their id, or whose container row waits for a merge, which only settling can tell.
-    /// They are the drafts ``Database/Context/fetch(_:id:)`` would rebase. A missing table means none.
+    /// These drafts need a preview for lists and counts. A missing table means none.
     ///
     /// One join of the drafts with the container's rows by id, so it costs a lookup per draft, however many rows
     /// the container holds.
@@ -144,8 +149,8 @@ extension Database.Connection {
 
     /// The kept statement, bound, that reads `selecting`, such as ``document`` or `count(*)`, over the rows a context
     /// shows in `table`, those `predicate` selects or all, sorted by `order` then by id, at most `limit`, in one query
-    /// over the context's drafts, the rows ``settle(_:as:using:)`` kept, and the container's rows: each id's draft when
-    /// it has one, otherwise its settled value, otherwise the container's, and never a deletion. Nil when no source
+    /// over the context's drafts, the rows ``settle(_:as:using:)`` kept, and the container's rows: each id's preview when
+    /// it has one, otherwise its draft, otherwise the container's, and never a deletion. Nil when no source
     /// holds a row. The caller steps it, then resets it and clears its bindings.
     ///
     /// `predicate` and `order` read ``document``, so an index the container has on an expression they spell serves
@@ -174,13 +179,13 @@ extension Database.Connection {
         let sorted: String = order.isEmpty ? "" : " ORDER BY " + order.joined(separator: ", ") + ", id"
         // The limit's parameter follows the predicate's constants, the same one wherever it is spelled.
         let limited: String = limit == nil ? "" : " LIMIT ?\(arguments.count + 1)"
-        // Each source's rows, leaving out the ids an earlier source holds: a draft replaces its row, and a draft or
-        // settled row that is a deletion hides it, as the test drops it.
+        // Each source's rows, leaving out the ids an earlier source holds: a cached preview takes priority over
+        // a draft, and either masks the container even when the visible value is a deletion.
         let notDrafted: String = #"NOT EXISTS (SELECT 1 FROM main."\#(table)" AS draft WHERE draft.id = shown.id)"#
         let notSettled: String = #"NOT EXISTS (SELECT 1 FROM temp."\#(table).settled" AS settled WHERE settled.id = shown.id)"#
         var arms: [String] = []
-        if drafted { arms.append(#"SELECT id, ours, theirs FROM main."\#(table)" AS shown WHERE "# + test) }
-        if settled { arms.append(#"SELECT id, ours, theirs FROM temp."\#(table).settled" AS shown WHERE "# + (drafted ? notDrafted + " AND " : "") + test) }
+        if settled { arms.append(#"SELECT id, ours, theirs FROM temp."\#(table).settled" AS shown WHERE "# + test) }
+        if drafted { arms.append(#"SELECT id, ours, theirs FROM main."\#(table)" AS shown WHERE "# + (settled ? notSettled + " AND " : "") + test) }
         // The container's rows, from `FROM` on.
         let saving: String = #"FROM container."\#(table)" AS shown WHERE "# + (drafted ? notDrafted + " AND " : "") + (settled ? notSettled + " AND " : "") + test
         // The container alone is one table, sorted and limited as it is read. Beside other arms, only its first

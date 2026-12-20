@@ -38,9 +38,7 @@ private func reviewIssue(
         try peer.save()
         try editor.save()
         let value = try peer.fetch(Note.self, id: note.id)
-        reviewIssue("CTX-002") {
-            #expect(value == nil)
-        }
+        #expect(value == nil)
     }
 
     @Test func untouchedDraftAfterCountControl() throws {
@@ -94,9 +92,7 @@ private func reviewIssue(
         editor.insert(held)
         try editor.save()
         let body = try peer.fetch(Note.self, id: "n1")?.body
-        reviewIssue("CTX-001") {
-            #expect(body == "remote")
-        }
+        #expect(body == "remote")
     }
 
     @Test func embeddedZeroDoesNotChangeID() throws {
@@ -387,9 +383,7 @@ extension ReviewRegressions {
         try phone.inbox.save()
         let title = try phone.note("n1")?.title
         let token = try phone.inbox.fetchToken()
-        reviewIssue("SYNC-007") {
-            #expect(title == "Latest")
-        }
+        #expect(title == "Latest")
         #expect(token == TestServer.tag(2))
     }
 
