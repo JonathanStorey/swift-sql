@@ -10,6 +10,72 @@ import Testing
 import Versioning
 
 @Suite struct DatabaseTests {
+    @Test func reconciliationWritesOnlyWhenNeededAndPropagatesStorageErrors() throws {
+        let database = try Database()
+        let schema = try Database.schema(for: Note.self)
+        let note = Note(id: "n1", title: "First")
+        database.mainContext.insert(note)
+        try database.mainContext.save()
+        let key = Database.Row.ID.string(note.id)
+        let stored = try #require(try database.fetch(id: key, in: schema.table))
+        try database.transaction { connection in
+            let sql = """
+                CREATE TEMP TRIGGER reject_update BEFORE UPDATE ON "\(schema.table)"
+                BEGIN SELECT RAISE(ABORT, 'reconciliation write rejected'); END
+                """
+            let result = sqlite3_exec(connection.handle, sql, nil, nil, nil)
+            #expect(result == SQLITE_OK)
+            // A settled row should never reach the trigger.
+            try connection.reconcile(stored, over: stored, using: schema)
+        }
+
+        let error = #expect(throws: DatabaseError.self) {
+            try database.transaction { connection in
+                var candidate = stored
+                candidate.schema = nil
+                candidate.ours = try JSONBEncoder().encode(Note(id: "n1", title: "Changed"))
+                try connection.reconcile(candidate, over: stored, using: schema)
+            }
+        }
+        #expect(error?.message.contains("reconciliation write rejected") == true)
+        #expect(try database.fetch(id: key, in: schema.table) == stored)
+    }
+
+    @Test func invalidStoredKeyFailsRegistrationAsADatabaseError() throws {
+        let database = try Database()
+        let row = try Database.Row(Note(id: "n1", title: "Stored"))
+        let table = Database.tableName(for: Note.self)
+        try database.insert(row, into: table)
+        try database.transaction { connection in
+            let sql = "UPDATE \"\(table)\" SET id = x'FF'"
+            let result = sqlite3_exec(connection.handle, sql, nil, nil, nil)
+            #expect(result == SQLITE_OK)
+        }
+        let error = #expect(throws: DatabaseError.self) { try database.register(Note.self) }
+        #expect(error?.code == SQLITE_CORRUPT)
+    }
+
+    @Test func rowReadResolvesACopyAndRegistrationPersistsTheSameDecision() throws {
+        let database = try Database()
+        let sync = SyncTests()
+        let schema = try Database.schema(for: SyncTests.Tally.self)
+        var local = sync.original
+        local.views.rawValue = 5
+        var server = sync.original
+        server.views.rawValue = 4
+        let row = Database.Row(id: sync.key, schema: nil, modified: Date(timeIntervalSince1970: 1),
+                               ours: try sync.encoded(local), theirs: try sync.encoded(server),
+                               base: try sync.encoded(sync.original), tag: Data([2]))
+        try database.insert(row, into: sync.table)
+        let value = row.read(SyncTests.Tally.self, using: schema)
+        #expect(value?.views.rawValue == 6)
+        #expect(try sync.stored(in: database) == row)
+        let resolved = row.resolved(using: schema)
+        #expect(resolved.base == nil && resolved.schema == schema.id)
+        try database.register(SyncTests.Tally.self)
+        #expect(try sync.stored(in: database) == resolved)
+    }
+
     @Test func opensInMemory() throws {
         let database: Database = try Database()
         #expect(database.isOpen)

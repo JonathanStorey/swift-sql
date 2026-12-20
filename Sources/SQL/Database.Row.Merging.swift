@@ -26,7 +26,7 @@ extension Database.Row {
 
     /// `ours` and `theirs`, both JSONB, merged as JSON by `strategy`, `ours` winning each conflict: three ways from
     /// `base`, or two ways when there is none, as when both sides created the id. The one merge behind saving a
-    /// draft, ``merging(_:using:)``, and settling a server's version, ``reconcile(as:using:)``.
+    /// draft, ``merging(_:using:)``, and settling a server's version, ``resolve(as:using:)``.
     ///
     /// Merged as JSON by the type's own rules, so `Mergeable` values, identified arrays, sets and optionals merge as
     /// their types do.
@@ -171,62 +171,65 @@ extension Database.Row {
 }
 
 extension Database.Row {
-    /// Settles this row as the app's type, `entry`, returning its value, or nil for a tombstone or a value that does
-    /// not decode.
-    ///
-    ///     var settled: Database.Row = stored
-    ///     let person: Person? = settled.reconcile(as: Person.self, using: schema)
-    ///     if settled != stored { try connection.insert(settled, into: schema.table) }
-    ///
-    /// It only changes the row, never throws, and touches no database, so registering a type, a read, and a
-    /// download all settle a row the same way:
-    /// 1. A merge the server left waiting, ``needsMerge``, is settled by the type's merge, this device winning each
-    ///    conflict. A merge that fails is stamped on the row, which keeps this device's version.
-    /// 2. The value is decoded. A row with the app's schema decodes straight away; any other is stamped with the
-    ///    app's schema when the type reads every key of every object in it, as a row's `schema` means one that fully
-    ///    describes its value, so saving carries forward the fields of a row whose schema is not the app's. Key
-    ///    order and number spelling do not matter, so a server's JSON settles as the app's own does. The check
-    ///    counts keys, so a hand-written `init(from:)` that reads one key twice, after another key, could hide a
-    ///    field the type lacks in the same object; saving would then drop that field.
-    /// 3. A value that does not decode is stamped ``Database/Failure/schemaMismatch``, and one that does clears that
-    ///    stamp, unless a failed merge stamped its own.
-    ///
-    /// A row with the app's schema, no failure, and no `base` is settled: every write through a registered type
-    /// leaves its row that way, so a fetch can read it without this.
-    @discardableResult
-    mutating func reconcile<T: Codable & SendableMetatype>(as type: T.Type, using entry: Database.Schema) -> T? {
-        // Whether no merge is left waiting; a failed one keeps its own failure stamped.
-        var merged: Bool = true
+    /// A committed row can be read directly only when its schema and merge state are current.
+    private func needsResolution(using entry: Database.Schema) -> Bool {
+        schema != entry.id || needsMerge || failure != nil
+    }
+
+    /// Reads a committed row without changing it. Drafts have a different meaning for `base`
+    /// and are decoded directly by the context.
+    func read<T: Codable & SendableMetatype>(_ type: T.Type, using entry: Database.Schema) -> T? {
+        guard needsResolution(using: entry) else { return try? decode(type) }
+        return resolve(as: type, using: entry).value
+    }
+
+    /// Resolve a copy for a read, checkout or writer. Validation supplies the requested value too.
+    /// Only the connection persists changes. A conflict preserves the local document and ancestor.
+    private func resolve<T: Codable & SendableMetatype>(
+        as type: T.Type, using entry: Database.Schema
+    ) -> (row: Self, value: T?) {
+        var row = self
         if needsMerge {
-            do throws(Database.Failure) { try merge(as: type, using: entry.merge) }
-            catch { failure = error; merged = false }
+            do throws(Database.Failure) { try row.merge(using: entry.merge) }
+            catch { row.failure = error }
         }
-        guard let value: Data = value else { return nil }
+        guard let bytes = row.value else { return (row, nil) }
         do {
             let decoded: T
-            if schema == entry.id {
-                decoded = try JSONBDecoder().decode(type, from: value)
+            if row.schema == entry.id {
+                decoded = try JSONBDecoder().decode(type, from: bytes)
             } else {
-                // A row with fields the app lacks, such as a newer version's or the server's, stays unstamped, so
-                // saving carries them forward.
-                let checked: (value: T, readsEveryKey: Bool) = try JSONBDecoder().decode(type, checking: value)
+                // An unknown field requires preserving the original document on the next edit.
+                let checked = try JSONBDecoder().decode(type, checking: bytes)
                 decoded = checked.value
-                if checked.readsEveryKey { schema = entry.id }
+                if checked.readsEveryKey { row.schema = entry.id }
             }
-            if merged, failure == .schemaMismatch { failure = nil }
-            return decoded
+            if !row.needsMerge, row.failure == .schemaMismatch { row.failure = nil }
+            return (row, decoded)
         } catch {
-            failure = .schemaMismatch
-            return nil
+            // An unreadable merge must never replace a readable local edit or lose its ancestor.
+            if needsMerge, row.value != value {
+                row = self
+                row.failure = .schemaMismatch
+                return (row, try? decode(type))
+            }
+            row.failure = .schemaMismatch
+            return (row, nil)
         }
+    }
+
+    /// Skip decoding when a writer or checkout only needs the already settled bytes.
+    func resolved(using entry: Database.Schema) -> Self {
+        guard needsResolution(using: entry) else { return self }
+        return resolve(as: entry.type, using: entry).row
     }
 
     /// Settles a merge the server left waiting, ``needsMerge``: merges `ours` with `theirs` from `base` by `strategy`,
     /// this device winning each conflict, so the row is ready to upload.
     ///
-    ///     try merge(as: type, using: entry.merge)
+    ///     try merge(using: entry.merge)
     ///
-    /// Only ``reconcile(as:using:)`` merges, as a download of a type not registered yet cannot: the merge waits for
+    /// Only ``resolve(as:using:)`` merges, as a download of a type not registered yet cannot: the merge waits for
     /// the type. Each side's change is measured against `base`, the server's
     /// version `ours` was made from:
     ///
@@ -240,16 +243,8 @@ extension Database.Row {
     /// | updated | updated | Three-way merge from `base`. |
     /// | inserted | inserted | Two-way merge, as both created the id: `base` is a ``tombstone``. |
     ///
-    /// A merged value must decode as `type`, so the app can read what it will upload. It goes in `ours`, or clears it
-    /// when it is the server's version, and `schema` clears whenever the value changes, until reconcile validates
-    /// it. Any settled
-    /// merge clears `base` and `failure`, as every failure was judged against the versions before. A row with no
-    /// `base` is left as it is.
-    /// - Throws: ``Database/Failure/deletedOnServer``, ``Database/Failure/localMergeConflict``,
-    ///   ``Database/Failure/schemaMismatch`` when the merge does not decode as `type`, or
-    ///   ``Database/Failure/serverMergeConflict`` when a version is not valid JSONB or the merge fails. The row is
-    ///   left as it was, for the caller to stamp.
-    private mutating func merge(as type: any (Codable & SendableMetatype).Type, using strategy: DefaultMerge<JSONRepresentation>) throws(Database.Failure) {
+    /// The resolver validates the candidate before accepting it. Failure leaves the versions intact.
+    private mutating func merge(using strategy: DefaultMerge<JSONRepresentation>) throws(Database.Failure) {
         guard let base else { return }
         let ancestor: Data? = base == Self.tombstone ? nil : base
         let previous: Data? = value
@@ -272,8 +267,6 @@ extension Database.Row {
             }
             let encoded: Data
             do { encoded = try Self.merge(ours, theirs, from: ancestor, using: strategy) } catch { throw .serverMergeConflict }
-            // The decode check: the app must be able to read back what it uploads.
-            do { _ = try JSONBDecoder().decode(type, from: encoded) } catch { throw .schemaMismatch }
             merged = encoded
         case (.inserted, .updated), (.inserted, .deleted), (.updated, .inserted), (.deleted, .inserted):
             preconditionFailure("An inserted side had no base, and an updated or deleted side had one.")

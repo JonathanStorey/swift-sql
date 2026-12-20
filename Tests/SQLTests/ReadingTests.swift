@@ -59,7 +59,9 @@ import Versioning
                 context.insert(drafted)
             }
             #expect(try context.drafts.fetch(id: .string("n1"), in: "Note")?.base == (try JSONBEncoder().encode(note)))
-            // Committed now: the draft rebases onto the edit.
+            // The draft stays isolated until save merges the committed title.
+            #expect(try context.fetch(Note.self, id: "n1") == Note(id: "n1", title: "Title", body: "Drafted"))
+            try context.save()
             #expect(try context.fetch(Note.self, id: "n1") == Note(id: "n1", title: "Edited", body: "Drafted"))
         }
     }

@@ -36,14 +36,42 @@ SQL_REVIEW_STRICT=1 swift test --filter adjacentUnsignedIDsRemainDistinct
 
 SQL-001 and SQL-002 now pass. Unsigned IDs above `Int64.max` use a tag and eight big-endian bytes. Text IDs and zone names preserve embedded zeros. SQL-003 passes for direct lookups, which reject a decoded ID different from the requested one. Validation at ingestion, list handling and quarantine remain open.
 
-Five assertions across three review cases now run without wrappers. The suite has 25 remaining known assertions. Added coverage checks file reopen, key ordering, pending uploads, edits, deletes and zone isolation. This pre-production change assumes fresh stores.
+Five assertions across three review cases now run without wrappers. This left 25 known assertions after #38. Added coverage checks file reopen, key ordering, pending uploads, edits, deletes and zone isolation. This pre-production change assumes fresh stores.
+
+### Context reads and saves · [#39](https://github.com/JonathanStorey/swift-sql/pull/39)
+
+CTX-001, CTX-002 and SYNC-007 pass without wrappers. API-001 records the agreed first-write contract. **21 known assertions remain.**
+
+**Drafts stay isolated.** Point reads, lists and counts show the draft for its ID until save or rollback. Other IDs follow the latest commit. Save merges the draft once against the original checkout, including when a peer removed the row. A read cannot turn an incoming download into an upload confirmation.
+
+**First write establishes the checkout.** A clean fetch creates no draft. The first insert or delete captures the current resolved value as `base`. A stale struct inserted for the first time can overwrite changes committed between fetch and insert. Once a draft exists, fetching and incrementing it again counts each writer's contribution once.
+
+**Rows resolve, connections reconcile.** A committed row’s `read(_:using:)` resolves a copy when the schema is stale, a merge is pending or a failure needs review. The private resolver supplies the validated value and the resolved row in one pass. Drafts decode directly because their `base` tracks checkout. Lists and counts share temporary results until the container revision changes.
+
+Only the writer’s `Connection.reconcile` persists resolution during registration and registered downloads. Both overloads return `Void` and use `throws(DatabaseError)`. Merge conflicts and unreadable documents remain row failures. An unreadable storage key prevents safe addressing and raises a database error. [DatabaseTests.swift](../Tests/SQLTests/DatabaseTests.swift) compares read and write results and checks unchanged rows, rejected writes, rollback and malformed keys.
+
+Repeated point fetches can still resolve the same pending merge. Before the resolver refactor, a five-run file-backed trial with 1,000 pending counter rows measured a median 29.60 µs per point read before registration and 3.62 µs afterward. Registration took 30.32 ms. Keep persistence out of fetch. Reassess caching after measuring the single-decode path.
+
+[DraftIsolationTests.swift](../Tests/SQLTests/DraftIsolationTests.swift) covers memory and disk, repeated reads, deletions, rollback and counter edits. The deferred-merge test in [ListFetchTests.swift](../Tests/SQLTests/ListFetchTests.swift) checks first-write ancestry, rollback and registration. Nine focused tests passed in strict mode. The full debug suite passed on SQLite 3.45.3 and 3.51.3.
+
+Draft isolation measurements before the resolver refactor, in release mode on Linux with SQLite 3.45.3, using `Benchmarks.savePerson` and `Benchmarks.listPerson`. Times in microseconds. One baseline run and two runs of the change give a preliminary comparison.
+
+| Operation | #38 | #39 run 1 | #39 run 2 |
+|---|---:|---:|---:|
+| File draft fetch per row | 6.95 | 4.30 | 4.26 |
+| File batched save per edit | 5.23 | 5.15 | 5.12 |
+| First page with 50 drafts | 3,682 | 3,064 | 2,891 |
+| Same page after an unrelated commit | 4,868 | 4,037 | 3,817 |
+| Indexed page with 50 drafts | 210 | 192 | 185 |
+
+Both runs showed faster draft reads and pages after an unrelated commit. Batched saves stayed close to baseline. These measurements cover isolated drafts. They do not measure the cost of repeated pending server merges.
 
 ### Reproduced failures
 
 | ID | Observation | Test | Status | Resolution PR |
 |---|---|---|---|---|
-| CTX-001 | Counting changes how a held edit saves | `countingDoesNotChangeWhatAHeldEditSaves` | Reproduced | — |
-| CTX-002 | Unchanged draft restores a deleted row | `untouchedDraftDoesNotRestoreDeletedRow` | Reproduced | — |
+| CTX-001 | Counting changes how a held edit saves | `countingDoesNotChangeWhatAHeldEditSaves` | Fixed | [#39](https://github.com/JonathanStorey/swift-sql/pull/39) |
+| CTX-002 | Unchanged draft restores a deleted row | `untouchedDraftDoesNotRestoreDeletedRow` | Fixed | [#39](https://github.com/JonathanStorey/swift-sql/pull/39) |
 | JSON-001 | Integral decimal token loses precision | `wideIntegralFloatingTokenIsExact` | Reproduced | — |
 | JSON-002 | Interleaved container writes produce invalid JSONB | `outOfOrderContainerMustThrowOrYieldValidJSONB` | Reproduced | — |
 | MERGE-001 | Reordered keys create a spurious upload | `reorderedServerFieldsDoNotInventLocalChanges` | Reproduced | — |
@@ -62,16 +90,16 @@ Five assertions across three review cases now run without wrappers. The suite ha
 | SYNC-004 | Reverting during upload loses the undo | `undoDuringUploadSurvivesConfirmation` | Reproduced | — |
 | SYNC-005 | A delayed receipt reverses a newer pull | `oldConfirmationCannotUndoANewerPull` | Reproduced | — |
 | SYNC-006 | A refusal blocks a corrected revision | `lateRefusalAppliesOnlyToRejectedRevision` | Reproduced | — |
-| SYNC-007 | Counting converts a download to a confirmation | `inboxReadCannotTurnDownloadIntoConfirmation` | Reproduced | — |
+| SYNC-007 | Counting converts a download to a confirmation | `inboxReadCannotTurnDownloadIntoConfirmation` | Fixed | [#39](https://github.com/JonathanStorey/swift-sql/pull/39) |
 | SYNC-008 | A commit erases a concurrently staged cursor | `saveCannotEraseATokenStagedDuringCommit` | Reproduced | — |
 
-### Proposed contracts awaiting a decision
+### Public API decisions
 
-These cases express candidate guarantees. Current behavior is documented or the contract needs clarification.
+These cases separate agreed behavior from proposals.
 
 | ID | Observation | Test | Status | Resolution PR |
 |---|---|---|---|---|
-| API-001 | First insertion of a held value overwrites a peer edit | `firstInsertOfPreviouslyFetchedValuePreservesPeerEdit` | Decision needed | — |
+| API-001 | First insert checks out the latest commit | `firstInsertChecksOutTheLatestCommit` | First write chosen | [#39](https://github.com/JonathanStorey/swift-sql/pull/39) |
 | API-002 | An edit drops unknown nested properties | `editingNamePreservesUnknownNestedField` | Decision needed | — |
 | API-003 | Invalid rows can consume a full page | `invalidFirstRowDoesNotStarveReadablePage` | Decision needed | — |
 | API-004 | Context reads survive writer closure | `existingContextRejectsReadsAfterDatabaseClose` | Decision needed | — |
@@ -150,9 +178,9 @@ Use separate representations for a local draft, an incoming event and a durable 
 
 When the row is missing, [Database.Rows L275–294](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Rows.swift#L275-L294) treats the draft as fresh and drops its ancestor. A read instead synthesizes an empty row and runs the merge. Separately, [Database.Context L337–385](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Context.swift#L337-L385) mutates the draft's `base` and `ours` while fetching, even for a badge count. [Database.Context L390–405](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Context.swift#L390-L405) then replaces `ours` with a struct the caller still holds from an older version. The diff now misidentifies an old field as an intentional reversal.
 
-Run the same transition for a physically absent row and a tombstone, preserving the difference between an unchanged draft and a deliberate edit that should restore a row. Keep the original bytes and the caller's proposed value immutable across reads. Cache a derived preview against a container revision. When editing a preview, let the caller pass its revision explicitly.
+An unchanged draft follows a deletion on save. A deliberate edit can restore the row. The same rule applies to a missing row and a stored tombstone.
 
-**Related design gap · API-001.** A peer change between a clean fetch and the first insert is lost because the first insert captures the latest row as the base. This follows the first-touch rule. Offer a revision-bearing checkout or `edit` closure for read-modify-write and document `insert` as a blind upsert. Do not retain every fetched record indefinitely.
+**Decision · API-001.** A fetch carries no editing revision. The first write owns the checkout. See the context decision above.
 
 ### One incoming page needs one owner
 
@@ -200,7 +228,7 @@ Keep type metadata independent of work completion. On rollback discard only prov
 | Location | Responsibility |
 |---|---|
 | Swift, pure transition function | Accept stored state and one explicit event. Compute next state, conflict and required effects. Reuse the existing versioning strategies. Keep local edit-versus-delete policy distinct from remote edit-versus-delete policy. |
-| Context | Own edit origins, user changes and cached previews. Point, list and count consume the same projection. Reads leave user intent intact. |
+| Context | Keep drafts isolated until save or rollback. Overlay drafts on committed rows consistently for point reads, lists and counts. |
 | SQLite writer | Re-read the authoritative revision, apply the decision, persist document, operation metadata, failures and cursor together. Only committed state becomes visible to other contexts. |
 | Sync adapter | Network, bounded batches, retries, operation identity and server-specific version checks. No network operation should hold a database lock. |
 | Background reconciliation | Process previously unknown types in bounded batches. Never send unresolved rows. Let a reader preview a pending merge without silently marking it resolved. |
