@@ -57,8 +57,7 @@ private func reviewIssue(
         #expect(value == nil)
     }
 
-    // Proposed editing semantics. A blind upsert currently has no revision.
-    @Test func firstInsertOfPreviouslyFetchedValuePreservesPeerEdit() throws {
+    @Test func firstInsertChecksOutTheLatestCommit() throws {
         let db = try Database()
         let editor = Database.Context(db)
         let peer = Database.Context(db)
@@ -67,13 +66,14 @@ private func reviewIssue(
         var held = try #require(try editor.fetch(Note.self, id: "n1"))
         peer.insert(Note(id: "n1", title: "old", body: "remote"))
         try peer.save()
+        #expect(try editor.drafts.fetch(id: .string("n1"), in: "Note") == nil)
         held.title = "mine"
         editor.insert(held)
+        let draft = try #require(try editor.drafts.fetch(id: .string("n1"), in: "Note"))
+        let base = try JSONBDecoder().decode(Note.self, from: #require(draft.base))
+        #expect(base.body == "remote")
         try editor.save()
-        let body = try peer.fetch(Note.self, id: "n1")?.body
-        reviewIssue("API-001") {
-            #expect(body == "remote")
-        }
+        #expect(try peer.fetch(Note.self, id: "n1") == held)
     }
 
     @Test func countingDoesNotChangeWhatAHeldEditSaves() throws {

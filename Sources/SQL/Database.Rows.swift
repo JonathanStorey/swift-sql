@@ -168,7 +168,6 @@ extension Database.Connection {
         guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
         let stepped: Int32 = sqlite3_step(statement)
         guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
-        checked[table] = nil
         changed.insert(table)
     }
 
@@ -191,7 +190,6 @@ extension Database.Connection {
         let stepped: Int32 = sqlite3_step(statement)
         guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
         guard sqlite3_changes(handle) > 0 else { return false }
-        checked[table] = nil
         changed.insert(table)
         return true
     }
@@ -208,10 +206,7 @@ extension Database.Connection {
         guard bound == SQLITE_OK else { throw DatabaseError(code: bound, handle: handle) }
         let stepped: Int32 = sqlite3_step(statement)
         guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
-        if sqlite3_changes(handle) > 0 {
-            checked[table] = nil
-            changed.insert(table)
-        }
+        if sqlite3_changes(handle) > 0 { changed.insert(table) }
     }
 
     /// Every row in `table`, tombstones included, in no particular order. A missing table means none.
@@ -301,7 +296,6 @@ extension Database.Connection {
             let cleared: Int32 = sqlite3_step(statement)
             sqlite3_reset(statement)
             guard cleared == SQLITE_DONE else { throw DatabaseError(code: cleared, handle: handle) }
-            checked[table] = nil
             changed.remove(table)
         }
     }

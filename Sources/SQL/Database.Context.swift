@@ -163,6 +163,9 @@ extension Database.Context {
     /// shows. Later inserts change only the draft's value. Over a failure a save stamped on the draft, an insert is
     /// the app's answer to it: the draft is made from the container's value again, so the app's choice saves.
     ///
+    /// A value fetched before the first insert carries no revision. Inserting it replaces all its
+    /// encoded fields, including changes another context committed between that fetch and insert.
+    ///
     /// It never throws, as SwiftData's does not: it writes only the drafts, in memory. A value or id that cannot
     /// encode, a type with no schema, or a closed or failing container is a programmer error and traps.
     public func insert<T: Codable & Identifiable & SendableMetatype>(_ value: T) where T.ID: Encodable {
@@ -202,16 +205,11 @@ extension Database.Context {
     /// The container's row is read as ``insert(_:)`` reads it, from its last commit without waiting or writing, and
     /// settled as `type` in memory.
     ///
-    /// Reads preview the draft merged over the latest commit. They keep the original edit and its
-    /// ancestor intact, so reinserting a held value still compares it with the first touch. On conflict
-    /// the draft remains visible and only a save records the failure.
-    ///
-    /// A preview can include peer changes. Continue editing the original held value until save.
-    /// Reinserting a merged preview as a local edit can count a peer's contribution twice for additive fields.
+    /// Fetching never checks out a record. Once inserted or deleted, that ID shows only its draft
+    /// until save or rollback. Other IDs continue to follow the container's latest commit.
     ///
     /// A type with no schema, or an id that cannot encode, is a programmer error and traps.
-    /// - Throws: A database error reading the container or draft, or an error decoding a version being
-    ///   merged.
+    /// - Throws: A database error reading the container or draft.
     public func fetch<T: Codable & Identifiable & SendableMetatype>(_ type: T.Type, id: T.ID) throws -> T? where T.ID: Encodable {
         let key: Database.Row.ID
         do {
@@ -224,17 +222,13 @@ extension Database.Context {
             // drafts never run a transaction, whose rollback would forget it.
             let schema: Database.Schema = try drafts.schema(for: type)
 
-            // The container's row, read before the draft so both come from the same moment, settled in memory and
-            // never written. Read through the container's file, attached read-only, so it never waits on the
-            // container's writer: a sync's transaction on another thread goes on while the app reads.
-            var stored: Database.Row? = try drafts.fetch(id: key, in: schema.table, of: "container")
-            // A table with no drafts is not read for one.
-            guard drafts.changed.contains(schema.table), let draft: Database.Row = try drafts.fetch(id: key, in: schema.table) else {
-                // No draft: the container's value, decoded straight away when it is settled.
-                return stored?.reconcile(as: type, using: schema)
+            if drafts.changed.contains(schema.table), let draft = try drafts.fetch(id: key, in: schema.table) {
+                return draft.read(type)
             }
-            guard let value = try preview(draft, over: stored, as: type, using: schema) else { return nil }
-            return try? JSONBDecoder().decode(type, from: value)
+            // Only committed rows can have a pending server merge. Settle a copy without taking
+            // the writer lock or checking the result out as an edit.
+            guard var stored = try drafts.fetch(id: key, in: schema.table, of: "container") else { return nil }
+            return stored.needsMerge ? stored.reconcile(as: type, using: schema) : stored.read(type)
         }
         // A mismatched server envelope must never return another ID.
         return decoded?.id == id ? decoded : nil
@@ -252,7 +246,7 @@ extension Database.Context {
     /// always `String`'s order for text beyond ASCII; without `sort`, in no set order. The container is read in one snapshot, through its file attached
     /// read-only, so the query never waits on its writer, as ``fetch(_:id:)`` does not.
     ///
-    /// Lists and counts cache the same previews in memory until a draft changes or the container commits.
+    /// Lists and counts reuse pending server merges in memory until the container commits. Drafts take priority.
     ///
     /// The second fetch of a shape in a launch, the same stored values tested for equality, the same sort, and with
     /// no sort the same ordered value, builds the container an index for it first, when the writer is free: the
@@ -290,7 +284,7 @@ extension Database.Context {
         }
         container.index(columns, on: Database.tableName(for: type))
         return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> [T] in
-            // One snapshot of the container for the previews and the query, so both read the same commit.
+            // One snapshot of the container for server merges and the query, so both read the same commit.
             try drafts.snapshot { (drafts: inout Database.Connection) throws -> [T] in
                 let table: String = try update(type, drafts: &drafts)
                 return try drafts.fetch(type, in: table, where: condition, orderedBy: order, limit: limit)
@@ -320,42 +314,16 @@ extension Database.Context {
         }
     }
 
-    /// Refresh previews inside the list or count snapshot after a commit or a change to this table's drafts.
+    /// Only container commits invalidate the settled rows. SQL overlays the current drafts separately.
     private func update<T: Codable & SendableMetatype>(_ type: T.Type, drafts: inout Database.Connection) throws -> String {
-        // As in `fetch(_:id:)`.
-        let schema: Database.Schema = try drafts.schema(for: type)
-        let table: String = schema.table
-        let version: Int64 = try drafts.dataVersion(of: "container")
-        guard drafts.checked[table] != version else { return table }
-        // A preview overrides both the settled container value and the unmodified draft in SQL.
-        // Clear the revision first so a failed refresh cannot leave a partially valid cache.
-        drafts.checked[table] = nil
-        try drafts.settle(table, as: type, using: schema)
-        if drafts.changed.contains(table) {
-            for draft in try drafts.fetchStale(in: table) {
-                let stored = try drafts.fetch(id: draft.id, in: table, of: "container")
-                let value = try preview(draft, over: stored, as: type, using: schema)
-                try drafts.cachePreview(value, id: draft.id, in: table)
-            }
+        let schema = try drafts.schema(for: type)
+        let table = schema.table
+        let version = try drafts.dataVersion(of: "container")
+        if drafts.checked[table] != version {
+            try drafts.settle(table, as: type, using: schema)
+            drafts.checked[table] = version
         }
-        drafts.checked[table] = version
         return table
-    }
-
-    /// Compute the value a save would produce without modifying the edit or any incoming event.
-    private func preview<T: Codable & SendableMetatype>(
-        _ draft: Database.Row, over stored: Database.Row?, as type: T.Type, using schema: Database.Schema
-    ) throws -> Data? {
-        guard draft.tag == nil, draft.ours != nil else { return draft.value }
-        var current = stored ?? Database.Row(id: draft.id, schema: nil, modified: draft.modified)
-        if current.needsMerge { current.reconcile(as: type, using: schema) }
-        guard current.value != draft.base else { return draft.value }
-        do {
-            guard let merged = try current.merging(draft, using: schema) else { return current.value }
-            return merged.value
-        } catch is Database.Failure {
-            return draft.value
-        }
     }
 
     /// Keeps `ours`, a value of `type` or a ``Database/Row/tombstone``, as the draft for `id`: the one write behind

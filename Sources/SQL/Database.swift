@@ -35,7 +35,7 @@ public final class Database: Sendable {
         /// On a context's drafts, the tables whose rows waiting to merge in the container are settled for a list
         /// fetch, in `temp."<table>.settled"`.
         var settled: Set<String> = []
-        /// Container revision used for each list preview. Only a context populates this cache.
+        /// Container revision used for settled server merges. Only a context populates this cache.
         var checked: [String: Int64] = [:]
     }
 

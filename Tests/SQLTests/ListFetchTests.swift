@@ -235,7 +235,7 @@ import Versioning
         try ReadingTests.onDisk { (database: Database) throws -> Void in try ListFetchTests.listsDraftsAndSavedRowsTogether(database) }
     }
 
-    @Test func staleDraftsAreRebasedBeforeTheQuery() throws {
+    @Test func draftsKeepTheirOwnFilterAndSortValues() throws {
         let database: Database = try PredicateTests.database()
         let context: Database.Context = Database.Context(database)
         let twin: Database.Context = Database.Context(database)
@@ -258,14 +258,14 @@ import Versioning
         other.insert(theirs)
         other.insert(renamed)
         try other.save()
-        // The draft keeps its title and takes the container's rank, so the predicate selects it.
+        // The draft keeps its own rank until save.
         let listed: [Item] = try context.fetch(Item.self, where: #Predicate<Item> { $0.rank > 10 })
-        #expect(listed.map(\.title) == ["Mine"] && listed.map(\.rank) == [50])
+        #expect(listed.isEmpty)
         try ListFetchTests.check(context, against: twin, ids: 1...5)
         try ListFetchTests.check(context, against: twin, ids: 1...5, sortedBy: [SortDescriptor(\Item.rank)])
         try ListFetchTests.check(context, against: twin, ids: 1...5, where: #Predicate<Item> { $0.title == "Renamed" })
 
-        // Again, with nothing committed since: the same answer, with nothing to rebase.
+        // Repeated queries see the same draft.
         try ListFetchTests.check(context, against: twin, ids: 1...5, sortedBy: [SortDescriptor(\Item.rank)])
         // And after another commit.
         other.delete(Item.self, id: 1)
@@ -296,6 +296,25 @@ import Versioning
         // Settled in memory only: the container still waits, as a fetch by id leaves it.
         #expect(try sync.stored(in: database)?.needsMerge == true)
         #expect(try context.fetch(SyncTests.Tally.self, id: 1) == merged)
+        #expect(try context.fetchCount(SyncTests.Tally.self) == 1)
+        #expect(try context.drafts.fetch(id: sync.key, in: sync.table) == nil)
+        #expect(try sync.stored(in: database)?.needsMerge == true)
+
+        // First write checks out the resolved 6. The draft masks the cached merge until rollback.
+        var edited = merged
+        edited.views.rawValue += 1
+        context.insert(edited)
+        let draft = try #require(try context.drafts.fetch(id: sync.key, in: sync.table))
+        #expect(try JSONBDecoder().decode(SyncTests.Tally.self, from: #require(draft.base)) == merged)
+        #expect(try context.fetch(SyncTests.Tally.self) == [edited])
+        #expect(try context.fetchCount(SyncTests.Tally.self, where: #Predicate { $0.views.rawValue == 6 }) == 0)
+        context.rollback()
+        #expect(try context.fetch(SyncTests.Tally.self) == [merged])
+
+        // The writer settles the pending merge exactly once when the type becomes known.
+        try database.register(SyncTests.Tally.self)
+        #expect(try sync.stored(in: database)?.needsMerge == false)
+        #expect(try context.fetch(SyncTests.Tally.self) == [merged])
     }
 
     @Test func whatSQLiteCannotRunIsRefused() throws {

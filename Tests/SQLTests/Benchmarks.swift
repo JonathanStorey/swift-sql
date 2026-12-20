@@ -420,7 +420,7 @@ struct Benchmarks {
     /// - filtering, per row scanned, with no drafts and with 50 drafts;
     /// - sorting every value by `lastName`, with the `SWIFT` collation, per row;
     /// - the first page, filtered, sorted and limited to 50, per fetch, with no drafts, with 50 drafts, and with 50
-    ///   drafts after a commit, which rebases them first.
+    ///   drafts after a commit to an unrelated row.
     @Test func listPerson() throws {
         let count: Int = 10_000
         let path: String = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).sqlite").path(percentEncoded: false)
@@ -489,7 +489,7 @@ struct Benchmarks {
             let shown: [Person] = try context.fetch(Person.self).filter { (person: Person) throws -> Bool in try predicate.evaluate(person) }
             sink &+= shown.sorted(using: byName).prefix(50).count
         } / 1_000
-        // A save of a row no draft holds, so each fetch after it looks for stale drafts and rebases none.
+        // A save to an unrelated row invalidates the cached server merges.
         var other: Person = people[1]
         let committing: Database.Context = Database.Context(database)
         let commit: Double = try nanoseconds(20) {

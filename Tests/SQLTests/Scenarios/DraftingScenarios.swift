@@ -55,17 +55,18 @@ extension Scenarios {
             }
         }
 
-        @Test func aDraftReadAfterADownloadShowsBothChanges() throws {
+        @Test func aDraftShowsBothChangesOnlyAfterSave() throws {
             try Scenarios.play {
                 let (_, phone, mac): (TestServer, TestDevice, TestDevice) = try Editing.synced()
                 try phone.draftEdit(note: "n1") { $0.title = "Phone's title" }
                 try mac.edit(note: "n1") { $0.body = "Mac's body" }
                 try mac.sync()
                 try phone.pull()
-                // Reading previews the newest body while preserving the original edit ancestor.
-                #expect(try phone.note("n1") == Note(id: "n1", title: "Phone's title", body: "Mac's body"))
+                #expect(try phone.note("n1") == Note(id: "n1", title: "Phone's title", body: "Body"))
                 let base: Note? = try phone.drafts().first?.base.map { (base: Data) throws -> Note in try JSONBDecoder().decode(Note.self, from: base) }
                 #expect(base == Note(id: "n1", title: "Title", body: "Body"))
+                try phone.save()
+                #expect(try phone.note("n1") == Note(id: "n1", title: "Phone's title", body: "Mac's body"))
             }
         }
 
