@@ -82,6 +82,7 @@ extension Database {
                 preconditionFailure("A context could not open its drafts: \(error)")
             }
             drafts.connection.withLock { (drafts: inout Connection) -> Void in
+                drafts.isDrafts = true
                 // Drafts live only as long as the context, so they need no journal to roll back to: each write is one
                 // statement, and a save or rollback clears them whole. Only `main`: the container keeps its own. The
                 // rows a list fetch settles live in `temp`, kept in memory too.

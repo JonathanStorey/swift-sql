@@ -25,6 +25,7 @@ public final class Database: Sendable {
     /// methods compile and keep statements, so they are `mutating`.
     struct Connection {
         var handle: OpaquePointer?
+        var isDrafts = false
         var statements: [String: OpaquePointer] = [:]
         /// The schema of each type registered on this connection, keyed by the type: see ``register(_:)``.
         var schemas: [ObjectIdentifier: Database.Schema] = [:]

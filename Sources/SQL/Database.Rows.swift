@@ -133,14 +133,21 @@ extension Database.Connection {
         var compiled: OpaquePointer? = try self.statement(ifTablesExist: sql)
         if compiled == nil {
             // One STRICT table per type. `id` is ANY so it keeps the JSON scalar's own type: an integer id stays
-            // an integer. The partial index finds the rows waiting to upload without scanning the others.
-            let create: String = #"""
+            // an integer.
+            var create: String = #"""
                 CREATE TABLE main."\#(table)" (
                     id ANY PRIMARY KEY NOT NULL, schema BLOB, modified INTEGER NOT NULL,
                     failure TEXT, ours BLOB, theirs BLOB, base BLOB, tag BLOB
                 ) STRICT;
-                CREATE INDEX main."\#(table).pending" ON "\#(table)" (modified) WHERE ours IS NOT NULL;
                 """#
+            if !isDrafts {
+                create += #"""
+                    CREATE INDEX main."\#(table).ready" ON "\#(table)" (modified)
+                        WHERE ours IS NOT NULL AND base IS NULL AND failure IS NULL;
+                    CREATE INDEX main."\#(table).waiting" ON "\#(table)" (id)
+                        WHERE ours IS NOT NULL AND base IS NOT NULL AND failure IS NULL;
+                    """#
+            }
             let created: Int32 = sqlite3_exec(handle, create, nil, nil, nil)
             guard created == SQLITE_OK else { throw DatabaseError(code: created, handle: handle) }
             compiled = try self.statement(sql)

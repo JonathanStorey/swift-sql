@@ -68,8 +68,7 @@ extension Database.Connection {
             settled.remove(table)
         }
 
-        // A merge waits on a row with a change of its own, so the index of rows waiting to upload finds them. One
-        // that already failed keeps its value, as reconciling it would fail again.
+        // The waiting index excludes blocked rows and edits already ready to upload.
         let sql: String = #"""
             SELECT schema, modified, failure, ours, theirs, base, tag, id FROM container."\#(table)"
             WHERE ours IS NOT NULL AND base IS NOT NULL AND failure IS NULL
