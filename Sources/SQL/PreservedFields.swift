@@ -32,7 +32,7 @@ private final class PreservedFields {
             try append(base, edit, at: start, using: inner)
         case .reference(let name):
             guard let parent = parents.last(where: { $0.title == name }) else {
-                throw Database.Failure.localMergeConflict
+                throw Database.Failure.invalidData
             }
             try append(base, edit, at: start, using: parent)
         case .object(let properties, _) where edit.type == ElementType.object:
@@ -58,7 +58,7 @@ private final class PreservedFields {
             let value = try old.element(at: key.payload.upperBound, end: base.payload.upperBound, codingPath: [])
             let name = try old.string(key, at: [])
             guard original.updateValue((i, value), forKey: name) == nil else {
-                throw Database.Failure.localMergeConflict
+                throw Database.Failure.invalidData
             }
             i = value.payload.upperBound
         }
@@ -107,11 +107,11 @@ private final class PreservedFields {
         if identified {
             for item in before {
                 guard let id = item.id, byID.updateValue(item.value, forKey: id) == nil else {
-                    throw Database.Failure.localMergeConflict
+                    throw Database.Failure.invalidData
                 }
             }
             guard Set(after.compactMap(\.id)).count == after.count else {
-                throw Database.Failure.localMergeConflict
+                throw Database.Failure.invalidData
             }
         } else if before.count != after.count {
             output.bytes.append(contentsOf: edited)

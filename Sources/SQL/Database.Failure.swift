@@ -15,6 +15,10 @@ extension Database {
         /// The value, merged with the disk's, does not decode as the current type, so saving it would write data the
         /// app cannot read back.
         case schemaMismatch
+        /// The stored value is broken whatever the app's type: an object with a key twice, an identified array with
+        /// an element id twice, or a reference to a type that encloses nothing. An app update never reads it, so the
+        /// app fetches the record again or writes a new value over it.
+        case invalidData
 
         // MARK: Upload (disk to server)
 
