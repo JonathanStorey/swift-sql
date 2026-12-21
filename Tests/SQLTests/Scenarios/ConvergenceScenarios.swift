@@ -347,7 +347,7 @@ extension Scenarios {
         /// expected total comes from the likes made, never from a device or the server.
         ///
         /// One note, made once and never deleted, so every like has a known place to land: equal likes on two devices
-        /// from the same version (SYNC-001), likes after lost or late answers (SYNC-002), and answers repeated when an
+        /// from the same version, likes after lost or late answers, and answers repeated when an
         /// upload is sent again.
         @Test(arguments: [7, 19, 42, 77] as [UInt64])
         func likesAreNeverLostOrDoubled(seed: UInt64) throws {

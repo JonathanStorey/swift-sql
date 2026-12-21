@@ -67,73 +67,7 @@ import CSQLite
     }
 }
 
-extension StreamingSaveTests {
-    @Test(arguments: [false, true])
-    func committedDraftsNeverReplayAfterCleanupFailure(onDisk: Bool) throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let file = folder.appendingPathComponent("store.sqlite")
-        let db = try onDisk ? Database(at: file) : Database()
-        let editor = db.mainContext
-        let peer = Database.Context(db)
-        peer.insert(Note(id: "n", title: "Original"))
-        try peer.save()
-        editor.insert(Note(id: "n", title: "Original", likes: 1))
-        peer.insert(Note(id: "n", title: "Original", likes: 2))
-        try peer.save()
-        try editor.insert(json: #"{"id":"other"}"#, id: .string("other"), tag: Data([3]), type: "Other")
-        editor.insert(token: Data([3]))
-        // Abort only the in-memory DELETE after the container has committed.
-        editor.drafts.connection.withLock { connection in
-            let sql = "CREATE TEMP TRIGGER rejectCleanup BEFORE DELETE ON main.Note BEGIN SELECT RAISE(ABORT,'cleanup'); END"
-            #expect(sqlite3_exec(connection.handle, sql, nil, nil, nil) == SQLITE_OK)
-        }
-        do { try editor.save() } catch { Issue.record(error) }
-        #expect(try peer.fetch(Note.self, id: "n")?.likes.rawValue == 3)
-        #expect(try editor.fetch(Note.self).first?.likes.rawValue == 3)
-        #expect(try peer.fetchToken() == Data([3]))
-        #expect(try db.fetch(id: .string("other"), in: "Other")?.tag == Data([3]))
-        if onDisk {
-            let reopened = try Database(at: file)
-            #expect(try reopened.mainContext.fetch(Note.self, id: "n")?.likes.rawValue == 3)
-            #expect(try reopened.mainContext.fetchToken() == Data([3]))
-        }
-        editor.drafts.connection.withLock { connection in
-            _ = sqlite3_exec(connection.handle, "DROP TRIGGER IF EXISTS rejectCleanup", nil, nil, nil)
-        }
-        peer.insert(token: Data([4]))
-        try peer.save()
-        try editor.save()
-        #expect(try peer.fetch(Note.self, id: "n")?.likes.rawValue == 3)
-        #expect(try peer.fetchToken() == Data([4]))
-        editor.insert(Note(id: "n", title: "Next", likes: 4))
-        try editor.save()
-        #expect(try peer.fetch(Note.self, id: "n")?.likes.rawValue == 4)
-    }
-}
-
-extension StreamingSaveTests {
-    @Test func rollbackRetiresDraftStoreWhenCleanupFails() throws {
-        let db = try Database()
-        let editor = db.mainContext
-        editor.insert(Note(id: "discard", title: "Draft"))
-        editor.insert(token: Data([1]))
-        #expect(try editor.fetchCount(Note.self) == 1)
-        editor.drafts.connection.withLock { connection in
-            #expect(sqlite3_exec(connection.handle, "PRAGMA query_only=ON", nil, nil, nil) == SQLITE_OK)
-        }
-        editor.rollback()
-        #expect(try editor.fetchCount(Note.self) == 0)
-        editor.insert(Note(id: "keep", title: "New"))
-        try editor.save()
-        let peer = Database.Context(db)
-        #expect(try peer.fetch(Note.self).map(\.id) == ["keep"])
-        #expect(try peer.fetchToken() == nil)
-    }
-}
-
-// MARK: Token regressions (SYNC-008)
+// MARK: Token
 
 extension StreamingSaveTests {
     final class CommitGate: Sendable {
@@ -142,7 +76,7 @@ extension StreamingSaveTests {
         let finished: DispatchSemaphore = DispatchSemaphore(value: 0)
     }
 
-    /// SYNC-008: a token staged by another thread while a save commits is either in that save or kept for the next.
+    /// A token staged by another thread while a save commits is either in that save or kept for the next.
     ///
     /// The commit hook pauses the save after it took its snapshot of the tokens, while another thread stages one.
     @Test func saveCannotEraseATokenStagedDuringCommit() throws {

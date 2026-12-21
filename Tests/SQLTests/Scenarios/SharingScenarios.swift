@@ -37,7 +37,7 @@ extension Scenarios {
             }
         }
 
-        /// REG-002: the extension downloads a server version over the app's edit without knowing the type; the app,
+        /// The extension downloads a server version over the app's edit without knowing the type; the app,
         /// which has the type registered, still merges it before reading and uploading.
         @Test func aDownloadByTheExtensionCannotStrandTheAppsMerge() throws {
             try Scenarios.play(iterations: 10) {

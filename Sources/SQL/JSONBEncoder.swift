@@ -29,7 +29,8 @@ public struct JSONBEncoder {
         let encoding: JSONBEncoding = JSONBEncoding()
         // Closes every container the value opened; a value that writes nothing becomes an empty object.
         try encoding.write(value, at: [])
-        if let error = encoding.containerError { throw error }
+        // A misordered write a nested container's factory could not throw, or a super encoder left with nothing.
+        if let error: EncodingError = encoding.containerError { throw error }
         if encoding.pendingSuper == encoding.bytes.count {
             throw EncodingError.invalidValue((), .init(codingPath: [], debugDescription: "An empty super encoder has no JSON value."))
         }
@@ -45,9 +46,11 @@ public struct JSONBEncoder {
 /// a tree and allows it, at the cost of an allocation per value).
 final class JSONBEncoding: Encoder, SingleValueEncodingContainer {
     var bytes: [UInt8] = []
-    // Nested container factories cannot throw. Retain the first failed
-    // preparation so even an unused child prevents returning malformed bytes.
-    var containerError: EncodingError?
+    /// The first write out of order, kept because a nested container's factory cannot throw it: even a child never
+    /// used then fails the encode rather than return malformed bytes.
+    var containerError: EncodingError? = nil
+    /// Where a super encoder's value would start, while nothing is written there yet: a super encoder that writes
+    /// nothing leaves its key without a value, which is not JSON.
     var pendingSuper: Int = -1
     /// The header offsets of the arrays and objects still open, innermost last.
     var open: [Int] = []
@@ -109,7 +112,7 @@ final class JSONBEncoding: Encoder, SingleValueEncodingContainer {
     func prepare(depth: Int, start: Int, codingPath: [any CodingKey]) throws {
         guard depth < open.count, open[depth] == start, pendingSuper != bytes.count else {
             if let containerError { throw containerError }
-            let error = EncodingError.invalidValue((), .init(codingPath: codingPath, debugDescription: "JSONB containers must finish each child before writing a sibling or parent."))
+            let error: EncodingError = EncodingError.invalidValue((), .init(codingPath: codingPath, debugDescription: "JSONB containers must finish each child before writing a sibling or parent."))
             containerError = error
             throw error
         }
@@ -161,11 +164,11 @@ final class JSONBEncoding: Encoder, SingleValueEncodingContainer {
         }
     }
 
-    /// Built-in integers cannot open nested containers or call back into the encoder.
-    /// Write the entire array under one header without preparing a child per element.
+    /// Writes `values` as one array, each integer straight into it: a built-in integer opens no container and calls
+    /// nothing back, so no element needs the encoder's own bookkeeping.
     private func writeIntegers<I: FixedWidthInteger>(_ values: [I]) {
-        let container = openContainer(ElementType.array)
-        for value in values { writeInteger(value) }
+        let container: (depth: Int, start: Int) = openContainer(ElementType.array)
+        for value: I in values { writeInteger(value) }
         close(downTo: container.depth)
     }
 

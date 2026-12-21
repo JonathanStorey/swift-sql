@@ -33,27 +33,13 @@ public struct JSONBDecoder {
         return try decoding.read(type, from: root, at: [])
     }
 
-    /// A common edit changes one scalar under the same key. Skip equal values by
-    /// their JSONB lengths. Leave reordered keys and noncanonical forms to the model.
-    func hasChangedScalar(_ original: Data, _ edited: Data) throws -> Bool {
-        try original.withUnsafeBytes { (lhs: UnsafeRawBufferPointer) in
-            try edited.withUnsafeBytes { (rhs: UnsafeRawBufferPointer) in
-                let a = JSONBDecoding(bytes: lhs.assumingMemoryBound(to: UInt8.self))
-                let b = JSONBDecoding(bytes: rhs.assumingMemoryBound(to: UInt8.self))
-                let left = try a.element(at: 0, end: lhs.count, codingPath: [])
-                let right = try b.element(at: 0, end: rhs.count, codingPath: [])
-                return try a.changedScalar(left, comparedWith: b, right)
-            }
-        }
-    }
-
     /// Decodes as ``decode(_:from:)`` does, and tells whether `type` read every key of every object in `data`.
     ///
     ///     let (person, readsEveryKey) = try JSONBDecoder().decode(Person.self, checking: blob)
     ///
     /// When it did not, the JSONB holds something the type would not write back, such as a field a newer version
-    /// added. When it did, the type describes every field, whatever the key order or number spelling. Each entry has a unique
-    /// byte offset, even across nested or repeatedly requested containers.
+    /// added. When it did, the type describes every field, whatever the key order or number spelling. Entries are
+    /// counted by where they start, so a key read twice, or a container asked for twice, counts once.
     func decode<T: Decodable>(_ type: T.Type, checking data: Data) throws -> (value: T, readsEveryKey: Bool) {
         try data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) throws -> (value: T, readsEveryKey: Bool) in
             try decode(type, checking: bytes)
@@ -89,8 +75,12 @@ final class JSONBDecoding: Decoder, SingleValueDecodingContainer {
 
     /// Whether keyed containers count their entries and the keys read, for `decode(_:checking:)`.
     var counts: Bool = false
-    var identities: [Int: AnyHashable]?
+    /// The id of each `Identifiable` element read from an array, by the offset where it starts, while
+    /// ``JSONBDecoder/complete(_:from:using:)`` matches elements by id; nil otherwise.
+    var identities: [Int: AnyHashable]? = nil
+    /// The offsets of the entries of every object a keyed container was made for, while counting.
     var entries: Set<Int> = []
+    /// The offsets of the entries whose keys were read, while counting: a key read twice counts once.
     var reads: Set<Int> = []
 
     /// Stands in for a missing value, as `superDecoder()` reads when there is no `"super"` key.
@@ -102,8 +92,10 @@ final class JSONBDecoding: Decoder, SingleValueDecodingContainer {
         self.codingPath = codingPath
     }
 
-    /// Descend only along the first differing branch. A changed scalar proves
-    /// the draft changed. A different key order still requires model comparison.
+    /// Whether `left`, in these bytes, and `right`, in `other`'s, differ in a scalar at the same place: the same
+    /// keys in the same order down to a number, text or boolean whose bytes differ. Only the first branch that
+    /// differs is followed. True proves an edit; false proves nothing, as key order and number spelling are left
+    /// to a comparison through the type.
     func changedScalar(_ left: JSONBElement, comparedWith other: JSONBDecoding, _ right: JSONBElement) throws -> Bool {
         switch (left.type, right.type) {
         case (ElementType.int, ElementType.int), (ElementType.text, ElementType.text):
@@ -111,26 +103,28 @@ final class JSONBDecoding: Decoder, SingleValueDecodingContainer {
         case (ElementType.true, ElementType.false), (ElementType.false, ElementType.true):
             return true
         case (ElementType.object, ElementType.object), (ElementType.array, ElementType.array):
-            var i = left.payload.lowerBound
-            var j = right.payload.lowerBound
-            while i < left.payload.upperBound, j < right.payload.upperBound {
+            var mine: Int = left.payload.lowerBound
+            var theirs: Int = right.payload.lowerBound
+            while mine < left.payload.upperBound, theirs < right.payload.upperBound {
                 if left.type == ElementType.object {
-                    let key = try element(at: i, end: left.payload.upperBound, codingPath: [])
-                    let second = try other.element(at: j, end: right.payload.upperBound, codingPath: [])
-                    guard bytes[i..<key.payload.upperBound].elementsEqual(other.bytes[j..<second.payload.upperBound]) else { return false }
-                    i = key.payload.upperBound
-                    j = second.payload.upperBound
+                    // Another key at the same place: not a change of one scalar.
+                    let key: JSONBElement = try element(at: mine, end: left.payload.upperBound, codingPath: [])
+                    let otherKey: JSONBElement = try other.element(at: theirs, end: right.payload.upperBound, codingPath: [])
+                    guard bytes[mine..<key.payload.upperBound].elementsEqual(other.bytes[theirs..<otherKey.payload.upperBound]) else { return false }
+                    mine = key.payload.upperBound
+                    theirs = otherKey.payload.upperBound
                 }
-                let value = try element(at: i, end: left.payload.upperBound, codingPath: [])
-                let next = try other.element(at: j, end: right.payload.upperBound, codingPath: [])
-                if !bytes[i..<value.payload.upperBound].elementsEqual(other.bytes[j..<next.payload.upperBound]) {
-                    return try changedScalar(value, comparedWith: other, next)
+                let value: JSONBElement = try element(at: mine, end: left.payload.upperBound, codingPath: [])
+                let otherValue: JSONBElement = try other.element(at: theirs, end: right.payload.upperBound, codingPath: [])
+                if !bytes[mine..<value.payload.upperBound].elementsEqual(other.bytes[theirs..<otherValue.payload.upperBound]) {
+                    return try changedScalar(value, comparedWith: other, otherValue)
                 }
-                i = value.payload.upperBound
-                j = next.payload.upperBound
+                mine = value.payload.upperBound
+                theirs = otherValue.payload.upperBound
             }
             return false
-        default: return false
+        default:
+            return false
         }
     }
 
@@ -223,7 +217,7 @@ final class JSONBDecoding: Decoder, SingleValueDecodingContainer {
             }
             return value
         case ElementType.int5, ElementType.float, ElementType.float5:
-            let number = String(decoding: bytes[element.payload], as: UTF8.self)
+            let number: String = String(decoding: bytes[element.payload], as: UTF8.self)
             guard let value: I = Self.exactInteger(number, hex: element.type == ElementType.int5) else {
                 throw corrupted("Number \(number) does not fit in \(I.self).", at: codingPath())
             }
@@ -233,36 +227,38 @@ final class JSONBDecoding: Decoder, SingleValueDecodingContainer {
         }
     }
 
-    /// Shift the decimal point in digits. A Double intermediate can round a
-    /// fraction to an integer or change the low bits of a wide identifier.
+    /// The integer `text` spells, a JSON or JSON5 number such as `1.5e3` or `0x1F` when `hex`, or nil when it has a
+    /// fraction or does not fit `I`. The decimal point is shifted in the digits themselves, as a `Double` on the way
+    /// would round a fraction to an integer or change the low bits of a wide id.
     private static func exactInteger<I: FixedWidthInteger>(_ text: String, hex: Bool) -> I? {
-        let sign = text.first == "-" ? "-" : ""
-        let magnitude = text.dropFirst(text.first == "+" || text.first == "-" ? 1 : 0)
+        let sign: String = text.first == "-" ? "-" : ""
+        let magnitude: Substring = text.dropFirst(text.first == "+" || text.first == "-" ? 1 : 0)
         if hex {
             guard magnitude.hasPrefix("0x") || magnitude.hasPrefix("0X") else { return nil }
             return I(sign + magnitude.dropFirst(2), radix: 16)
         }
-        let parts = magnitude.split(maxSplits: 1, omittingEmptySubsequences: false) { $0 == "e" || $0 == "E" }
-        guard let mantissa = parts.first else { return nil }
-        let decimal = mantissa.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false)
-        let digits = decimal.joined()
-        guard !digits.isEmpty, digits.utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
-        let significant = digits.drop(while: { $0 == "0" })
-        var exponent = 0
+        let isDigit: (UInt8) -> Bool = { (byte: UInt8) -> Bool in (48...57).contains(byte) }
+        let parts: [Substring] = magnitude.split(maxSplits: 1, omittingEmptySubsequences: false) { (character: Character) -> Bool in character == "e" || character == "E" }
+        guard let mantissa: Substring = parts.first else { return nil }
+        let decimal: [Substring] = mantissa.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false)
+        let digits: String = decimal.joined()
+        guard !digits.isEmpty, digits.utf8.allSatisfy(isDigit) else { return nil }
+        let significant: Substring = digits.drop { (character: Character) -> Bool in character == "0" }
+        var exponent: Int = 0
         if parts.count == 2 {
-            let power = parts[1]
-            let unsigned = power.dropFirst(power.first == "-" || power.first == "+" ? 1 : 0)
-            guard !unsigned.isEmpty, unsigned.utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
-            guard let parsed = Int(power) else { return significant.isEmpty ? 0 : nil }
+            let power: Substring = parts[1]
+            let unsigned: Substring = power.dropFirst(power.first == "-" || power.first == "+" ? 1 : 0)
+            guard !unsigned.isEmpty, unsigned.utf8.allSatisfy(isDigit) else { return nil }
+            guard let parsed: Int = Int(power) else { return significant.isEmpty ? 0 : nil }
             exponent = parsed
         }
         if significant.isEmpty { return 0 }
-        let fraction = decimal.count == 2 ? decimal[1].count : 0
-        // Bound both the subtraction and padding even for extreme exponents.
+        let fraction: Int = decimal.count == 2 ? decimal[1].count : 0
+        // Bounded first, so neither the subtraction nor the zeros appended can grow without limit.
         guard exponent >= fraction - significant.count, exponent <= fraction + I.bitWidth else { return nil }
-        let shift = exponent - fraction
+        let shift: Int = exponent - fraction
         if shift < 0 {
-            guard significant.suffix(-shift).allSatisfy({ $0 == "0" }) else { return nil }
+            guard significant.suffix(-shift).allSatisfy({ (character: Character) -> Bool in character == "0" }) else { return nil }
             return I(sign + significant.dropLast(-shift))
         }
         return I(sign + String(significant) + String(repeating: "0", count: shift))
@@ -724,7 +720,8 @@ private struct JSONBUnkeyedContainer: UnkeyedDecodingContainer {
     private mutating func next<T: Decodable>(_ type: T.Type) throws -> T {
         let element: JSONBElement = try peek(type)
         let value: T = try decoding.read(type, from: element, at: path)
-        if decoding.identities != nil, let item = value as? any Identifiable {
+        if decoding.identities != nil, let item: any Identifiable = value as? any Identifiable {
+            // Opened, as only a concrete `Identifiable` names its `ID`.
             func identity<I: Identifiable>(_ item: I) -> AnyHashable { AnyHashable(item.id) }
             decoding.identities?[offset] = identity(item)
         }

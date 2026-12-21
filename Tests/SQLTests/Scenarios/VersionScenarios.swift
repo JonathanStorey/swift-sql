@@ -75,7 +75,7 @@ extension Scenarios {
             }
         }
 
-        /// MERGE-001: a server's own key order is not an edit here: reinserting the note it sent uploads nothing.
+        /// A server's own key order is not an edit here: reinserting the note it sent uploads nothing.
         @Test func aServersReorderedFieldsAreNotAnEditHere() throws {
             try Scenarios.play {
                 let server: TestServer = TestServer()
@@ -87,7 +87,7 @@ extension Scenarios {
             }
         }
 
-        /// MERGE-002: a field a newer version adds while a draft is held here survives that save and the next one.
+        /// A field a newer version adds while a draft is held here survives that save and the next one.
         @Test func aFieldAddedWhileADraftWasHeldSurvivesTwoSaves() throws {
             try Scenarios.play {
                 let (server, phone, _): (TestServer, TestDevice, TestDevice) = try Editing.synced()

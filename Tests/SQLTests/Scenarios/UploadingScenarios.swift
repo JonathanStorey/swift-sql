@@ -253,7 +253,7 @@ extension Scenarios {
             }
         }
 
-        /// SYNC-007: reading the adapter's context while a downloaded page waits to save does not turn the download
+        /// Reading the adapter's context while a downloaded page waits to save does not turn the download
         /// into a confirmation of an upload.
         @Test func aDownloadReadBeforeItsSaveIsStillADownload() throws {
             try Scenarios.play {
@@ -270,7 +270,7 @@ extension Scenarios {
         }
     
 
-        /// SYNC-003, fixed: a note created here is deleted while its first upload is in flight. The confirmation
+        /// A note created here is deleted while its first upload is in flight. The confirmation
         /// keeps the deletion, which reaches the server next.
         @Test func aDeletionDuringTheFirstUploadStaysDeleted() throws {
             try Scenarios.play {
@@ -287,7 +287,7 @@ extension Scenarios {
             }
         }
 
-        /// SYNC-004, fixed: an edit is undone while its upload is in flight. The confirmation keeps the undo, which is
+        /// An edit is undone while its upload is in flight. The confirmation keeps the undo, which is
         /// sent next.
         @Test func anUndoDuringAnUploadIsSentNext() throws {
             try Scenarios.play {
@@ -302,7 +302,7 @@ extension Scenarios {
             }
         }
 
-        /// SYNC-005, fixed: the answer to an upload arrives after a pull already brought a newer version over it, and
+        /// The answer to an upload arrives after a pull already brought a newer version over it, and
         /// keeps that version.
         @Test func aLateAnswerDoesNotUndoANewerPull() throws {
             try Scenarios.play {
@@ -321,7 +321,7 @@ extension Scenarios {
             }
         }
 
-        /// SYNC-006, fixed: the server refuses an edit that was corrected while the refusal was in flight. The
+        /// The server refuses an edit that was corrected while the refusal was in flight. The
         /// corrected edit is not refused, and uploads next.
         @Test func aRefusalOfAnOldEditDoesNotBlockTheCorrectedOne() throws {
             try Scenarios.play {
@@ -337,7 +337,7 @@ extension Scenarios {
             }
         }
 
-        /// SYNC-009, fixed: the app edits again while an upload is in flight, and the next push sends that upload
+        /// The app edits again while an upload is in flight, and the next push sends that upload
         /// again, as its answer never came. Both answers arrive, the repeated one first; the first changes nothing,
         /// and the newer edit uploads next.
         @Test func answersArrivingInReverseKeepTheLastAcceptedVersion() throws {
@@ -359,7 +359,7 @@ extension Scenarios {
             }
         }
 
-        /// SYNC-001, fixed: both devices add one like to the same count. The second device's equal change is not
+        /// Both devices add one like to the same count. The second device's equal change is not
         /// taken for an echo of its own upload, which only an answer confirms, so both count.
         @Test func equalLikesOnTwoDevicesBothCount() throws {
             try Scenarios.play {
@@ -374,7 +374,7 @@ extension Scenarios {
             }
         }
 
-        /// SYNC-002, fixed: the server saves a like but its answer is lost, and another like is made here. The next
+        /// The server saves a like but its answer is lost, and another like is made here. The next
         /// push sends the lost upload again under its key, the server answers as it did, and only the new like
         /// follows.
         @Test func aLikeAfterALostAnswerCountsOnce() throws {
@@ -390,7 +390,7 @@ extension Scenarios {
             }
         }
 
-        /// SYNC-010, fixed: SYNC-002 across a relaunch from the file, which keeps the upload in flight.
+        /// The lost answer above across a relaunch from the file, which keeps the upload in flight.
         @Test func aLikeAfterALostAnswerAndARelaunchCountsOnce() throws {
             try Scenarios.play(iterations: 10) {
                 try Scenarios.onFile { (url: URL) throws -> Void in

@@ -2,12 +2,10 @@
 
 Every test is in the `SQLTests` target, in four folders:
 
-| Folder | What it holds | When it runs |
-| --- | --- | --- |
-| `SQLTests/Units` | Unit suites, one subject each, on hand-built rows and single databases. | Every `swift test`. |
-| `SQLTests/Scenarios` | Stories of devices syncing through a test server, each named as a sentence. | Every `swift test`, and timed with `BENCHMARK=1`. |
-| `SQLTests/Benchmarks` | Timed and memory measurements, compared in CI with the base branch on the same machine. | Only when asked: see [Environment](#environment). |
-| `SQLTests/Support` | Samples, SQLite helpers for tests, and the known-issue wrapper. | Not tests. |
+- `SQLTests/Units`: Unit suites, one subject each, on hand-built rows and single databases. They run on every `swift test`.
+- `SQLTests/Scenarios`: Stories of devices syncing through a test server, each named as a sentence. They run on every `swift test`, and are timed with `BENCHMARK=1`.
+- `SQLTests/Benchmarks`: Timed and memory measurements, compared in CI with the base branch on the same machine. They run only when asked: see [Environment](#environment).
+- `SQLTests/Support`: Samples and SQLite helpers for tests.
 
 ```sh
 swift test                                                             # units and scenarios, debug
@@ -20,15 +18,11 @@ CI runs all four on Linux, the last three on one release build.
 
 ## Environment
 
-| Variable | Effect |
-| --- | --- |
-| `BENCHMARK=1` | Turns on the benchmark suites, and replays every scenario many times to time it. |
-| `BENCHMARK_MEMORY=1` | Turns on the save memory benchmark. Run it alone: peak memory never goes down within a process. |
-| `BENCHMARK_RECORD=<path>` | Writes every measurement of the run, merged into what `<path>` holds, to `<path>`. |
-| `BENCHMARK_BASELINE=<path>` | Compares every measurement with the one recorded in `<path>`. Without it, measurements print without a comparison. |
-| `BENCHMARK_ACCEPT=1` | Prints regressions without failing. CI always sets it: its comparison only reports. |
-| `BENCHMARK_EXPERIMENTS=1` | Turns on design experiments that are kept for reference and guard nothing (the download backlog). |
-| `SQL_REVIEW_STRICT=1` | Makes every known issue fail as an ordinary test, to see which open bugs remain. |
+- `BENCHMARK=1`: Turns on the benchmark suites, and replays every scenario many times to time it.
+- `BENCHMARK_MEMORY=1`: Turns on the save memory benchmark. Run it alone: peak memory never goes down within a process.
+- `BENCHMARK_RECORD=<path>`: Writes every measurement of the run, merged into what `<path>` holds, to `<path>`.
+- `BENCHMARK_BASELINE=<path>`: Compares every measurement with the one recorded in `<path>`. Without it, measurements print without a comparison.
+- `BENCHMARK_ACCEPT=1`: Prints regressions without failing. CI always sets it: its comparison only reports.
 
 ## Benchmarks and the comparison with the base branch
 
@@ -55,7 +49,7 @@ BENCHMARK Person JSONBDecoder: 1917 ns, 0.39× reference, baseline 0.38× refere
 In a release build a measurement worse than the base by more than its tolerance records an issue, so the run fails. A
 debug build prints and passes. Unchanged code compared this way on a shared machine still moved single measurements
 by up to 63%, so tolerances catch large regressions only: 50% unless the code names another, file writes 80%, the
-second fetch that builds an index 100%, and SQLite statement memory, which is exact, 10%. A change of a few percent,
+second fetch that builds an index 100%. A change of a few percent,
 such as an encoder 20% slower, needs a quiet machine and the printed numbers. On CI's shared runners identical code moved
 by up to 110%, so CI only prints the comparison and never fails on it; speed is judged on a quiet machine.
 
@@ -70,27 +64,21 @@ BENCHMARK=1 BENCHMARK_BASELINE=/tmp/base.json swift test -c release -Xswiftc -en
 
 ### Benchmarks (`Benchmarks/Benchmarks.swift`)
 
-| Test | Measurements |
-| --- | --- |
-| `integerArray` | `Int64` array encode and decode, per integer. |
-| `person`, `order`, `everything`, `profile` | `JSONBEncoder` and `JSONBDecoder` on four sample types, from a flat record to a large nested profile. |
-| `syncPerson` | Per row: server JSON to JSONB, a download received, a download saved, fetching pending uploads. |
-| `registerPerson` | A download of a new or the same version, with and without the type registered; a full reconcile and a launch with every row settled, per row. |
-| `syncNotes` | Each step of a sync, per note: open a database, first use of a type, insert, fetch pending, `Row.json`, server save, confirm, download, first read, fetch every row. |
-| `savePerson` | Context insert (first touch with and without a stored row, again with the draft kept), fetch through a draft and from the container, save new, save edits, insert and save one at a time, a save that changes nothing. Each in memory and on a file. |
-| `listPerson` | On a 10,000-row file: translating a predicate, filtering and sorting per row (with and without 50 drafts), the first page of 50 (also after a commit and with drafts), a page by name scanning and through its index, its second fetch and the commit that builds its index, a lookup by name, an indexed count, and a single-row save with and without the page's index. |
-| `overheads` | An empty transaction, and making a key from a String, Int or UUID id. |
-| `uuidKeys` | SQLite alone, UUID keys as text against 16 bytes. Printed for reference, not guarded. |
+- `integerArray`: `Int64` array encode and decode, per integer.
+- `person`, `order`, `everything`, `profile`: `JSONBEncoder` and `JSONBDecoder` on four sample types, from a flat record to a large nested profile.
+- `syncPerson`: Per row: server JSON to JSONB, a download received, a download saved, fetching pending uploads.
+- `registerPerson`: A download of a new or the same version, with and without the type registered; a full reconcile and a launch with every row settled, per row.
+- `syncNotes`: Each step of a sync, per note: open a database, first use of a type, insert, fetch pending, `Row.json`, server save, confirm, download, first read, fetch every row.
+- `savePerson`: Context insert (first touch with and without a stored row, again with the draft kept), fetch through a draft and from the container, save new, save edits, insert and save one at a time, a save that changes nothing. Each in memory and on a file.
+- `listPerson`: On a 10,000-row file: translating a predicate, filtering and sorting per row (with and without 50 drafts), the first page of 50 (also after a commit and with drafts), a page by name scanning and through its index, its second fetch and the commit that builds its index, a lookup by name, an indexed count, and a single-row save with and without the page's index.
+- `overheads`: An empty transaction, and making a key from a String, Int or UUID id.
+- `uuidKeys`: SQLite alone, UUID keys as text against 16 bytes. Printed for reference, not guarded.
 
 ### Other benchmark files
 
-| File | Measurements |
-| --- | --- |
-| `MergeBenchmarks.swift` | A three-way merge per document: an edit, a reinsert, unknown fields, arrays of 10, 100 and 1,000 identified elements, nested containers, and resolving a mixed-schema server merge. |
-| `StatementMemoryBenchmarks.swift` | SQLite's statement memory (`SQLITE_DBSTATUS_STMT_USED`, in bytes) and the time per count, after 1, 16, 256 and 10,000 query shapes. Guards the statement cache bound. |
-| `SaveMemoryBenchmarks.swift` | `streamingSaveMemory`: 2,500 downloaded notes of 100 KiB (about 250 MB) staged in a context and saved to a file. The peak resident memory may grow by less than a tenth of the payload during the save, and its growth is printed. A save that buffers the page again fails. |
-| `BacklogBenchmarks.swift` | Experiment, behind `BENCHMARK_EXPERIMENTS=1`: a download backlog left unmerged. |
-| `Benchmarking.swift` | `Benchmark`: the reference, recording, and the comparison. |
+- `MergeBenchmarks.swift`: A three-way merge per document: an edit, a reinsert, unknown fields, arrays of 10, 100 and 1,000 identified elements, nested containers, and resolving a mixed-schema server merge.
+- `SaveMemoryBenchmarks.swift`: `streamingSaveMemory`: 2,500 downloaded notes of 100 KiB (about 250 MB) staged in a context and saved to a file. The peak resident memory may grow by less than a tenth of the payload during the save, and its growth is printed. A save that buffers the page again fails.
+- `Benchmarking.swift`: `Benchmark`: the reference, recording, and the comparison.
 
 ## Scenarios
 
@@ -158,15 +146,15 @@ base branch as `Scenario <name>`. A test with arguments keeps one entry per argu
 - `aRepeatedAnswerKeepsALaterEdit`
 - `theServersVersionOfAnUploadKeepsALaterEdit`
 - `anAnswerLostBeforeARelaunchSettlesWithoutResending`: on a file.
-- `aDownloadReadBeforeItsSaveIsStillADownload`: SYNC-007, fixed.
-- `aDeletionDuringTheFirstUploadStaysDeleted`: SYNC-003, fixed.
-- `anUndoDuringAnUploadIsSentNext`: SYNC-004, fixed.
-- `aLateAnswerDoesNotUndoANewerPull`: SYNC-005, fixed.
-- `aRefusalOfAnOldEditDoesNotBlockTheCorrectedOne`: SYNC-006, fixed.
-- `answersArrivingInReverseKeepTheLastAcceptedVersion`: SYNC-009, fixed: an upload sent again, both answers in reverse.
-- `equalLikesOnTwoDevicesBothCount`: SYNC-001, fixed.
-- `aLikeAfterALostAnswerCountsOnce`: SYNC-002, fixed.
-- `aLikeAfterALostAnswerAndARelaunchCountsOnce`: SYNC-010, fixed, on a file.
+- `aDownloadReadBeforeItsSaveIsStillADownload`
+- `aDeletionDuringTheFirstUploadStaysDeleted`
+- `anUndoDuringAnUploadIsSentNext`
+- `aLateAnswerDoesNotUndoANewerPull`
+- `aRefusalOfAnOldEditDoesNotBlockTheCorrectedOne`
+- `answersArrivingInReverseKeepTheLastAcceptedVersion`: an upload sent again, both answers in reverse.
+- `equalLikesOnTwoDevicesBothCount`
+- `aLikeAfterALostAnswerCountsOnce`
+- `aLikeAfterALostAnswerAndARelaunchCountsOnce`: on a file.
 - `aNewerVersionOverALostAnswerMergesFromWhatWasSent`: another device builds on a like whose answer was lost here.
 - `aConflictAnsweredAfterAPullMergesWithThatVersion`: a version pulled while the upload's conflict answer is held.
 
@@ -175,8 +163,8 @@ base branch as `Scenario <name>`. A test with arguments keeps one entry per argu
 - `aNewerVersionsChangeToAFieldThisVersionLacksMergesWithAnEditHere`
 - `aNoteThisVersionCannotReadIsLeftAloneUntilItCan`
 - `aServersOwnSpellingOfTheJSONSettles`
-- `aServersReorderedFieldsAreNotAnEditHere`: MERGE-001, fixed.
-- `aFieldAddedWhileADraftWasHeldSurvivesTwoSaves`: MERGE-002, fixed.
+- `aServersReorderedFieldsAreNotAnEditHere`
+- `aFieldAddedWhileADraftWasHeldSurvivesTwoSaves`
 
 ### Launching
 - `aMergeThatArrivedBeforeTheTypeWasRegisteredSettlesAtLaunch`
@@ -202,7 +190,7 @@ base branch as `Scenario <name>`. A test with arguments keeps one entry per argu
 
 ### Sharing a file (an app and its extension, two `Database`s on one file)
 - `anExtensionsSaveAndTheAppsSaveBothLand`
-- `aDownloadByTheExtensionCannotStrandTheAppsMerge`: REG-002, fixed.
+- `aDownloadByTheExtensionCannotStrandTheAppsMerge`
 
 ### At volume (1,000 notes, on files)
 - `aThousandNotesReachASecondDeviceOnFiles`: one save, upload and download of 1,000 notes.
@@ -210,7 +198,7 @@ base branch as `Scenario <name>`. A test with arguments keeps one entry per argu
 
 ### Converging (seeded random operations, then settling until quiet)
 Random operations on two or three devices (insert, edit, delete, sync, pull, push, drafts, held answers delivered
-later or in reverse, relaunch), then rounds of syncing until nothing changes, compared with the server.
+later or in reverse, relaunch, a newer app saving a field this one lacks), then rounds of syncing until nothing changes, compared with the server.
 
 - `independentEditsSurviveRandomSyncs(seed:)`: each device owns a field, and every published value is checked.
 - `threeDevicesMakingRandomChangesToFiveNotesConverge`
@@ -220,35 +208,28 @@ later or in reverse, relaunch), then rounds of syncing until nothing changes, co
 - `likesFromOneDeviceAreCountedExactly(seed:)`: the same oracle with one device, on a file, answers held and reversed.
 - `aFieldOnlyTheNewerAppKnowsSurvivesRandomSyncs(seed:)`: a field written by a newer app version survives every random sync, and its last value wins.
 
-### Known issues
-None are open. An open bug from `Docs/EngineeringReview.md` is a scenario of what should happen, its failing assertion
-wrapped in `reviewIssue(_:)` (`Support/KnownIssue.swift`) so it is reported but does not fail. When a fix lands, its
-wrapper reports that the issue no longer occurs, and the wrapper is removed. Run with `SQL_REVIEW_STRICT=1` to fail on
-each.
 
 ## Unit suites (`Units`)
 
-| Suite | Subject |
-| --- | --- |
-| `CachePressureTests` | The statement and list caches under many query shapes, and index requests under pressure. |
-| `ContextTests` | Context insert, delete, fetch, rollback and `hasChanges`. |
-| `DatabaseTests` | Opening, closing, keys and ids, typed fetch, insert and delete on a connection. |
-| `DraftIsolationTests` | A held draft against changes from other contexts: reads, counts, deletions and the checkout. |
-| `IndexLatencyTests` | Results do not change while an automatic index is wanted and after a commit builds it. |
-| `IndexRecoveryTests` | Failed index work is retried by the next commit, and another process's writer delays neither a fetch nor a commit. |
-| `InsertTests` | Rows and the Swift and Foundation types apps commonly store, stored whole. |
-| `JSONBDecoderTests`, `JSONBEncoderTests` | The JSONB coders, checked against SQLite's own reading of each blob. |
-| `JSONBIntegrityTests` | Integer widths and boundaries, fractions and overflow, containers and coder misuse, against SQLite. |
-| `ListFetchTests` | List fetch against a second context and Swift's own `Predicate.evaluate` and `sorted(using:)`. |
-| `MergePreservationTests` | Fields this app does not model survive edits, reorders, reopenings and server merges. |
-| `MergingTests` | `Row.status` and `Row.merging(_:using:)` on hand-built rows. |
-| `PredicateTests`, `PredicateParityTests`, `ValueTypePredicateTests` | Predicates and sorts run by SQLite, each checked against Swift. |
-| `PreservationOptimizationTests` | Reordered keys and identities do not count as edits. |
-| `ReadingTests` | A context's read-only view of the last commit. |
-| `RegistrationTests` | Registering a type, and its recovery after a failed commit. |
-| `RowTests` | `Row` built from a value, its id, and its sync states. |
-| `SaveTests` | `Context.save()`: merging drafts in one transaction, tombstones and change counts. |
-| `SchemasTests` | Inferring a type's schema and registering it. |
-| `SnapshotRecoveryTests` | A failed snapshot can be retried. |
-| `StreamingSaveTests` | A save streamed in pages: rollback and retry, concurrent contexts, cleanup failures, tokens. |
-| `SyncTests` | Downloads, merges waiting on a type, uploads and confirmations through a context. |
+- `CachePressureTests`: Kept statements and remembered index names stay bounded when predicates spell their own values, such as a dictionary key, and results stay right.
+- `ContextTests`: Context insert, delete, fetch, rollback and `hasChanges`.
+- `DatabaseTests`: Opening, closing, keys and ids, typed fetch, insert and delete on a connection.
+- `DraftIsolationTests`: A held draft against changes from other contexts: reads, counts, deletions and the checkout.
+- `IndexLatencyTests`: Results do not change while an automatic index is wanted and after a commit builds it.
+- `IndexRecoveryTests`: Failed index work is retried by the next commit, and another process's writer delays neither a fetch nor a commit.
+- `InsertTests`: Rows and the Swift and Foundation types apps commonly store, stored whole.
+- `JSONBDecoderTests`, `JSONBEncoderTests`: The JSONB coders, checked against SQLite's own reading of each blob.
+- `JSONBIntegrityTests`: Integer widths and boundaries, fractions and overflow, containers and coder misuse, against SQLite.
+- `ListFetchTests`: List fetch against a second context and Swift's own `Predicate.evaluate` and `sorted(using:)`.
+- `MergePreservationTests`: Fields this app does not model survive edits, reorders, reopenings and server merges.
+- `MergingTests`: `Row.status` and `Row.merging(_:using:)` on hand-built rows.
+- `PredicateTests`, `PredicateParityTests`, `ValueTypePredicateTests`: Predicates and sorts run by SQLite, each checked against Swift.
+- `PreservationOptimizationTests`: Reordered keys and identities do not count as edits.
+- `ReadingTests`: A context's read-only view of the last commit.
+- `RegistrationTests`: Registering a type, and its recovery after a failed commit.
+- `RowTests`: `Row` built from a value, its id, and its sync states.
+- `SaveTests`: `Context.save()`: merging drafts in one transaction, tombstones and change counts.
+- `SchemasTests`: Inferring a type's schema and registering it.
+- `SnapshotRecoveryTests`: A failed snapshot can be retried.
+- `StreamingSaveTests`: A save streamed in pages: rollback and retry, concurrent contexts, tokens.
+- `SyncTests`: Downloads, merges waiting on a type, uploads and confirmations through a context.

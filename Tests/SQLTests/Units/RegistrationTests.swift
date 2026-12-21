@@ -73,10 +73,10 @@ import Versioning
     }
 }
 
-// MARK: Registration regressions (REG-001)
+// MARK: Registration
 
 extension RegistrationTests {
-    /// REG-001: a save that fails and rolls back keeps the types registered before it.
+    /// A save that fails and rolls back keeps the types registered before it.
     @Test func registrationSurvivesUnrelatedSaveFailure() throws {
         let (_, phone, mac): (TestServer, TestDevice, TestDevice) = try Scenarios.Editing.synced()
         try phone.register()

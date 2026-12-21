@@ -654,7 +654,7 @@ import Versioning
     }
 }
 
-// MARK: Identity regressions (SQL-003)
+// MARK: Identity
 
 extension SyncTests {
     private struct ComputedRecord: Codable, Identifiable {
@@ -663,7 +663,7 @@ extension SyncTests {
         var id: String { "record-" + key }
     }
 
-    /// SQL-003: a record's id is the decoded model's own, computed through its coding keys, not a guess at a path.
+    /// A record's id is the decoded model's own, computed through its coding keys, not a guess at a path.
     @Test func identityUsesTheDecodedProperty() throws {
         let database: Database = try Database()
         let context: Database.Context = database.mainContext

@@ -137,10 +137,10 @@ import Testing
     }
 }
 
-// MARK: Codec regressions (JSON-001, JSON-002)
+// MARK: Coding
 
 extension JSONBIntegrityTests {
-    /// JSON-001: an integral token written as a decimal decodes exactly, never through Double.
+    /// An integral token written as a decimal decodes exactly, never through Double.
     @Test func wideIntegralFloatingTokenIsExact() throws {
         let data: Data = SQLite().jsonb("9007199254740993.0")
         #expect(try JSONBDecoder().decode(Int64.self, from: data) == 9_007_199_254_740_993)
@@ -157,7 +157,7 @@ extension JSONBIntegrityTests {
         }
     }
 
-    /// JSON-002: writing to a container after a later sibling throws instead of producing invalid JSONB.
+    /// Writing to a container after a later sibling throws instead of producing invalid JSONB.
     @Test func outOfOrderContainerThrows() {
         #expect(throws: EncodingError.self) { try JSONBEncoder().encode(Interleaved()) }
     }

@@ -112,10 +112,10 @@ import Versioning
     }
 }
 
-// MARK: Checkout regressions (CTX-001, CTX-002, API-001)
+// MARK: Checkout
 
 extension DraftIsolationTests {
-    /// CTX-002: a draft that changes nothing does not bring back a row a peer deleted.
+    /// A draft that changes nothing does not bring back a row a peer deleted.
     @Test func untouchedDraftDoesNotRestoreDeletedRow() throws {
         let database: Database = try Database()
         let editor: Database.Context = Database.Context(database)
@@ -130,7 +130,7 @@ extension DraftIsolationTests {
         #expect(try peer.fetch(Note.self, id: note.id) == nil)
     }
 
-    /// CTX-002 control: a count between the draft and its save changes nothing.
+    /// A count between the draft and its save changes nothing.
     @Test func untouchedDraftAfterCountDoesNotRestoreDeletedRow() throws {
         let database: Database = try Database()
         let editor: Database.Context = Database.Context(database)
@@ -146,7 +146,7 @@ extension DraftIsolationTests {
         #expect(try peer.fetch(Note.self, id: note.id) == nil)
     }
 
-    /// API-001: a fetch checks nothing out; the first insert takes the latest commit as the draft's base.
+    /// A fetch checks nothing out; the first insert takes the latest commit as the draft's base.
     @Test func firstInsertChecksOutTheLatestCommit() throws {
         let database: Database = try Database()
         let editor: Database.Context = Database.Context(database)
@@ -166,7 +166,7 @@ extension DraftIsolationTests {
         #expect(try peer.fetch(Note.self, id: "n1") == held)
     }
 
-    /// CTX-001: counting between two inserts of a held edit does not change which fields survive the save.
+    /// Counting between two inserts of a held edit does not change which fields survive the save.
     @Test func countingDoesNotChangeWhatAHeldEditSaves() throws {
         let database: Database = try Database()
         let editor: Database.Context = Database.Context(database)
@@ -185,7 +185,7 @@ extension DraftIsolationTests {
         #expect(try peer.fetch(Note.self, id: "n1")?.body == "remote")
     }
 
-    /// CTX-001 control: the same held edit without the count.
+    /// The same held edit without the count.
     @Test func heldEditWithoutCountKeepsThePeersField() throws {
         let database: Database = try Database()
         let editor: Database.Context = Database.Context(database)

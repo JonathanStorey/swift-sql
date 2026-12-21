@@ -254,12 +254,12 @@ extension PredicateSQL {
         if unwraps, !isEqual || (type is any OptionalType.Type && !comparesWithValue) {
             return try withoutUnwrapping { (query: inout PredicateSQL) throws -> String in try query.equality(lhs, rhs, of: type, isEqual: isEqual) }
         }
-        // SQL NULL from a failed unwrap must never equal another failure. Keep
-        // null-safe IS for actual optionals and the indexed column/constant path.
-        let optional = type is any OptionalType.Type
-        let symbol = isEqual ? (optional || comparesWithValue ? "IS" : "=") : "IS NOT"
-        let hasNil = constants.contains(.null)
-        let decimal = Self.unwrapped(type) == Decimal.self
+        // A failed unwrap reads NULL, which must never equal another failed one: `IS` only for real optionals and a
+        // comparison with a value, where an index on the column serves it.
+        let optional: Bool = type is any OptionalType.Type
+        let symbol: String = isEqual ? (optional || comparesWithValue ? "IS" : "=") : "IS NOT"
+        let hasNil: Bool = constants.contains(.null)
+        let decimal: Bool = Self.unwrapped(type) == Decimal.self
         if !hasNil, decimal || Self.unwrapped(type) is any TextArray.Type {
             let comparison: String
             let match: Int
@@ -271,9 +271,9 @@ extension PredicateSQL {
                 match = 1
             }
             if optional, !comparesWithValue {
-                // Both functions return NULL if either argument is absent.
-                let bothNil = "(\(try sql(lhs)) IS NULL AND \(try sql(rhs)) IS NULL)"
-                let equal = "((\(comparison) IS \(match)) OR \(bothNil))"
+                // Both functions return NULL when either side is missing, as two nils are equal in Swift.
+                let bothNil: String = "(\(try sql(lhs)) IS NULL AND \(try sql(rhs)) IS NULL)"
+                let equal: String = "((\(comparison) IS \(match)) OR \(bothNil))"
                 return isEqual ? equal : "(NOT \(equal))"
             }
             return "(\(comparison) \(symbol) \(match))"
@@ -575,19 +575,19 @@ extension PredicateSQL {
             guard code == SQLITE_OK else { return code }
         }
 
-        // Decode JSON escapes before comparing Swift strings, including nested arrays.
-        let arrays = sqlite3_create_function_v2(handle, "swift_array_equal", 2, SQLITE_UTF8 | SQLITE_DETERMINISTIC, nil, { context, _, arguments in
-            guard let arguments, let left = sqlite3_value_text(arguments[0]),
-                  let right = sqlite3_value_text(arguments[1]) else { return sqlite3_result_null(context) }
-            let a = UnsafeBufferPointer(start: left, count: Int(sqlite3_value_bytes(arguments[0])))
-            let b = UnsafeBufferPointer(start: right, count: Int(sqlite3_value_bytes(arguments[1])))
+        // Two arrays of text, as JSON, equal as Swift compares them: escapes decoded, and text compared as `String`
+        // compares it, so canonically equivalent spellings match, at any depth.
+        let arrays: Int32 = sqlite3_create_function_v2(handle, "swift_array_equal", 2, SQLITE_UTF8 | SQLITE_DETERMINISTIC, nil, { context, _, arguments in
+            guard let arguments, let left: UnsafePointer<UInt8> = sqlite3_value_text(arguments[0]),
+                  let right: UnsafePointer<UInt8> = sqlite3_value_text(arguments[1]) else { return sqlite3_result_null(context) }
+            let a: UnsafeBufferPointer<UInt8> = UnsafeBufferPointer(start: left, count: Int(sqlite3_value_bytes(arguments[0])))
+            let b: UnsafeBufferPointer<UInt8> = UnsafeBufferPointer(start: right, count: Int(sqlite3_value_bytes(arguments[1])))
             if a.elementsEqual(b) { return sqlite3_result_int(context, 1) }
-            // Distinct unescaped ASCII arrays cannot differ only by Unicode normalization.
-            if a.allSatisfy({ $0 < 128 && $0 != 92 }), b.allSatisfy({ $0 < 128 && $0 != 92 }) {
-                return sqlite3_result_int(context, 0)
-            }
-            guard let lhs = try? JSONRepresentation(parsing: String(decoding: a, as: UTF8.self)),
-                  let rhs = try? JSONRepresentation(parsing: String(decoding: b, as: UTF8.self)) else {
+            // Different ASCII with no escapes cannot be the same text spelled another way.
+            let plain: (UInt8) -> Bool = { (byte: UInt8) -> Bool in byte < 128 && byte != UInt8(ascii: "\\") }
+            if a.allSatisfy(plain), b.allSatisfy(plain) { return sqlite3_result_int(context, 0) }
+            guard let lhs: JSONRepresentation = try? JSONRepresentation(parsing: String(decoding: a, as: UTF8.self)),
+                  let rhs: JSONRepresentation = try? JSONRepresentation(parsing: String(decoding: b, as: UTF8.self)) else {
                 return sqlite3_result_null(context)
             }
             sqlite3_result_int(context, lhs == rhs ? 1 : 0)

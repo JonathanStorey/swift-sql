@@ -480,11 +480,8 @@ struct Benchmarks {
                 #expect(sqlite3_exec(connection.handle, #"CREATE INDEX "\#(filler)" ON "Person" (id) WHERE 0"#, nil, nil, nil) == SQLITE_OK)
             }
         }
-        database.indexes.withLock { indexes in
-            for filler in fillers {
-                _ = indexes.ask(filler)
-                indexes.settle(filler)
-            }
+        database.indexes.withLock { (requests: inout Database.IndexRequests) -> Void in
+            for filler: String in fillers { requests.asked[filler] = true }
         }
         let predicate: Predicate<Person> = #Predicate<Person> { $0.age > 50 && $0.lastName.starts(with: "L") }
         let byName: SortDescriptor<Person> = SortDescriptor(\Person.lastName)

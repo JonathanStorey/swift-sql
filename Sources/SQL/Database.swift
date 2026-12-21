@@ -19,6 +19,9 @@ import Versioning
 ///     let scratch: Database = try Database()   // in memory
 public final class Database: Sendable {
     static let busyTimeoutMilliseconds: Int32 = 5_000
+    /// The most statements a connection keeps before a list fetch compiles a new one: see
+    /// ``Connection/statement(listing:)``.
+    static let statementLimit: Int = 256
 
     /// An open SQLite connection, nil once closed, the statements compiled on it, keyed by their SQL, and the types
     /// registered on it.
@@ -27,13 +30,12 @@ public final class Database: Sendable {
     /// methods compile and keep statements, so they are `mutating`.
     struct Connection {
         var handle: OpaquePointer?
-        var isDrafts = false
-        var listCache = ListCache()
+        var isDrafts: Bool = false
         var statements: [String: OpaquePointer] = [:]
         /// The schema of each type registered on this connection, keyed by the type: see ``register(_:)``.
         var schemas: [ObjectIdentifier: Database.Schema] = [:]
-        /// Writer only. The last external data version reconciled for each registered type.
-        /// A cached schema alone says nothing about rows written by another connection.
+        /// On a database's own connection, its file's `data_version` when each registered type last reconciled its
+        /// table, so registering again reconciles only after another connection, such as an app extension's, wrote.
         var reconciledVersions: [ObjectIdentifier: Int64] = [:]
         /// The tables written since this was last emptied. On a database's own connection, the tables the transaction
         /// under way wrote, whose change counts move when it commits. On a context's drafts, the tables holding
@@ -42,13 +44,13 @@ public final class Database: Sendable {
         /// On a context's drafts, the tables whose rows waiting to merge in the container are settled for a list
         /// fetch, in `temp."<table>.settled"`.
         var settled: Set<String> = []
-        /// Container revision used for settled server merges. Only a context populates this cache.
+        /// On a context's drafts, the container's `data_version` when each table's rows were last settled, so a list
+        /// fetch settles again only after the container commits.
         var checked: [String: Int64] = [:]
 
-        /// Permanently discard a connection and its statement ownership.
-        mutating func dispose() {
-            listCache.clear()
-            for statement in statements.values { sqlite3_finalize(statement) }
+        /// Finalizes every kept statement and closes the connection, which is then closed for good.
+        mutating func close() {
+            for statement: OpaquePointer in statements.values { sqlite3_finalize(statement) }
             sqlite3_close_v2(handle)
             self = Connection(handle: nil)
         }
@@ -62,9 +64,8 @@ public final class Database: Sendable {
     /// transaction that rolls back or only reads. It has its own lock, taken after the connection's, so a reader of
     /// the counts never waits on a save.
     let changeCounts: Mutex<[String: Int]> = Mutex([:])
-    /// The indexes list fetches asked for in this launch, keyed by name: `false` once one fetch asked, `true` once it
-    /// is built, was already there, or will not be. Kept in memory only: see ``index(_:on:)``.
-    let indexes = Mutex(IndexRequests())
+    /// The indexes list fetches asked for in this launch, and the ones the next commit builds: see ``index(_:on:)``.
+    let indexes: Mutex<IndexRequests> = Mutex((asked: [:], wanted: [:]))
     /// The main context, created the first time it is asked for.
     let main: Mutex<Context?> = Mutex(nil)
     /// The URI a context attaches this database by, read-only: its file's, or its shared database in memory's.
@@ -172,11 +173,12 @@ public final class Database: Sendable {
     }()
 
     deinit {
-        connection.withLock { $0.dispose() }
+        connection.withLock { (connection: inout Connection) -> Void in connection.close() }
     }
 
-    // Context readers must not take the writer lock, even to check for closure.
-    private let closed = Atomic<Bool>(false)
+    /// Whether ``close()`` closed the connection, read without its lock, as a context checks it before every read
+    /// and must never wait on a save.
+    private let closed: Atomic<Bool> = Atomic(false)
 
     /// Whether the connection is open.
     public var isOpen: Bool {
@@ -187,10 +189,9 @@ public final class Database: Sendable {
     /// Reads already in progress may finish. Contexts release their attached readers
     /// when destroyed. Use a new database and new contexts to reopen the file.
     public func close() throws {
-        try connection.withLock { connection in
+        try connection.withLock { (connection: inout Connection) throws -> Void in
             guard let open: OpaquePointer = connection.handle else { return }
             // SQLite refuses to close while statements are unfinalized, so they go first.
-            connection.listCache.clear()
             for statement: OpaquePointer in connection.statements.values { sqlite3_finalize(statement) }
             connection.statements = [:]
             let code: Int32 = sqlite3_close(open)

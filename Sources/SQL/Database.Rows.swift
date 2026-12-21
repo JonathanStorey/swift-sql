@@ -42,7 +42,7 @@ extension Database {
     /// same file, such as an app extension, can: then the first write throws SQLITE_BUSY and the transaction rolls
     /// back, like any other error. `R` is `Sendable` because `Mutex.withLock(_:)` sends its result out of the lock.
     func transaction<R: Sendable>(_ body: (inout Connection) throws -> R) throws -> R {
-        try connection.withLock { connection in
+        try connection.withLock { (connection: inout Connection) throws -> R in
             guard let handle: OpaquePointer = connection.handle else { throw DatabaseError.closed }
             // Prepared once and kept, as every other statement is, so neither is parsed again per transaction.
             let begin: OpaquePointer = try connection.statement("BEGIN")
@@ -50,10 +50,10 @@ extension Database {
             let beginError: DatabaseError? = began == SQLITE_DONE ? nil : DatabaseError(code: began, handle: handle)
             sqlite3_reset(begin)
             if let beginError { throw beginError }
-            // Both dictionaries share storage until modified. A failed COMMIT must restore
-            // the same registration state as a failure inside the transaction body.
-            let schemas = connection.schemas
-            let versions = connection.reconciledVersions
+            // What registering learns is undone with the rows, as a failed commit rolls back too. Copies share
+            // storage until the transaction changes them.
+            let schemas: [ObjectIdentifier: Database.Schema] = connection.schemas
+            let versions: [ObjectIdentifier: Int64] = connection.reconciledVersions
             do {
                 let result: R = try body(&connection)
                 let commit: OpaquePointer = try connection.statement("COMMIT")
@@ -76,7 +76,6 @@ extension Database {
                 // A table created inside the transaction is gone again, but a statement compiled against it would be
                 // kept and fail on its next step instead of creating the table. Rolling back is rare, so every kept
                 // statement is dropped and compiled again on next use.
-                connection.listCache.clear()
                 for statement: OpaquePointer in connection.statements.values { sqlite3_finalize(statement) }
                 connection.statements = [:]
                 connection.schemas = schemas
@@ -97,7 +96,7 @@ extension Database.Connection {
     /// `database` names where `table` is: `"main"`, this connection's own database, or one attached to it, as a
     /// context reads its container through `"container"`.
     mutating func fetch(id: Database.Row.ID, in table: String, of database: String = "main") throws -> Database.Row? {
-        try withRow(id: id, in: table, of: database) { (statement: OpaquePointer) -> Database.Row in row(id, from: statement) }
+        try withRow(id: id, in: table, of: database) { (statement: OpaquePointer) -> Database.Row in Self.row(id, from: statement) }
     }
 
     /// Runs `body` on the row with `id` in `table` while SQLite still holds it, so its columns can be read in place,
@@ -112,7 +111,7 @@ extension Database.Connection {
         guard let statement: OpaquePointer = try self.statement(ifTablesExist: sql) else { return nil }
         // Reset, not finalize: the statement is kept for the next call. Clearing frees the copied id.
         defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
-        let bound: Int32 = try bind(id, to: statement, at: 1)
+        let bound: Int32 = try Self.bind(id, to: statement, at: 1)
         guard bound == SQLITE_OK else { throw DatabaseError(code: bound, handle: handle) }
 
         let stepped: Int32 = sqlite3_step(statement)
@@ -161,25 +160,25 @@ extension Database.Connection {
 
         // Each bind runs only while the ones before it succeeded, so the first error is the one thrown.
         let milliseconds: Int64 = Int64((row.modified.timeIntervalSince1970 * 1000).rounded())
-        var code: Int32 = try bind(row.id, to: statement, at: 1)
+        var code: Int32 = try Self.bind(row.id, to: statement, at: 1)
         if code == SQLITE_OK {
             code = row.schema.map { (schema: UUID) -> Int32 in
                 withUnsafeBytes(of: schema.uuid) { (bytes: UnsafeRawBufferPointer) -> Int32 in
-                    sqlite3_bind_blob(statement, 2, bytes.baseAddress, 16, transient)
+                    sqlite3_bind_blob(statement, 2, bytes.baseAddress, 16, Database.Connection.transient)
                 }
             } ?? sqlite3_bind_null(statement, 2)
         }
         if code == SQLITE_OK { code = sqlite3_bind_int64(statement, 3, milliseconds) }
         if code == SQLITE_OK {
             code = row.failure.map { (failure: Database.Failure) -> Int32 in
-                sqlite3_bind_text(statement, 4, failure.rawValue, -1, transient)
+                sqlite3_bind_text(statement, 4, failure.rawValue, -1, Database.Connection.transient)
             } ?? sqlite3_bind_null(statement, 4)
         }
-        if code == SQLITE_OK { code = bind(row.ours, to: statement, at: 5) }
-        if code == SQLITE_OK { code = bind(row.theirs, to: statement, at: 6) }
-        if code == SQLITE_OK { code = bind(row.base, to: statement, at: 7) }
-        if code == SQLITE_OK { code = bind(row.tag, to: statement, at: 8) }
-        if code == SQLITE_OK { code = bind(row.upload?.data, to: statement, at: 9) }
+        if code == SQLITE_OK { code = Self.bind(row.ours, to: statement, at: 5) }
+        if code == SQLITE_OK { code = Self.bind(row.theirs, to: statement, at: 6) }
+        if code == SQLITE_OK { code = Self.bind(row.base, to: statement, at: 7) }
+        if code == SQLITE_OK { code = Self.bind(row.tag, to: statement, at: 8) }
+        if code == SQLITE_OK { code = Self.bind(row.upload?.data, to: statement, at: 9) }
         guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
         let stepped: Int32 = sqlite3_step(statement)
         guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
@@ -198,9 +197,9 @@ extension Database.Connection {
         let sql: String = #"UPDATE main."\#(table)" SET modified = ?2, ours = ?3 WHERE id = ?1 AND failure IS NULL"#
         guard let statement: OpaquePointer = try self.statement(ifTablesExist: sql) else { return false }
         defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
-        var code: Int32 = try bind(id, to: statement, at: 1)
+        var code: Int32 = try Self.bind(id, to: statement, at: 1)
         if code == SQLITE_OK { code = sqlite3_bind_int64(statement, 2, Int64((modified.timeIntervalSince1970 * 1000).rounded())) }
-        if code == SQLITE_OK { code = bind(ours, to: statement, at: 3) }
+        if code == SQLITE_OK { code = Self.bind(ours, to: statement, at: 3) }
         guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
         let stepped: Int32 = sqlite3_step(statement)
         guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
@@ -215,8 +214,8 @@ extension Database.Connection {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
         let statement: OpaquePointer = try self.statement(#"UPDATE main."\#(table)" SET upload = ?2 WHERE id = ?1"#)
         defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
-        var code: Int32 = try bind(id, to: statement, at: 1)
-        if code == SQLITE_OK { code = bind(upload.data, to: statement, at: 2) }
+        var code: Int32 = try Self.bind(id, to: statement, at: 1)
+        if code == SQLITE_OK { code = Self.bind(upload.data, to: statement, at: 2) }
         guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
         let stepped: Int32 = sqlite3_step(statement)
         guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
@@ -231,42 +230,40 @@ extension Database.Connection {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
         guard let statement: OpaquePointer = try self.statement(ifTablesExist: #"DELETE FROM main."\#(table)" WHERE id = ?1"#) else { return }
         defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
-        let bound: Int32 = try bind(id, to: statement, at: 1)
+        let bound: Int32 = try Self.bind(id, to: statement, at: 1)
         guard bound == SQLITE_OK else { throw DatabaseError(code: bound, handle: handle) }
         let stepped: Int32 = sqlite3_step(statement)
         guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
         if sqlite3_changes(handle) > 0 { changed.insert(table) }
     }
 
-    /// Decide the schema before processing any server row in a mixed table.
+    /// Whether `table` holds an app's draft, a change with no `tag`: a context's drafts hold the app's edits and the
+    /// server's changes alike, and only an app's edit needs the type its context knows, so a table of downloads alone
+    /// saves under the type the container registered, if any.
     mutating func hasLocalDraft(in table: String) throws -> Bool {
-        guard let handle else { throw DatabaseError.closed }
-        let query = try statement(#"SELECT 1 FROM main."\#(table)" WHERE tag IS NULL AND ours IS NOT NULL LIMIT 1"#)
+        guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
+        let query: OpaquePointer = try statement(#"SELECT 1 FROM main."\#(table)" WHERE tag IS NULL AND ours IS NOT NULL LIMIT 1"#)
         defer { sqlite3_reset(query) }
-        let code = sqlite3_step(query)
+        let code: Int32 = sqlite3_step(query)
         guard code == SQLITE_ROW || code == SQLITE_DONE else { throw DatabaseError(code: code, handle: handle) }
         return code == SQLITE_ROW
     }
 
-    /// Read only this connection's main table. The body writes through a separate
-    /// connection. Reset before retry or failure stamping, including on throw.
+    /// Runs `body` on every row of `table`, one at a time, as a save reads a context's drafts: a page of downloads is
+    /// never held in memory whole. A missing table means no rows.
+    ///
+    /// `body` must not use this connection, whose statement is stepping; a save writes through the container's.
     mutating func forEachRow(in table: String, _ body: (Database.Row) throws -> Void) throws {
-        guard let handle else { throw DatabaseError.closed }
-        let sql = #"SELECT schema, modified, failure, ours, theirs, base, tag, upload, id FROM main."\#(table)""#
-        guard let cursor = try statement(ifTablesExist: sql) else { return }
+        guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
+        let sql: String = #"SELECT schema, modified, failure, ours, theirs, base, tag, upload, id FROM main."\#(table)""#
+        guard let cursor: OpaquePointer = try statement(ifTablesExist: sql) else { return }
         defer { sqlite3_reset(cursor) }
-        var code = sqlite3_step(cursor)
+        var code: Int32 = sqlite3_step(cursor)
         while code == SQLITE_ROW {
-            try body(row(try rowID(cursor, 8), from: cursor))
+            try body(Self.row(try Self.rowID(cursor, 8), from: cursor))
             code = sqlite3_step(cursor)
         }
         guard code == SQLITE_DONE else { throw DatabaseError(code: code, handle: handle) }
-    }
-
-    mutating func fetch(in table: String) throws -> [Database.Row] {
-        var rows: [Database.Row] = []
-        try forEachRow(in: table) { rows.append($0) }
-        return rows
     }
 
     /// Settles every row of `schema`'s table that may not be: stamped with another schema or none, waiting to merge,
@@ -282,39 +279,41 @@ extension Database.Connection {
             guard let statement: OpaquePointer = try self.statement(ifTablesExist: sql) else { return }
             defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
             let bound: Int32 = withUnsafeBytes(of: schema.id.uuid) { (bytes: UnsafeRawBufferPointer) -> Int32 in
-                sqlite3_bind_blob(statement, 1, bytes.baseAddress, 16, transient)
+                sqlite3_bind_blob(statement, 1, bytes.baseAddress, 16, Database.Connection.transient)
             }
             guard bound == SQLITE_OK else { throw DatabaseError(code: bound, handle: handle) }
             var stepped: Int32 = sqlite3_step(statement)
             while stepped == SQLITE_ROW {
-                unsettled.append(row(try rowID(statement, 8), from: statement))
+                unsettled.append(Self.row(try Self.rowID(statement, 8), from: statement))
                 stepped = sqlite3_step(statement)
             }
             guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
         } catch let error as DatabaseError {
             throw error
         } catch {
-            // Document failures belong to the row. Without a valid key we cannot address it.
+            // A failure reading a value is stamped on its row, but a key that cannot be read leaves no row to stamp.
             throw DatabaseError(code: SQLITE_CORRUPT, message: "Invalid stored key in \(schema.table): \(error)")
         }
-        for stored in unsettled {
+        for stored: Database.Row in unsettled {
             try reconcile(stored, over: stored, using: schema)
         }
     }
 
-    /// Reconcile a stored row or an incoming version against the row read in this transaction.
-    /// Conflicts and schema mismatches stay on the row. Only storage errors escape.
+    /// Settles `candidate`, a stored row or one a server's change made from it, as `schema`'s type reads it, and
+    /// writes it over `stored`, the row read in this transaction, with `refusal` stamped when given. A merge that
+    /// fails, or a value the type cannot read, is stamped on the row: only a database error is thrown.
     mutating func reconcile(
         _ candidate: Database.Row, over stored: Database.Row?, using schema: Database.Schema,
         refusal: Database.Failure? = nil
     ) throws(DatabaseError) {
-        var row = candidate.resolved(using: schema)
+        var row: Database.Row = candidate.resolved(using: schema)
         assert(row.stampHolds(using: schema), "A schema was stamped on \(row.id) without validating it.")
         if let refusal { row.failure = refusal }
         try persist(row, over: stored, in: schema.table)
     }
 
-    /// Write a changed server row once. Two deletions leave nothing to store.
+    /// Writes `row` over `stored` when it differs: a row with neither `ours` nor `theirs`, deleted on both sides, is
+    /// removed instead, as nothing is left to sync.
     mutating func persist(_ row: Database.Row, over stored: Database.Row?, in table: String) throws(DatabaseError) {
         guard row != stored else { return }
         do {
@@ -326,7 +325,7 @@ extension Database.Connection {
         } catch let error as DatabaseError {
             throw error
         } catch {
-            // Binding a composite key can fail while encoding its SQLite representation.
+            // Only a composite id, encoded to bind, can fail otherwise.
             throw DatabaseError(code: SQLITE_MISMATCH, message: "Cannot bind row ID in \(table): \(error)")
         }
     }
@@ -343,11 +342,9 @@ extension Database.Connection {
     /// - Throws: A ``Database/Failure`` before anything is written, such as a delete of a row edited since, or a
     ///   database error.
     mutating func merge(_ draft: Database.Row, over stored: Database.Row?, into table: String, using schema: Database.Schema) throws {
-        // Even a missing row has a history when the draft has an ancestor. An unchanged
-        // draft follows a peer deletion, while a deliberate edit can restore the value.
-        let current = stored ?? Database.Row(id: draft.id, schema: nil, modified: draft.modified)
-        let written = try current.merging(draft, using: schema)
-        guard let written else { return }
+        // A missing row merges as a deletion: a draft that changed nothing follows it, and an edit restores the value.
+        let current: Database.Row = stored ?? Database.Row(id: draft.id, schema: nil, modified: draft.modified)
+        guard let written: Database.Row = try current.merging(draft, using: schema) else { return }
         assert(written.stampHolds(using: schema), "A schema was stamped on \(written.id) without validating it.")
         // Kept while an upload is in flight, so its answer finds the row and the deletion uploads after it.
         if written.isDeleted && (written.tag == nil || written.ours == nil) && written.upload == nil {
@@ -359,17 +356,24 @@ extension Database.Connection {
 
     /// Removes every row from every table that holds rows, keeping the tables, as a context's drafts are cleared
     /// once saved or rolled back.
-    mutating func removeAll() throws {
-        guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
+    ///
+    /// Clearing tables in memory fails only when the drafts are closed or memory runs out, and drafts a save already
+    /// committed must never save again, so a failure traps.
+    mutating func removeAll() {
         // Only the tables written since they were last cleared hold rows.
         for table: String in changed {
-            // Kept, as every statement is, so clearing after each save parses nothing.
-            let statement: OpaquePointer = try self.statement(#"DELETE FROM main."\#(table)""#)
-            let cleared: Int32 = sqlite3_step(statement)
-            sqlite3_reset(statement)
-            guard cleared == SQLITE_DONE else { throw DatabaseError(code: cleared, handle: handle) }
-            changed.remove(table)
+            do {
+                // Kept, as every statement is, so clearing after each save parses nothing.
+                guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
+                let statement: OpaquePointer = try self.statement(#"DELETE FROM main."\#(table)""#)
+                let cleared: Int32 = sqlite3_step(statement)
+                sqlite3_reset(statement)
+                guard cleared == SQLITE_DONE else { throw DatabaseError(code: cleared, handle: handle) }
+            } catch {
+                preconditionFailure("A context could not clear its drafts: \(error)")
+            }
         }
+        changed.removeAll()
     }
 
     /// The names of the tables that hold rows, one per type, in no particular order: every table with a type's
@@ -397,18 +401,32 @@ extension Database.Connection {
         catch let error as DatabaseError where error.message.hasPrefix("no such table") { return nil }
     }
 
+    /// The compiled statement for `sql`, a list fetch's or a count's, kept as ``statement(_:)`` keeps one, but for SQL
+    /// that spells a predicate's own values. A predicate that reads a dictionary by a captured key spells that key in
+    /// its SQL, so lists take any number of shapes: past ``Database/statementLimit`` kept statements, every one is
+    /// finalized, to compile again as asked. And `String`'s `==` ignores Unicode normalization where SQLite's JSON
+    /// paths do not, so a kept statement whose SQL differs in its bytes is compiled again.
+    ///
+    /// Called only by a list or a count, while no other kept statement is stepping.
+    mutating func statement(listing sql: String) throws -> OpaquePointer {
+        if let kept: OpaquePointer = statements[sql] {
+            // The same bytes, compared without copying either.
+            if sql.withCString({ (text: UnsafePointer<CChar>) -> Bool in strcmp(sqlite3_sql(kept), text) == 0 }) { return kept }
+            sqlite3_finalize(kept)
+            statements[sql] = nil
+        } else if statements.count >= Database.statementLimit {
+            for statement: OpaquePointer in statements.values { sqlite3_finalize(statement) }
+            statements.removeAll()
+        }
+        return try statement(sql)
+    }
+
     /// The compiled statement for `sql`, compiled the first time and kept until the database closes.
     ///
     /// A failure, such as "no such table", is thrown and nothing is kept, so the next call compiles again.
     /// The caller resets the statement when done with it, and must never finalize it.
     mutating func statement(_ sql: String) throws -> OpaquePointer {
         if let kept: OpaquePointer = statements[sql] { return kept }
-        let compiled = try prepare(sql)
-        statements[sql] = compiled
-        return compiled
-    }
-
-    func prepare(_ sql: String) throws -> OpaquePointer {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
         var statement: OpaquePointer? = nil
         let code: Int32 = sqlite3_prepare_v2(handle, sql, -1, &statement, nil)
@@ -416,6 +434,7 @@ extension Database.Connection {
             sqlite3_finalize(statement)
             throw DatabaseError(code: code, handle: handle)
         }
+        statements[sql] = statement
         return statement
     }
 }
@@ -430,150 +449,137 @@ extension DatabaseError {
     static let closed: DatabaseError = DatabaseError(code: SQLITE_MISUSE, message: "The database is closed.")
 }
 
+extension Database.Connection {
+    /// Tells SQLite to copy bound text and blobs, as Swift may free or move them before the statement runs.
+    static var transient: sqlite3_destructor_type { unsafeBitCast(-1, to: sqlite3_destructor_type.self) }
 
-/// Throws unless `table` is safe to write between double quotes in SQL and is not one SQLite or this database
-/// reserves (`sqlite_…` and `_…`), for a name that comes from outside the app, such as from a server.
-func validate(_ table: String) throws {
-    // Byte by byte, as this runs for every record a server sends.
-    let bytes: String.UTF8View = table.utf8
-    // "sqlite_" in any case: each letter matches itself or, with the 0x20 bit cleared, its capital.
-    let reserved: Bool = bytes.count >= 7 && zip(bytes, "sqlite_".utf8).allSatisfy { (pair: (byte: UInt8, lower: UInt8)) -> Bool in
-        pair.byte == pair.lower || (pair.lower >= 0x61 && pair.byte == pair.lower & ~0x20)
-    }
-    guard let first: UInt8 = bytes.first, first != 0x5F, !reserved, !bytes.contains(0x22), !bytes.contains(0) else {
-        throw DatabaseError(code: SQLITE_MISUSE, message: "\"\(table)\" is not a valid table name.")
-    }
-}
-
-/// Tells SQLite to copy bound text and blobs, as Swift may free or move them before the statement runs.
-var transient: sqlite3_destructor_type { unsafeBitCast(-1, to: sqlite3_destructor_type.self) }
-
-/// Binds an id as its JSON scalar's own SQLite type: a string as TEXT, a signed integer as INTEGER,
-/// a larger UInt64 as a tagged BLOB, and floating-point numbers as REAL. A UUID spelled as `uuidString`
-/// binds as its 16 bytes, a BLOB less than half the text's size, compared byte by byte.
-/// A composite id (an object or array) binds as its JSONB, never 16 bytes long.
-func bind(_ id: Database.Row.ID, to statement: OpaquePointer?, at index: Int32) throws -> Int32 {
-    switch id {
-    case .string(let text):
-        // Only the uppercase spelling, so reading the key back gives exactly the same string.
-        var uuid: uuid_t = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
-        let isUUID: Bool = text.utf8.count == 36 && text.utf8.withContiguousStorageIfAvailable { (utf8: UnsafeBufferPointer<UInt8>) -> Bool in
-            withUnsafeMutableBytes(of: &uuid) { (bytes: UnsafeMutableRawBufferPointer) -> Bool in
-                var position: Int = 0
-                for offset: Int in 0..<16 {
-                    // 8-4-4-4-12: a hyphen before bytes 4, 6, 8 and 10.
-                    if offset == 4 || offset == 6 || offset == 8 || offset == 10 {
-                        guard utf8[position] == UInt8(ascii: "-") else { return false }
-                        position += 1
-                    }
-                    var byte: UInt8 = 0
-                    for unit: UInt8 in utf8[position..<position + 2] {
-                        switch unit {
-                        case UInt8(ascii: "0")...UInt8(ascii: "9"): byte = byte << 4 | (unit - UInt8(ascii: "0"))
-                        case UInt8(ascii: "A")...UInt8(ascii: "F"): byte = byte << 4 | (unit - UInt8(ascii: "A") + 10)
-                        default: return false
+    /// Binds an id as its JSON scalar's own SQLite type: a string as TEXT, a signed integer as INTEGER,
+    /// a larger UInt64 as a tagged BLOB, and floating-point numbers as REAL. A UUID spelled as `uuidString`
+    /// binds as its 16 bytes, a BLOB less than half the text's size, compared byte by byte.
+    /// A composite id (an object or array) binds as its JSONB, never 16 bytes long.
+    static func bind(_ id: Database.Row.ID, to statement: OpaquePointer?, at index: Int32) throws -> Int32 {
+        switch id {
+        case .string(let text):
+            // Only the uppercase spelling, so reading the key back gives exactly the same string.
+            var uuid: uuid_t = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+            let isUUID: Bool = text.utf8.count == 36 && text.utf8.withContiguousStorageIfAvailable { (utf8: UnsafeBufferPointer<UInt8>) -> Bool in
+                withUnsafeMutableBytes(of: &uuid) { (bytes: UnsafeMutableRawBufferPointer) -> Bool in
+                    var position: Int = 0
+                    for offset: Int in 0..<16 {
+                        // 8-4-4-4-12: a hyphen before bytes 4, 6, 8 and 10.
+                        if offset == 4 || offset == 6 || offset == 8 || offset == 10 {
+                            guard utf8[position] == UInt8(ascii: "-") else { return false }
+                            position += 1
                         }
+                        var byte: UInt8 = 0
+                        for unit: UInt8 in utf8[position..<position + 2] {
+                            switch unit {
+                            case UInt8(ascii: "0")...UInt8(ascii: "9"): byte = byte << 4 | (unit - UInt8(ascii: "0"))
+                            case UInt8(ascii: "A")...UInt8(ascii: "F"): byte = byte << 4 | (unit - UInt8(ascii: "A") + 10)
+                            default: return false
+                            }
+                        }
+                        bytes[offset] = byte
+                        position += 2
                     }
-                    bytes[offset] = byte
-                    position += 2
+                    return true
                 }
-                return true
+            } ?? false
+            if isUUID {
+                return withUnsafeBytes(of: uuid) { (bytes: UnsafeRawBufferPointer) -> Int32 in
+                    sqlite3_bind_blob(statement, index, bytes.baseAddress, 16, Self.transient)
+                }
             }
-        } ?? false
-        if isUUID {
-            return withUnsafeBytes(of: uuid) { (bytes: UnsafeRawBufferPointer) -> Int32 in
-                sqlite3_bind_blob(statement, index, bytes.baseAddress, 16, transient)
+            return sqlite3_bind_text(statement, index, text, Int32(text.utf8.count), Self.transient)
+        case .number(let text):
+            if let integer: Int64 = Int64(text) { return sqlite3_bind_int64(statement, index, integer) }
+            // Above Int64.max adjacent integers can round to the same REAL. The reserved JSONB
+            // type nibble 0xF distinguishes this key from every container, and 9 bytes cannot be a UUID.
+            // Big endian keeps SQLite's byte order consistent with unsigned order.
+            if let unsigned: UInt64 = UInt64(text) {
+                var key: Data = Data([0xFF])
+                withUnsafeBytes(of: unsigned.bigEndian) { (bytes: UnsafeRawBufferPointer) -> Void in key.append(contentsOf: bytes) }
+                return bind(key, to: statement, at: index)
             }
+            if let real: Double = Double(text) { return sqlite3_bind_double(statement, index, real) }
+            return sqlite3_bind_text(statement, index, text, Int32(text.utf8.count), Self.transient)
+        default:
+            var jsonb: Data = try JSONBEncoder().encode(id)
+            // 16 bytes is a UUID key's length. A container that encodes to exactly that takes a 9-byte header instead of
+            // 5, which JSONB allows, so a composite key and a UUID key never look alike.
+            if jsonb.count == 16, jsonb[0] & 0xF0 == 0xE0 { jsonb = Data([0xF0 | jsonb[0] & 0x0F, 0, 0, 0, 0]) + jsonb.dropFirst() }
+            return bind(jsonb, to: statement, at: index)
         }
-        return sqlite3_bind_text(statement, index, text, Int32(text.utf8.count), transient)
-    case .number(let text):
-        if let integer: Int64 = Int64(text) { return sqlite3_bind_int64(statement, index, integer) }
-        // Above Int64.max adjacent integers can round to the same REAL. The reserved JSONB
-        // type nibble 0xF distinguishes this key from every container, and 9 bytes cannot be a UUID.
-        // Big endian keeps SQLite's byte order consistent with unsigned order.
-        if let unsigned = UInt64(text) {
-            var key = Data([0xFF])
-            withUnsafeBytes(of: unsigned.bigEndian) { key.append(contentsOf: $0) }
-            return bind(key, to: statement, at: index)
+    }
+
+    /// Binds a blob, or NULL for nil.
+    static func bind(_ data: Data?, to statement: OpaquePointer?, at index: Int32) -> Int32 {
+        guard let data else { return sqlite3_bind_null(statement, index) }
+        return data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) -> Int32 in
+            // An empty buffer has no address, which SQLite would read as NULL; a zero-length blob is not NULL.
+            guard let address: UnsafeRawPointer = bytes.baseAddress else { return sqlite3_bind_zeroblob(statement, index, 0) }
+            return sqlite3_bind_blob(statement, index, address, Int32(bytes.count), Self.transient)
         }
-        if let real: Double = Double(text) { return sqlite3_bind_double(statement, index, real) }
-        return sqlite3_bind_text(statement, index, text, Int32(text.utf8.count), transient)
-    default:
-        var jsonb: Data = try JSONBEncoder().encode(id)
-        // 16 bytes is a UUID key's length. A container that encodes to exactly that takes a 9-byte header instead of
-        // 5, which JSONB allows, so a composite key and a UUID key never look alike.
-        if jsonb.count == 16, jsonb[0] & 0xF0 == 0xE0 { jsonb = Data([0xF0 | jsonb[0] & 0x0F, 0, 0, 0, 0]) + jsonb.dropFirst() }
-        return bind(jsonb, to: statement, at: index)
     }
-}
 
-/// Binds a blob, or NULL for nil.
-func bind(_ data: Data?, to statement: OpaquePointer?, at index: Int32) -> Int32 {
-    guard let data else { return sqlite3_bind_null(statement, index) }
-    return data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) -> Int32 in
-        // An empty buffer has no address, which SQLite would read as NULL; a zero-length blob is not NULL.
-        guard let address: UnsafeRawPointer = bytes.baseAddress else { return sqlite3_bind_zeroblob(statement, index, 0) }
-        return sqlite3_bind_blob(statement, index, address, Int32(bytes.count), transient)
-    }
-}
-
-/// The id in `column` of the current result row, read back as `bind(_:to:at:)` bound it: TEXT as a string,
-/// INTEGER or REAL as a number, a 16-byte BLOB as a UUID's string, a tagged UInt64 or a JSONB composite id.
-func rowID(_ statement: OpaquePointer?, _ column: Int32) throws -> Database.Row.ID {
-    switch sqlite3_column_type(statement, column) {
-    case SQLITE_INTEGER:
-        return .number(String(sqlite3_column_int64(statement, column)))
-    case SQLITE_FLOAT:
-        return .number(String(sqlite3_column_double(statement, column)))
-    case SQLITE_BLOB where sqlite3_column_bytes(statement, column) == 16:
-        // A UUID's 16 bytes, read back as `uuidString` spells it.
-        let uuid: uuid_t = UnsafeRawPointer(sqlite3_column_blob(statement, column)!).loadUnaligned(as: uuid_t.self)
-        return try Database.Row.ID(id: UUID(uuid: uuid))
-    case SQLITE_BLOB:
-        let bytes = blob(statement, column) ?? Data()
-        if bytes.count == 9, bytes.first == 0xFF {
-            let bits = bytes.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 1, as: UInt64.self) }
-            return .number(String(UInt64(bigEndian: bits)))
+    /// The id in `column` of the current result row, read back as `bind(_:to:at:)` bound it: TEXT as a string,
+    /// INTEGER or REAL as a number, a 16-byte BLOB as a UUID's string, a tagged UInt64 or a JSONB composite id.
+    static func rowID(_ statement: OpaquePointer?, _ column: Int32) throws -> Database.Row.ID {
+        switch sqlite3_column_type(statement, column) {
+        case SQLITE_INTEGER:
+            return .number(String(sqlite3_column_int64(statement, column)))
+        case SQLITE_FLOAT:
+            return .number(String(sqlite3_column_double(statement, column)))
+        case SQLITE_BLOB where sqlite3_column_bytes(statement, column) == 16:
+            // A UUID's 16 bytes, read back as `uuidString` spells it.
+            let uuid: uuid_t = UnsafeRawPointer(sqlite3_column_blob(statement, column)!).loadUnaligned(as: uuid_t.self)
+            return try Database.Row.ID(id: UUID(uuid: uuid))
+        case SQLITE_BLOB:
+            let bytes: Data = blob(statement, column) ?? Data()
+            if bytes.count == 9, bytes.first == 0xFF {
+                let bits: UInt64 = bytes.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> UInt64 in raw.loadUnaligned(fromByteOffset: 1, as: UInt64.self) }
+                return .number(String(UInt64(bigEndian: bits)))
+            }
+            return try JSONBDecoder().decode(Database.Row.ID.self, from: bytes)
+        default:
+            guard let text: UnsafePointer<UInt8> = sqlite3_column_text(statement, column) else {
+                throw DatabaseError(code: SQLITE_CORRUPT, message: "Missing row key.")
+            }
+            let count: Int = Int(sqlite3_column_bytes(statement, column))
+            return .string(String(decoding: UnsafeBufferPointer(start: text, count: count), as: UTF8.self))
         }
-        return try JSONBDecoder().decode(Database.Row.ID.self, from: bytes)
-    default:
-        guard let text = sqlite3_column_text(statement, column) else {
-            throw DatabaseError(code: SQLITE_CORRUPT, message: "Missing row key.")
+    }
+
+    /// The blob in `column` of the current result row, or nil for NULL.
+    static func blob(_ statement: OpaquePointer?, _ column: Int32) -> Data? {
+        guard sqlite3_column_type(statement, column) != SQLITE_NULL else { return nil }
+        let count: Int = Int(sqlite3_column_bytes(statement, column))
+        guard let bytes: UnsafeRawPointer = sqlite3_column_blob(statement, column) else { return Data() }
+        return Data(bytes: bytes, count: count)
+    }
+
+    /// The row with `id` from the current result of `statement`, whose columns are, in order:
+    /// schema, modified, failure, ours, theirs, base, tag, upload.
+    static func row(_ id: Database.Row.ID, from statement: OpaquePointer?) -> Database.Row {
+        // A schema is 16 bytes of `uuid_t`, read in place; anything else was not written here and is treated as unknown.
+        let schema: UUID? = sqlite3_column_blob(statement, 0).flatMap { (bytes: UnsafeRawPointer) -> UUID? in
+            sqlite3_column_bytes(statement, 0) == 16 ? UUID(uuid: bytes.loadUnaligned(as: uuid_t.self)) : nil
         }
-        let count = Int(sqlite3_column_bytes(statement, column))
-        return .string(String(decoding: UnsafeBufferPointer(start: text, count: count), as: UTF8.self))
+        let milliseconds: Int64 = sqlite3_column_int64(statement, 1)
+        // A failure written by a newer version of the app, with a case this one lacks, reads as none.
+        let failure: Database.Failure? = sqlite3_column_text(statement, 2).flatMap { (text: UnsafePointer<UInt8>) -> Database.Failure? in
+            Database.Failure(rawValue: String(cString: text))
+        }
+        return Database.Row(
+            id: id,
+            schema: schema,
+            modified: Date(timeIntervalSince1970: Double(milliseconds) / 1000),
+            failure: failure,
+            ours: blob(statement, 3),
+            theirs: blob(statement, 4),
+            base: blob(statement, 5),
+            tag: blob(statement, 6),
+            upload: blob(statement, 7).flatMap(Database.Row.Upload.init(_:))
+        )
     }
-}
-
-/// The blob in `column` of the current result row, or nil for NULL.
-func blob(_ statement: OpaquePointer?, _ column: Int32) -> Data? {
-    guard sqlite3_column_type(statement, column) != SQLITE_NULL else { return nil }
-    let count: Int = Int(sqlite3_column_bytes(statement, column))
-    guard let bytes: UnsafeRawPointer = sqlite3_column_blob(statement, column) else { return Data() }
-    return Data(bytes: bytes, count: count)
-}
-
-/// The row with `id` from the current result of `statement`, whose columns are, in order:
-/// schema, modified, failure, ours, theirs, base, tag, upload.
-func row(_ id: Database.Row.ID, from statement: OpaquePointer?) -> Database.Row {
-    // A schema is 16 bytes of `uuid_t`, read in place; anything else was not written here and is treated as unknown.
-    let schema: UUID? = sqlite3_column_blob(statement, 0).flatMap { (bytes: UnsafeRawPointer) -> UUID? in
-        sqlite3_column_bytes(statement, 0) == 16 ? UUID(uuid: bytes.loadUnaligned(as: uuid_t.self)) : nil
-    }
-    let milliseconds: Int64 = sqlite3_column_int64(statement, 1)
-    // A failure written by a newer version of the app, with a case this one lacks, reads as none.
-    let failure: Database.Failure? = sqlite3_column_text(statement, 2).flatMap { (text: UnsafePointer<UInt8>) -> Database.Failure? in
-        Database.Failure(rawValue: String(cString: text))
-    }
-    return Database.Row(
-        id: id,
-        schema: schema,
-        modified: Date(timeIntervalSince1970: Double(milliseconds) / 1000),
-        failure: failure,
-        ours: blob(statement, 3),
-        theirs: blob(statement, 4),
-        base: blob(statement, 5),
-        tag: blob(statement, 6),
-        upload: blob(statement, 7).flatMap(Database.Row.Upload.init(_:))
-    )
 }

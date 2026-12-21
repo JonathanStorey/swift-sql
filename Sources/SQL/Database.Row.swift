@@ -231,4 +231,14 @@ extension JSONRepresentation {
         }
         self = .string(text)
     }
+
+    /// The key for `id`, the id of a value of `type`, as ``init(id:)`` makes it, for a context's operations, which
+    /// never throw for their keys: an id that cannot encode as JSON is a programmer error, and traps.
+    init<T: Encodable>(key id: T, of type: Any.Type) {
+        do {
+            try self.init(id: id)
+        } catch {
+            preconditionFailure("The id of \(type) cannot be stored: \(error)")
+        }
+    }
 }

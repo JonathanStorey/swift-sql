@@ -117,3 +117,13 @@ extension Database {
         try transaction { (_: inout Database.Connection) -> Void in }
     }
 }
+
+extension Database.Connection {
+    /// Every row of `table`, in no set order, for a test to look at what a connection stores. A missing table means no
+    /// rows.
+    mutating func fetch(in table: String) throws -> [Database.Row] {
+        var rows: [Database.Row] = []
+        try forEachRow(in: table) { (row: Database.Row) -> Void in rows.append(row) }
+        return rows
+    }
+}
