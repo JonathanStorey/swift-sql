@@ -170,6 +170,20 @@ Final paired Linux release measurements against #43 used 20 samples per revision
 
 Both full debug runs passed on SQLite 3.45.3 and 3.51.3 with 15 known issues. All 39 focused strict debug tests and 41 focused release tests including two benchmarks passed.
 
+### Predicate equality · [#45](https://github.com/JonathanStorey/swift-sql/pull/45)
+
+SQL-004, SQL-005 and SQL-006 pass without known-issue wrappers. **12 known assertions remain.**
+
+* Field-to-field Decimal equality and inequality now use the same `decimal_compare` function as ordering. It reads numeric text before SQLite can round the values to REAL. Optional comparisons still distinguish one absent value from two absent values.
+* Equality between nonoptional computed or stored operands uses SQL `=` so two failed unwraps cannot select a row. Explicit optional equality retains null-safe semantics. Existing restrictions on forced unwraps under negation and other unsafe positions remain in place.
+* Arrays of strings, including nested arrays, use a deterministic comparison function. Identical rendered bytes match immediately. Unequal unescaped ASCII arrays need no further decoding. The remaining cases decode JSON escapes and compare strings using Swift equality. Other container types retain their existing semantics.
+
+[Parity tests](../Tests/SQLTests/PredicateParityTests.swift) compare selected IDs against Swift evaluation over 128 deterministic samples covering adjacent large decimals, missing operands, ordering, negation, escaped text, Unicode normalization and array order. [Plan checks](../Tests/SQLTests/ListFetchTests.swift) verify a scan for text-array equality alone and an index search with an additional indexed title condition. A scalar index cannot directly answer a structural array comparison.
+
+On Linux, three isolated release runs of `BENCHMARK=1 swift test -c release -Xswiftc -enable-testing --filter textArraySearch` measured a median of 11.0 ms per scan and 1.28 ms with the selective indexed title term. Each run timed ten fetches from 10,000 records after warmup. Both predicates selected 100 records in this fixture. These are different query shapes, so the benefit depends on having a selective condition that is valid for the application.
+
+Full debug suites passed on SQLite 3.45.3 and 3.51.3. Strict release verification passed 27 tests including the benchmark.
+
 ### Reproduced failures
 
 | ID | Observation | Test | Status | Resolution PR |
@@ -185,9 +199,9 @@ Both full debug runs passed on SQLite 3.45.3 and 3.51.3 with 15 known issues. Al
 | SQL-001 | Adjacent unsigned IDs collide | `adjacentUnsignedIDsRemainDistinct` | Fixed | [#38](https://github.com/JonathanStorey/swift-sql/pull/38) |
 | SQL-002 | Embedded zero truncates a key | `embeddedZeroDoesNotChangeID` | Fixed | [#38](https://github.com/JonathanStorey/swift-sql/pull/38) |
 | SQL-003 | Envelope and document IDs disagree | `remoteEnvelopeAndDecodedIDAgree` | Point lookup fixed | [#38](https://github.com/JonathanStorey/swift-sql/pull/38) |
-| SQL-004 | Decimal field equality rounds distinct numbers | `decimalColumnsCompareExactly` | Reproduced | — |
-| SQL-005 | Two failed unwraps compare equal | `twoMissingUnwrapsDoNotCompareEqual` | Reproduced | — |
-| SQL-006 | Array equality ignores Swift string equivalence | `arrayEqualityUsesSwiftStringSemantics` | Reproduced | — |
+| SQL-004 | Decimal field equality rounds distinct numbers | `decimalColumnsCompareExactly` | Fixed | [#45](https://github.com/JonathanStorey/swift-sql/pull/45) |
+| SQL-005 | Two failed unwraps compare equal | `twoMissingUnwrapsDoNotCompareEqual` | Fixed | [#45](https://github.com/JonathanStorey/swift-sql/pull/45) |
+| SQL-006 | Array equality ignores Swift string equivalence | `arrayEqualityUsesSwiftStringSemantics` | Fixed | [#45](https://github.com/JonathanStorey/swift-sql/pull/45) |
 | SYNC-001 | Equal independent increments collapse | `independentEqualIncrementsBothCount` | Reproduced | — |
 | SYNC-002 | A lost acknowledgement duplicates an increment | `lostAnswerFollowedByAnotherIncrementCountsOnceEach` | Reproduced | — |
 | SYNC-003 | Deletion during the first upload is lost | `deleteDuringFirstUploadStaysDeleted` | Reproduced | — |
