@@ -7,13 +7,13 @@ import Testing
 ///
 /// The suites inside group them by subject, one file each. They run one at a time, so a benchmark of each is not
 /// disturbed by the others: with `BENCHMARK=1`, every scenario runs again many times and is checked against the
-/// committed baseline as `Scenario <name>`, fresh server and devices included. See `Tests/README.md`.
+/// base branch as `Scenario <name>`, fresh server and devices included. See `Tests/README.md`.
 ///
 ///     BENCHMARK=1 swift test -c release -Xswiftc -enable-testing --filter Scenarios
 @Suite(.serialized) struct Scenarios {
-    /// How much slower than its baseline a scenario may run before it fails. A scenario does more kinds of work than
+    /// How much slower than the base branch a scenario may run before it fails. A scenario does more kinds of work than
     /// a benchmark, file writes and server bookkeeping included, so it is noisier.
-    static let tolerance: Double = 0.35
+    static let tolerance: Double = 0.5
 
     /// Plays `story` once, as a test, and when benchmarking, times it again and checks the time for one run under
     /// the scenario's name. A test with arguments names its `variant`, such as its seed, so each keeps its own

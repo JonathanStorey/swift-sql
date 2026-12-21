@@ -439,7 +439,7 @@ struct Benchmarks {
         for index: Int in steps.indices {
             Benchmark.check("Save Person: \(steps[index]), memory, per row", nanoseconds: best[0][index] * 1_000)
             // A file's commits wait on the disk, which varies more between runners than the processor does.
-            Benchmark.check("Save Person: \(steps[index]), file, per row", nanoseconds: best[1][index] * 1_000, tolerance: 0.4)
+            Benchmark.check("Save Person: \(steps[index]), file, per row", nanoseconds: best[1][index] * 1_000, tolerance: 0.8)
         }
         #expect(sink > 0)
     }
@@ -527,7 +527,8 @@ struct Benchmarks {
         // A save to an unrelated row invalidates the cached server merges.
         var other: Person = people[1]
         let committing: Database.Context = Database.Context(database)
-        let commit: Double = try nanoseconds(20) {
+        // 200 commits a run: a file commit's time varies with the disk, and 20 varied by half between two runs.
+        let commit: Double = try nanoseconds(200) {
             other.age = (other.age + 1) % 100
             committing.insert(other)
             try committing.save()
@@ -579,7 +580,7 @@ struct Benchmarks {
         let countByListing: Double = try nanoseconds(5) { sink &+= try indexing.fetch(Person.self, where: older).count } / 1_000
         // What the index costs a write: the same commit of one row as above, now with the page's index to keep.
         let committingIndexed: Database.Context = Database.Context(relaunched)
-        let commitIndexed: Double = try nanoseconds(20) {
+        let commitIndexed: Double = try nanoseconds(200) {
             other.age = (other.age + 1) % 100
             committingIndexed.insert(other)
             try committingIndexed.save()
@@ -602,16 +603,16 @@ struct Benchmarks {
         Benchmark.check("List Person: sort all, per row", nanoseconds: sort)
         Benchmark.check("List Person: first page of 50", nanoseconds: page * 1_000)
         Benchmark.check("List Person: first page of 50 with 50 drafts", nanoseconds: pageDrafts * 1_000)
-        Benchmark.check("List Person: first page of 50 after a commit", nanoseconds: pageAfterCommit * 1_000, tolerance: 0.4)
+        Benchmark.check("List Person: first page of 50 after a commit", nanoseconds: pageAfterCommit * 1_000, tolerance: 0.8)
         Benchmark.check("List Person: page by name, every row", nanoseconds: scanPage * 1_000)
         // Timed once each: a shape's second fetch builds its index, the main-thread stall an app sees.
-        Benchmark.check("List Person: page by name, second fetch building its index", nanoseconds: secondPage * 1_000, tolerance: 0.6)
+        Benchmark.check("List Person: page by name, second fetch building its index", nanoseconds: secondPage * 1_000, tolerance: 1.0)
         Benchmark.check("List Person: page by name, indexed", nanoseconds: indexedPage * 1_000)
         Benchmark.check("List Person: page by name, indexed with 50 drafts", nanoseconds: indexedPageDrafts * 1_000)
         Benchmark.check("List Person: count older, indexed", nanoseconds: counted * 1_000)
         Benchmark.check("List Person: lookup by name, indexed", nanoseconds: indexedLookup * 1_000)
-        Benchmark.check("List Person: save one row, file", nanoseconds: commit * 1_000, tolerance: 0.4)
-        Benchmark.check("List Person: save one row with the page's index, file", nanoseconds: commitIndexed * 1_000, tolerance: 0.4)
+        Benchmark.check("List Person: save one row, file", nanoseconds: commit * 1_000, tolerance: 0.8)
+        Benchmark.check("List Person: save one row with the page's index, file", nanoseconds: commitIndexed * 1_000, tolerance: 0.8)
         #expect(sink > 0)
     }
 

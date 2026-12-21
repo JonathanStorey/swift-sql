@@ -6,7 +6,7 @@ Every test is in the `SQLTests` target, in four folders:
 | --- | --- | --- |
 | `SQLTests/Units` | Unit suites, one subject each, on hand-built rows and single databases. | Every `swift test`. |
 | `SQLTests/Scenarios` | Stories of devices syncing through a test server, each named as a sentence. | Every `swift test`, and timed with `BENCHMARK=1`. |
-| `SQLTests/Benchmarks` | Timed and memory measurements, guarded by `Tests/Benchmarks.baseline.json`. | Only when asked: see [Environment](#environment). |
+| `SQLTests/Benchmarks` | Timed and memory measurements, compared in CI with the base branch on the same machine. | Only when asked: see [Environment](#environment). |
 | `SQLTests/Support` | Samples, SQLite helpers for tests, and the known-issue wrapper. | Not tests. |
 
 ```sh
@@ -24,16 +24,27 @@ CI runs all four on Linux, the last three on one release build.
 | --- | --- |
 | `BENCHMARK=1` | Turns on the benchmark suites, and replays every scenario many times to time it. |
 | `BENCHMARK_MEMORY=1` | Turns on the save memory benchmark. Run it alone: peak memory never goes down within a process. |
-| `BENCHMARK_RECORD=<path>` | Writes every measurement of the run, merged into the existing baseline, to `<path>`. Regressions print but do not fail. |
+| `BENCHMARK_RECORD=<path>` | Writes every measurement of the run, merged into what `<path>` holds, to `<path>`. |
+| `BENCHMARK_BASELINE=<path>` | Compares every measurement with the one recorded in `<path>`. Without it, measurements print without a comparison. |
+| `BENCHMARK_ACCEPT=1` | Prints regressions without failing. CI sets it for a pull request labeled `slower`. |
 | `BENCHMARK_EXPERIMENTS=1` | Turns on design experiments that are kept for reference and guard nothing (the download backlog). |
 | `SQL_REVIEW_STRICT=1` | Makes every known issue fail as an ordinary test, to see which open bugs remain. |
 
-## Benchmarks and the baseline
+## Benchmarks and the comparison with the base branch
 
-A time on a shared CI runner varies by up to 1.8× between runs, so no time is kept as it is. Each is divided by a
-reference measured in the same process, `JSONDecoder` decoding `Person`, and that ratio is what
-`Tests/Benchmarks.baseline.json` keeps. A memory figure is kept in bytes, as memory does not change with the runner's
-speed.
+CI gives each run a different machine. Two runs of one commit differed by up to 2.7× on single-row file saves and 2× on
+merges, so no time is comparable with a time from another run, and no baseline is committed. Instead, CI measures the
+base branch and this branch one after the other on one machine:
+
+1. The base branch's library is built with this branch's `Tests` folder.
+2. The base and this branch run in turn, twice each: base, this branch, base, this branch. Each run records into its
+   side's file with `BENCHMARK_RECORD`, which keeps every measurement's best.
+3. This branch's last run compares its best with the base's best, from `BENCHMARK_BASELINE=/tmp/base.json`.
+
+Each time is also divided by a reference measured in the same process, `JSONDecoder` decoding `Person`, which cancels
+the machine slowing down between the two runs. Memory figures are compared in bytes. If this branch's tests cannot
+build against the base library (an API the tests use changed), the base step leaves no file, and this branch's
+measurements print without a comparison.
 
 `Benchmark.check(_:nanoseconds:tolerance:)` and `Benchmark.check(_:bytes:tolerance:)` print one line per measurement:
 
@@ -41,18 +52,20 @@ speed.
 BENCHMARK Person JSONBDecoder: 1917 ns, 0.39× reference, baseline 0.38× reference, +3%
 ```
 
-In a release build a measurement worse than its baseline by more than its tolerance records an issue, so the run fails.
-A debug build prints and passes. A measurement much faster than its baseline says so, as a reminder to keep the gain by
-recording it. Tolerances are 25% unless the code names another: file writes 40%, the second fetch that builds an
-index 60%, scenarios 35%, SQLite statement memory 10%, and peak memory 200%.
+In a release build a measurement worse than the base by more than its tolerance records an issue, so the run fails. A
+debug build prints and passes. Unchanged code compared this way on a shared machine still moved single measurements
+by up to 63%, so tolerances catch large regressions only: 50% unless the code names another, file writes 80%, the
+second fetch that builds an index 100%, and SQLite statement memory, which is exact, 10%. A change of a few percent,
+such as an encoder 20% slower, needs a quiet machine and the printed numbers. To accept an intended cost, label the pull
+request `slower`: CI reruns and prints the regressions without failing.
 
-To accept a change in cost, record the baseline in the same pull request, preferably from the CI log of that pull
-request, since ratios differ a little between machines:
+The save memory benchmark has its own absolute limit and runs on this branch only.
+
+To compare two commits locally:
 
 ```sh
-BENCHMARK=1 BENCHMARK_RECORD=Tests/Benchmarks.baseline.json swift test -c release -Xswiftc -enable-testing --filter Benchmarks
-BENCHMARK=1 BENCHMARK_RECORD=Tests/Benchmarks.baseline.json swift test -c release -Xswiftc -enable-testing --filter Scenarios
-BENCHMARK_MEMORY=1 BENCHMARK_RECORD=Tests/Benchmarks.baseline.json swift test -c release -Xswiftc -enable-testing --filter streamingSaveMemory
+git stash; BENCHMARK=1 BENCHMARK_RECORD=/tmp/base.json swift test -c release -Xswiftc -enable-testing --filter Benchmarks; git stash pop
+BENCHMARK=1 BENCHMARK_BASELINE=/tmp/base.json swift test -c release -Xswiftc -enable-testing --filter Benchmarks
 ```
 
 ### Benchmarks (`Benchmarks/Benchmarks.swift`)
@@ -75,9 +88,9 @@ BENCHMARK_MEMORY=1 BENCHMARK_RECORD=Tests/Benchmarks.baseline.json swift test -c
 | --- | --- |
 | `MergeBenchmarks.swift` | A three-way merge per document: an edit, a reinsert, unknown fields, arrays of 10, 100 and 1,000 identified elements, nested containers, and resolving a mixed-schema server merge. |
 | `StatementMemoryBenchmarks.swift` | SQLite's statement memory (`SQLITE_DBSTATUS_STMT_USED`, in bytes) and the time per count, after 1, 16, 256 and 10,000 query shapes. Guards the statement cache bound. |
-| `SaveMemoryBenchmarks.swift` | `streamingSaveMemory`: 2,500 downloaded notes of 100 KiB (about 250 MB) staged in a context and saved to a file. The peak resident memory may grow by less than a tenth of the payload during the save, and its growth is also kept in the baseline. A save that buffers the page again fails. |
+| `SaveMemoryBenchmarks.swift` | `streamingSaveMemory`: 2,500 downloaded notes of 100 KiB (about 250 MB) staged in a context and saved to a file. The peak resident memory may grow by less than a tenth of the payload during the save, and its growth is printed. A save that buffers the page again fails. |
 | `BacklogBenchmarks.swift` | Experiment, behind `BENCHMARK_EXPERIMENTS=1`: a download backlog left unmerged. |
-| `Benchmarking.swift` | `Benchmark`: the reference, the baseline and the checks. |
+| `Benchmarking.swift` | `Benchmark`: the reference, recording, and the comparison. |
 
 ## Scenarios
 
@@ -87,8 +100,8 @@ injected writes from other devices or app versions, refusals) and one or more `T
 are what an app and its adapter do: `insert`, `edit`, `delete`, the drafting forms `draft`, `draftEdit`, `save`, and
 `sync`, `pull`, `push`, `upload`, `confirm`, `register`, `relaunch` (a file is closed and opened again).
 
-With `BENCHMARK=1`, each scenario is timed as a whole, fresh server and devices included, and checked against the
-baseline as `Scenario <name>`. A test with arguments keeps one entry per argument, as `Scenario <name> [seed 7]`.
+With `BENCHMARK=1`, each scenario is timed as a whole, fresh server and devices included, and compared with the
+base branch as `Scenario <name>`. A test with arguments keeps one entry per argument, as `Scenario <name> [seed 7]`.
 
 ### Creating
 - `aNoteCreatedOnOneDeviceReachesTheOther`

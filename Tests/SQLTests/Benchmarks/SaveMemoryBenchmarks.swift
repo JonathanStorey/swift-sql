@@ -32,7 +32,7 @@ func streamingSaveMemory() throws {
         #expect(try database.mainContext.fetchCount(Note.self) == count)
         #expect(try database.mainContext.fetch(Note.self, id: "\(count - 1)")?.body == body)
         #expect(growth < payload / 10, "A save of \(Int(payload) >> 20) MiB grew the peak by \(Int(growth) >> 20) MiB.")
-        // Peak memory moves in pages and allocator arenas, so its baseline only catches large changes.
+        // Peak memory moves in pages and allocator arenas, so a comparison only catches large changes.
         Benchmark.check("Save memory: peak growth saving 250 MB of drafts", bytes: max(growth, 1), tolerance: 2.0)
     }
 }
