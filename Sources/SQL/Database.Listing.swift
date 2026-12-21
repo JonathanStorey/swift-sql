@@ -76,7 +76,7 @@ extension Database.Connection {
 
         // The waiting index excludes blocked rows and edits already ready to upload.
         let sql: String = #"""
-            SELECT schema, modified, failure, ours, theirs, base, tag, id FROM container."\#(table)"
+            SELECT schema, modified, failure, ours, theirs, base, tag, upload, id FROM container."\#(table)"
             WHERE ours IS NOT NULL AND base IS NOT NULL AND failure IS NULL
             """#
         guard let waiting: OpaquePointer = try statement(ifTablesExist: sql) else { return }
@@ -85,7 +85,7 @@ extension Database.Connection {
             defer { sqlite3_reset(waiting) }
             var stepped: Int32 = sqlite3_step(waiting)
             while stepped == SQLITE_ROW {
-                rows.append(row(try rowID(waiting, 7), from: waiting))
+                rows.append(row(try rowID(waiting, 8), from: waiting))
                 stepped = sqlite3_step(waiting)
             }
             guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
@@ -263,57 +263,70 @@ extension Database.Connection {
 extension Database.Context {
     // MARK: Reading for a server
 
-    /// The rows waiting to upload, oldest change first, with the table each belongs to, read from the container's
-    /// last commit.
+    /// The rows to upload, oldest change first, with the table each belongs to, each with its ``Database/Row/upload``:
+    /// what to send, the key to send it under, and the tag the save must name.
     ///
     ///     let pending: [(type: String, row: Database.Row)] = try context.fetchPending(limit: 400)
     ///     for (type, row) in pending {
-    ///         // Upload `try row.json`, or a deletion when it is nil, with `row.tag` as the precondition.
+    ///         guard let upload: Database.Row.Upload = row.upload else { continue }
+    ///         // Send `try upload.json`, or a deletion when it is nil, under `upload.key`, naming `upload.expected`.
     ///     }
     ///
-    /// A row whose `theirs` is nil has no version on the server: it was created here, or restored here after the
-    /// server deleted it. Upload it as a new record. Its `tag`, if any, describes the server's deletion, not a
-    /// version to update.
+    /// An upload whose answer never came, as when the connection dropped or the app quit, is handed out again exactly
+    /// as it was, before any new one: the server answers a key it already saved with the tag it saved it as, so a
+    /// lost answer never saves a change twice, and a change made since waits for that answer to upload from it. Every
+    /// other row with a change of its own gets a new upload of its value now, kept in the container until its answer
+    /// is received with ``insert(uploaded:tag:type:)``, ``insert(failure:uploaded:type:)`` or
+    /// ``insert(conflicted:type:)``. Until then, a server version that arrives for that row waits beside it, unmerged,
+    /// since only the answer says whether that version already holds what was sent.
     ///
     /// `type` is a table name, as ``Database/tableName(for:)`` writes it, to fetch from one type; nil fetches from
     /// every type. `limit` caps the rows read from each table, and the whole result; nil, or a negative limit, reads
     /// them all.
     ///
-    /// This read skips failures and pending merges. If another connection downloads unregistered
-    /// records, register their types again before collecting uploads to settle that work.
+    /// This skips failures and pending merges. If another connection downloads unregistered records, register their
+    /// types again before collecting uploads to settle that work. Making new uploads writes the container, so this
+    /// waits on its writer.
     /// - Throws: A ``DatabaseError`` for a table name that is empty, holds a double quote, or begins with `sqlite_` or `_`,
     ///   or a database error.
     func fetchPending(type: String? = nil, limit: Int? = nil) throws -> [(type: String, row: Database.Row)] {
         try requireOpen()
         if let type { try validate(type) }
-        // Read through the container's file attached to the drafts, in one snapshot, as a list fetch reads: never
-        // waiting on the container's writer, so a sync's download on another thread goes on while it uploads.
-        return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> [(type: String, row: Database.Row)] in
-            try drafts.snapshot { (drafts: inout Database.Connection) throws -> [(type: String, row: Database.Row)] in
-                guard let handle: OpaquePointer = drafts.handle else { throw DatabaseError.closed }
-                // One table, or every table the container has created.
-                let tables: [String] = try type.map { (type: String) -> [String] in [type] } ?? drafts.tables(of: "container")
+        return try container.transaction { (connection: inout Database.Connection) throws -> [(type: String, row: Database.Row)] in
+            guard let handle: OpaquePointer = connection.handle else { throw DatabaseError.closed }
+            // One table, or every table the container has created.
+            let tables: [String] = try type.map { (type: String) -> [String] in [type] } ?? connection.tables()
 
-                // The partial index on `modified` holds exactly the rows with `ours`, already in order.
-                var found: [(type: String, row: Database.Row)] = []
-                for table: String in tables {
-                    let sql: String = #"SELECT schema, modified, failure, ours, theirs, base, tag, id FROM container."\#(table)" WHERE ours IS NOT NULL AND failure IS NULL AND base IS NULL ORDER BY modified LIMIT ?1"#
-                    guard let statement: OpaquePointer = try drafts.statement(ifTablesExist: sql) else { continue }
+            // Unanswered uploads, then rows with a change and none in flight, each through its partial index on
+            // `modified`.
+            var found: [(type: String, row: Database.Row)] = []
+            for table: String in tables {
+                let sending: String = #"SELECT schema, modified, failure, ours, theirs, base, tag, upload, id FROM main."\#(table)" WHERE upload IS NOT NULL ORDER BY modified LIMIT ?1"#
+                let ready: String = #"SELECT schema, modified, failure, ours, theirs, base, tag, upload, id FROM main."\#(table)" WHERE ours IS NOT NULL AND failure IS NULL AND base IS NULL AND upload IS NULL ORDER BY modified LIMIT ?1"#
+                for sql: String in [sending, ready] {
+                    guard let statement: OpaquePointer = try connection.statement(ifTablesExist: sql) else { break }
                     defer { sqlite3_reset(statement) }
                     // A negative limit is no limit.
                     let bound: Int32 = sqlite3_bind_int64(statement, 1, Int64(limit ?? -1))
                     guard bound == SQLITE_OK else { throw DatabaseError(code: bound, handle: handle) }
                     var stepped: Int32 = sqlite3_step(statement)
                     while stepped == SQLITE_ROW {
-                        found.append((type: table, row: row(try rowID(statement, 7), from: statement)))
+                        found.append((type: table, row: row(try rowID(statement, 8), from: statement)))
                         stepped = sqlite3_step(statement)
                     }
                     guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
                 }
-                if tables.count > 1 { found.sort { $0.row.modified < $1.row.modified } }
-                if let limit, limit >= 0, found.count > limit { found.removeLast(found.count - limit) }
-                return found
             }
+            // Unanswered uploads first, then by change; only those handed out get a new upload.
+            found.sort { ($0.row.upload == nil ? 1 : 0, $0.row.modified) < ($1.row.upload == nil ? 1 : 0, $1.row.modified) }
+            if let limit, limit >= 0, found.count > limit { found.removeLast(found.count - limit) }
+            for index: Int in found.indices where found[index].row.upload == nil {
+                guard let ours: Data = found[index].row.ours else { continue }
+                let row: Database.Row = found[index].row
+                found[index].row.upload = Database.Row.Upload(key: UUID(), tag: row.tag, creates: row.theirs == nil, sent: ours)
+                try connection.insert(found[index].row, into: found[index].type)
+            }
+            return found
         }
     }
 

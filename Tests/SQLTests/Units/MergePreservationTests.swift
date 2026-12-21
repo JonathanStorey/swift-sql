@@ -158,7 +158,7 @@ import Versioning
         let before = try #require(try phone.row("n1"))
         try phone.insert(try #require(try phone.note("n1")))
         #expect(try phone.row("n1") == before)
-        #expect(try phone.pending().isEmpty)
+        #expect(try phone.waiting().isEmpty)
     }
 
     @Test func equalIndependentLocalIncrementsStillMerge() throws {

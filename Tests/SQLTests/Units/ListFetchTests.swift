@@ -550,7 +550,7 @@ extension ListFetchTests {
         }
         let filter = " WHERE type='index' AND tbl_name='Note' AND sql IS NOT NULL ORDER BY name"
         #expect(try strings("SELECT name FROM main.sqlite_schema" + filter).isEmpty)
-        #expect(try strings("SELECT name FROM container.sqlite_schema" + filter) == ["Note.ready", "Note.waiting"])
+        #expect(try strings("SELECT name FROM container.sqlite_schema" + filter) == ["Note.ready", "Note.sending", "Note.waiting"])
         let plan = "EXPLAIN QUERY PLAN SELECT * FROM container.Note WHERE ours IS NOT NULL AND failure IS NULL AND "
         let ready = try strings(plan + "base IS NULL ORDER BY modified LIMIT 400", column: 3).joined()
         let waiting = try strings(plan + "base IS NOT NULL", column: 3).joined()

@@ -40,7 +40,7 @@ struct Note: Codable, Equatable, Identifiable, Sendable {
 ///
 /// It behaves as a real service does: each record has a version, and its tag names it; a save is accepted only when
 /// it names the live version, or none for a new record, so a device that missed a change must fetch and merge it
-/// first; and the feed hands each device every change since its token, its own uploads included. A deleted record
+/// first; a save sent again under a key it already saved is answered as before; and the feed hands each device every change since its token, its own uploads included. A deleted record
 /// stays in the feed, with no JSON, so devices hear of it. Tests can also write as another device or app version
 /// would, with ``write(_:id:type:)``, and refuse a save with ``refuseNextSave(of:with:type:)``.
 final class TestServer: Sendable {
@@ -82,6 +82,8 @@ final class TestServer: Sendable {
         var refusals: [Key: Database.Failure] = [:]
         /// How many saves the server accepted, so a scenario can tell that a sync sent nothing.
         var saves: Int = 0
+        /// The tag of the version each accepted save's key made, so a save sent again is answered as it was.
+        var saved: [UUID: Data] = [:]
     }
 
     let state: Mutex<State> = Mutex(State())
@@ -105,9 +107,11 @@ final class TestServer: Sendable {
     }
 
     /// Saves `json`, or deletes the record for nil, when `tag` names its live version, or is nil for a record the
-    /// server does not have or has deleted.
-    func save(type: String, id: Database.Row.ID, json: String?, expecting tag: Data?) -> Response {
+    /// server does not have or has deleted. A save under a `key` already saved is answered with the tag that save
+    /// made, saving nothing again, as a service keeps an idempotency key.
+    func save(type: String, id: Database.Row.ID, json: String?, expecting tag: Data?, key upload: UUID) -> Response {
         state.withLock { (state: inout State) -> Response in
+            if let saved: Data = state.saved[upload] { return .saved(tag: saved) }
             let key: Key = Key(type: type, id: id)
             if let failure: Database.Failure = state.refusals.removeValue(forKey: key) { return .refused(failure) }
             let current: Record? = state.records[key]
@@ -118,6 +122,7 @@ final class TestServer: Sendable {
             state.saves += 1
             let version: Int = (current?.version ?? 0) + 1
             state.records[key] = Record(json: json, version: version, sequence: state.sequence)
+            state.saved[upload] = TestServer.tag(version)
             return .saved(tag: TestServer.tag(version))
         }
     }

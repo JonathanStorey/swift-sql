@@ -88,7 +88,7 @@ extension Scenarios {
             #expect(try phone.note("a19")?.title == "App 19")
             try phone.push()
             #expect(server.noteIDs.count == 1_021)
-            #expect(try phone.pending().isEmpty)
+            #expect(try phone.waiting().isEmpty)
         }
 
         @Test func aDraftMadeDuringASyncKeepsTheSyncsChangesOnSave() throws {

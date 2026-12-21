@@ -49,7 +49,7 @@ extension Scenarios {
                 // The mac sends without fetching first: its version is stale, so the server turns it away.
                 let refused: [TestDevice.Upload] = try mac.upload()
                 try mac.confirm(refused)
-                #expect(try mac.pending().count == 1)
+                #expect(try mac.waiting().count == 1)
                 #expect(try server.note("n1")?.body == "Body")
                 try mac.sync()
                 try phone.sync()
@@ -71,7 +71,7 @@ extension Scenarios {
                 #expect(try phone.row("n1") == before)
                 #expect(try phone.note("n1")?.likes.rawValue == 2)
                 #expect(try server.note("n1")?.likes.rawValue == 2)
-                #expect(try phone.pending().isEmpty)
+                #expect(try phone.waiting().isEmpty)
             }
         }
 
@@ -100,12 +100,12 @@ extension Scenarios {
                 _ = try phone.upload()
                 #expect(try server.note("n1")?.title == "Sent")
                 #expect(try server.note("n2")?.title == "New")
-                #expect(try phone.pending().count == 2)
+                #expect(try phone.waiting().count == 2)
                 let saves: Int = server.saves
                 // The next pull brings them back as the server's versions, which are what the phone holds.
                 try phone.sync()
                 #expect(server.saves == saves)
-                #expect(try phone.pending().isEmpty)
+                #expect(try phone.waiting().isEmpty)
                 #expect(try phone.row("n1")?.tag == TestServer.tag(2))
                 #expect(try phone.row("n2")?.tag == TestServer.tag(1))
                 try mac.sync()
@@ -135,7 +135,7 @@ extension Scenarios {
                     var uploads: [TestDevice.Upload] = []
                     for (type, row) in batch {
                         sent.append(row.id)
-                        uploads.append((type: type, row: row, response: server.save(type: type, id: row.id, json: try row.json, expecting: nil)))
+                        uploads.append((type: type, row: row, response: server.save(type: type, id: row.id, json: try row.json, expecting: nil, key: try #require(row.upload).key)))
                     }
                     try phone.confirm(uploads)
                 }
@@ -143,7 +143,7 @@ extension Scenarios {
                 #expect(sent.count == 6)
                 #expect(server.noteIDs.count == 5)
                 #expect(server.json("c1", type: Database.tableName(for: Chore.self)) != nil)
-                #expect(try phone.pending().isEmpty)
+                #expect(try phone.waiting().isEmpty)
             }
         }
 
@@ -155,7 +155,7 @@ extension Scenarios {
                 try phone.insert(Note(id: "n1", title: "Title", body: String(repeating: "Long ", count: 100)))
                 try phone.sync()
                 #expect(try phone.row("n1")?.failure == .recordTooLarge)
-                #expect(try phone.pending().isEmpty)
+                #expect(try phone.waiting().isEmpty)
                 // Saving the same note again changes nothing, so the refusal stands.
                 try phone.insert(try #require(try phone.note("n1")))
                 #expect(try phone.row("n1")?.failure == .recordTooLarge)
@@ -182,11 +182,11 @@ extension Scenarios {
                 let row: Database.Row = try #require(try phone.row("n1"))
                 #expect(row.tag == tag)
                 #expect(row.theirs == inFlight.first?.row.value)
-                #expect(try phone.pending().count == 1)
+                #expect(try phone.waiting().count == 1)
                 try phone.sync()
                 #expect(try server.note("n1")?.title == "Sent")
                 #expect(try server.note("n1")?.body == "Later")
-                #expect(try phone.pending().isEmpty)
+                #expect(try phone.waiting().isEmpty)
             }
         }
 
@@ -199,11 +199,11 @@ extension Scenarios {
                 try phone.confirm(inFlight)
                 let saves: Int = server.saves
                 try phone.confirm(inFlight)
-                #expect(try phone.pending().isEmpty)
+                #expect(try phone.waiting().isEmpty)
                 try phone.edit(note: "n1") { $0.likes.rawValue += 1 }
                 try phone.confirm(inFlight)
                 #expect(try phone.note("n1")?.likes.rawValue == 2)
-                #expect(try phone.pending().count == 1)
+                #expect(try phone.waiting().count == 1)
                 try phone.sync()
                 #expect(try server.note("n1")?.likes.rawValue == 2)
                 #expect(server.saves == saves + 1)
@@ -218,7 +218,7 @@ extension Scenarios {
                 try phone.edit(note: "n1") { $0.title = " Sent " }
                 let pending: (type: String, row: Database.Row) = try #require(try phone.pending().first)
                 let response: TestServer.Response = server.save(type: pending.type, id: pending.row.id,
-                    json: #"{"id":"n1","title":"Sent","body":"Body","likes":0}"#, expecting: pending.row.tag)
+                    json: #"{"id":"n1","title":"Sent","body":"Body","likes":0}"#, expecting: pending.row.upload?.expected, key: try #require(pending.row.upload).key)
                 try phone.edit(note: "n1") { $0.body = "Later" }
                 try phone.confirm([(type: pending.type, row: pending.row, response: response)])
                 try phone.pull()
@@ -242,13 +242,13 @@ extension Scenarios {
                     _ = try phone.upload()
                     try phone.relaunch()
                     try phone.register()
-                    #expect(try phone.pending().count == 1)
+                    #expect(try phone.waiting().count == 1)
                     let saves: Int = server.saves
                     try phone.sync()
                     #expect(try server.note("n1")?.likes.rawValue == 1)
                     #expect(try phone.note("n1")?.likes.rawValue == 1)
                     #expect(server.saves == saves)
-                    #expect(try phone.pending().isEmpty)
+                    #expect(try phone.waiting().isEmpty)
                 }
             }
         }
@@ -265,7 +265,7 @@ extension Scenarios {
                 try phone.inbox.save()
                 #expect(try phone.note("n1")?.title == "Latest")
                 #expect(try phone.inbox.fetchToken() == TestServer.tag(2))
-                #expect(try phone.pending().isEmpty)
+                #expect(try phone.waiting().isEmpty)
             }
         }
     
@@ -337,23 +337,118 @@ extension Scenarios {
             }
         }
 
-        /// SYNC-009, fixed: two answers arrive in reverse order. The older one does not rewind the row.
+        /// SYNC-009, fixed: the app edits again while an upload is in flight, and the next push sends that upload
+        /// again, as its answer never came. Both answers arrive, the repeated one first; the first changes nothing,
+        /// and the newer edit uploads next.
         @Test func answersArrivingInReverseKeepTheLastAcceptedVersion() throws {
             try Scenarios.play {
-                let (_, phone, _): (TestServer, TestDevice, TestDevice) = try Editing.synced()
+                let (server, phone, _): (TestServer, TestDevice, TestDevice) = try Editing.synced()
                 try phone.edit(note: "n1") { $0.title = "First" }
                 let first: [TestDevice.Upload] = try phone.upload()
                 try phone.pull()
-                try #require(try phone.pending().isEmpty)
                 try phone.edit(note: "n1") { $0.title = "Second" }
                 let second: [TestDevice.Upload] = try phone.upload()
+                #expect(second.map { $0.row.upload?.key } == first.map { $0.row.upload?.key })
                 try phone.confirm(second)
                 let latest: Database.Row = try #require(try phone.row("n1"))
                 try phone.confirm(first)
-                // Checked before another pull could hide the rewind.
-                let row: Database.Row = try #require(try phone.row("n1"))
-                #expect([row.tag, row.theirs] == [latest.tag, latest.theirs])
-                #expect(try phone.pending().isEmpty)
+                #expect(try phone.row("n1") == latest)
+                try phone.sync()
+                #expect(try server.note("n1")?.title == "Second")
+                #expect(try phone.waiting().isEmpty)
+            }
+        }
+
+        /// SYNC-001, fixed: both devices add one like to the same count. The second device's equal change is not
+        /// taken for an echo of its own upload, which only an answer confirms, so both count.
+        @Test func equalLikesOnTwoDevicesBothCount() throws {
+            try Scenarios.play {
+                let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try Editing.synced()
+                try phone.edit(note: "n1") { $0.likes.rawValue += 1 }
+                try mac.edit(note: "n1") { $0.likes.rawValue += 1 }
+                try phone.sync()
+                try mac.sync()
+                try phone.sync()
+                #expect(try server.note("n1")?.likes.rawValue == 2)
+                #expect(try phone.note("n1")?.likes.rawValue == 2)
+            }
+        }
+
+        /// SYNC-002, fixed: the server saves a like but its answer is lost, and another like is made here. The next
+        /// push sends the lost upload again under its key, the server answers as it did, and only the new like
+        /// follows.
+        @Test func aLikeAfterALostAnswerCountsOnce() throws {
+            try Scenarios.play {
+                let (server, phone, _): (TestServer, TestDevice, TestDevice) = try Editing.synced()
+                try phone.edit(note: "n1") { $0.likes.rawValue += 1 }
+                _ = try phone.upload()
+                try phone.edit(note: "n1") { $0.likes.rawValue += 1 }
+                let saves: Int = server.saves
+                try phone.sync()
+                #expect(try server.note("n1")?.likes.rawValue == 2)
+                #expect(server.saves == saves + 1)
+            }
+        }
+
+        /// SYNC-010, fixed: SYNC-002 across a relaunch from the file, which keeps the upload in flight.
+        @Test func aLikeAfterALostAnswerAndARelaunchCountsOnce() throws {
+            try Scenarios.play(iterations: 10) {
+                try Scenarios.onFile { (url: URL) throws -> Void in
+                    let server: TestServer = TestServer()
+                    let phone: TestDevice = try TestDevice(server, at: url)
+                    try phone.insert(Note(id: "n1", title: "Title", body: "Body"))
+                    try phone.sync()
+                    try phone.edit(note: "n1") { $0.likes.rawValue += 1 }
+                    _ = try phone.upload()
+                    try phone.relaunch()
+                    try phone.register()
+                    try phone.edit(note: "n1") { $0.likes.rawValue += 1 }
+                    try phone.sync()
+                    let likes: Int? = try server.note("n1")?.likes.rawValue
+                    #expect(try phone.note("n1")?.likes.rawValue == likes)
+                    #expect(likes == 2)
+                }
+            }
+        }
+
+        /// The answer to a like is lost, and another device builds on the saved like before this one hears: the pull
+        /// brings only that newer version, which already holds the lost like. It waits beside this device's next
+        /// like until the upload is sent again and answered, then merges from what was sent, so no like counts twice.
+        @Test func aNewerVersionOverALostAnswerMergesFromWhatWasSent() throws {
+            try Scenarios.play {
+                let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try Editing.synced()
+                try phone.edit(note: "n1") { $0.likes.rawValue += 1 }
+                _ = try phone.upload()
+                try mac.sync()
+                try mac.edit(note: "n1") { $0.likes.rawValue += 1 }
+                try mac.sync()
+                try phone.edit(note: "n1") { $0.likes.rawValue += 1 }
+                try phone.pull()
+                #expect(try phone.row("n1")?.upload != nil)
+                #expect(try phone.note("n1")?.likes.rawValue == 2)
+                try phone.sync()
+                try mac.sync()
+                #expect(try server.note("n1")?.likes.rawValue == 3)
+                #expect(try phone.note("n1")?.likes.rawValue == 3)
+                #expect(try mac.note("n1")?.likes.rawValue == 3)
+            }
+        }
+
+        /// An upload meets a conflict, and a pull brings the newer version before the answer is received. The version
+        /// waits until the answer, then merges from the version before it, as the server never took what was sent.
+        @Test func aConflictAnsweredAfterAPullMergesWithThatVersion() throws {
+            try Scenarios.play {
+                let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try Editing.synced()
+                try mac.edit(note: "n1") { $0.title = "Mac's title" }
+                try mac.sync()
+                try phone.edit(note: "n1") { $0.likes.rawValue += 1 }
+                let conflicted: [TestDevice.Upload] = try phone.upload()
+                try phone.pull()
+                try phone.confirm(conflicted)
+                try phone.sync()
+                let merged: Note = Note(id: "n1", title: "Mac's title", body: "Body", likes: 1)
+                #expect(try server.note("n1") == merged)
+                #expect(try phone.note("n1") == merged)
             }
         }
     }

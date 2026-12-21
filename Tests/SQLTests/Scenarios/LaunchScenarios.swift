@@ -16,7 +16,7 @@ extension Scenarios {
                 try phone.pull()
                 #expect(try phone.row("n1")?.needsMerge == true)
                 // A row waiting to merge is not sent: what it would send is not settled yet.
-                #expect(try phone.pending().isEmpty)
+                #expect(try phone.waiting().isEmpty)
                 try phone.register()
                 try phone.push()
                 try mac.sync()
@@ -65,7 +65,7 @@ extension Scenarios {
                 #expect(listed.count == 10)
                 #expect(try phone.notes() == listed)
                 #expect(try phone.inbox.fetchToken() == TestServer.tag(10))
-                #expect(try phone.pending().isEmpty)
+                #expect(try phone.waiting().isEmpty)
                 // The token holds: the next pull brings only what changed since.
                 server.write(#"{"id":"n0","title":"From the mac","body":"","likes":0}"#, id: "n0")
                 #expect(server.changes(since: 10).changes.count == 1)
@@ -73,7 +73,7 @@ extension Scenarios {
                 #expect(try phone.note("n0")?.title == "From the mac")
                 #expect(try phone.inbox.fetchToken() == TestServer.tag(11))
                 try phone.sync()
-                #expect(try phone.pending().isEmpty)
+                #expect(try phone.waiting().isEmpty)
             }
         }
 

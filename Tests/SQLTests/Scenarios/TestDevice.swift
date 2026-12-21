@@ -98,38 +98,63 @@ final class TestDevice: Sendable {
         }
     }
 
-    /// Sends every pending row, then records the server's answers.
+    /// Sends every upload, then records the server's answers, and sends again while an answer saved something and
+    /// a change still waits: a change made while an upload whose answer was lost was in flight uploads only once
+    /// that upload is sent again and answered, as an adapter's loop over its pending uploads sends it.
     func push() throws {
-        try confirm(try upload())
+        for _ in 0..<4 {
+            let uploads: [Upload] = try upload()
+            try confirm(uploads)
+            let saved: Bool = uploads.contains { (upload: Upload) -> Bool in
+                if case .saved = upload.response { return true } else { return false }
+            }
+            guard saved, try !waiting().isEmpty else { return }
+        }
     }
 
     /// Sends every pending row to the server, and returns the answers without recording them: the upload in flight.
     func upload() throws -> [Upload] {
         var uploads: [Upload] = []
         for (type, row) in try pending() {
-            // A row with no server version is a new record, whatever its tag names, such as a server's deletion.
-            let expected: Data? = row.theirs == nil ? nil : row.tag
-            uploads.append((type: type, row: row, response: server.save(type: type, id: row.id, json: try row.json, expecting: expected)))
+            guard let upload: Database.Row.Upload = row.upload else { continue }
+            let response: TestServer.Response = server.save(type: type, id: row.id, json: try upload.json, expecting: upload.expected, key: upload.key)
+            uploads.append((type: type, row: row, response: response))
         }
         return uploads
     }
 
     /// Records the server's answers to `uploads`: a saved row is in sync, a refused one is stamped, and one that met
-    /// a conflict waits for the next pull to bring the server's version to merge with.
+    /// a conflict waits for the next pull to bring the server's version to merge with. Answering an upload makes it
+    /// no longer in flight, so its next send is a new upload.
     func confirm(_ uploads: [Upload]) throws {
         for upload: Upload in uploads {
             switch upload.response {
             case .saved(let tag): try inbox.insert(uploaded: upload.row, tag: tag, type: upload.type)
             case .refused(let failure): try inbox.insert(failure: failure, uploaded: upload.row, type: upload.type)
-            case .conflict: break
+            case .conflict: try inbox.insert(conflicted: upload.row, type: upload.type)
             }
         }
         try inbox.save()
     }
 
-    /// The rows waiting to upload, oldest change first.
+    /// The uploads to send, unanswered ones first, then oldest change first.
     func pending() throws -> [(type: String, row: Database.Row)] {
         try inbox.fetchPending()
+    }
+
+    /// The rows the next push would send, read without handing out an upload: every unanswered upload, and every
+    /// change of its own with no failure and no merge waiting.
+    func waiting() throws -> [(type: String, row: Database.Row)] {
+        try database.connection.withLock { (connection: inout Database.Connection) throws -> [(type: String, row: Database.Row)] in
+            var waiting: [(type: String, row: Database.Row)] = []
+            for table: String in try connection.tables() {
+                for row: Database.Row in try connection.fetch(in: table)
+                where row.upload != nil || (row.ours != nil && row.failure == nil && row.base == nil) {
+                    waiting.append((type: table, row: row))
+                }
+            }
+            return waiting
+        }
     }
 
     /// Forgets the change token, so the next pull receives every change again, as after a token the server expired.

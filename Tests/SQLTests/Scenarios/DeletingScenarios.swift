@@ -29,7 +29,7 @@ extension Scenarios {
                 try mac.sync()
                 #expect(server.saves == before + 1)
                 #expect(try mac.row("n1") == nil)
-                #expect(try mac.pending().isEmpty)
+                #expect(try mac.waiting().isEmpty)
             }
         }
 
@@ -43,7 +43,7 @@ extension Scenarios {
                 // The edit is kept and still reads, but waits: the row says why, and nothing is sent.
                 #expect(try mac.note("n1")?.title == "Mac")
                 #expect(try mac.row("n1")?.failure == .deletedOnServer)
-                #expect(try mac.pending().isEmpty)
+                #expect(try mac.waiting().isEmpty)
                 #expect(server.json("n1") == nil)
 
                 // The app restores it by saving it again, unchanged: it goes back as a new record.
@@ -67,7 +67,7 @@ extension Scenarios {
                 try mac.delete(note: "n1")
                 try mac.sync()
                 #expect(try mac.note("n1") == nil)
-                #expect(try mac.pending().isEmpty)
+                #expect(try mac.waiting().isEmpty)
                 #expect(server.json("n1") == nil)
             }
         }
@@ -82,7 +82,7 @@ extension Scenarios {
                 // The deletion is kept, but waits: the server's edit is not lost to it unseen.
                 #expect(try phone.note("n1") == nil)
                 #expect(try phone.row("n1")?.failure == .localMergeConflict)
-                #expect(try phone.pending().isEmpty)
+                #expect(try phone.waiting().isEmpty)
                 #expect(try server.note("n1")?.title == "Mac")
 
                 // The app deletes again, so the deletion wins over the edit.
@@ -107,7 +107,7 @@ extension Scenarios {
                 try phone.insert(theirs)
                 try phone.sync()
                 #expect(try phone.note("n1")?.title == "Mac")
-                #expect(try phone.pending().isEmpty)
+                #expect(try phone.waiting().isEmpty)
                 #expect(try phone.row("n1")?.failure == nil)
                 #expect(try server.note("n1")?.title == "Mac")
             }
@@ -123,7 +123,7 @@ extension Scenarios {
                 try mac.sync()
                 #expect(try server.note("n1")?.title == "Again")
                 #expect(try mac.note("n1")?.title == "Again")
-                #expect(try mac.pending().isEmpty)
+                #expect(try mac.waiting().isEmpty)
             }
         }
 

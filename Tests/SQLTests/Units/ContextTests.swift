@@ -135,26 +135,34 @@ import Versioning
 
     @Test func confirmationsAndRefusalsAreDraftsUntilSaved() throws {
         let database: Database = try Database()
-        let note: Note = Note(id: "n1", title: "Title")
-        database.mainContext.insert(note)
+        database.mainContext.insert(Note(id: "n1", title: "Title"))
         try database.mainContext.save()
-        let pending: Database.Row = try #require(try database.fetch(id: .string("n1"), in: "Note"))
+        let pending: Database.Row = try #require(try database.mainContext.fetchPending().first?.row)
+        #expect(try database.fetch(id: .string("n1"), in: "Note")?.upload == pending.upload)
 
         let refusing: Database.Context = Database.Context(database)
         try refusing.insert(failure: .recordTooLarge, uploaded: pending, type: "Note")
         #expect(try database.fetch(id: .string("n1"), in: "Note")?.failure == nil)
         try refusing.save()
         #expect(try database.fetch(id: .string("n1"), in: "Note")?.failure == .recordTooLarge)
+        #expect(try database.mainContext.failure(of: Note.self, id: "n1") == .recordTooLarge)
 
+        // The app's answer to the refusal, a smaller value, is a new upload.
+        database.mainContext.insert(Note(id: "n1", title: "Short"))
+        try database.mainContext.save()
+        #expect(try database.mainContext.failure(of: Note.self, id: "n1") == nil)
+        let next: Database.Row = try #require(try database.mainContext.fetchPending().first?.row)
+        #expect(next.upload?.key != pending.upload?.key)
         let confirming: Database.Context = Database.Context(database)
-        try confirming.insert(uploaded: pending, tag: Data([1]), type: "Note")
-        #expect(try confirming.drafts.fetch(id: .string("n1"), in: "Note")?.ours == pending.ours)
+        try confirming.insert(uploaded: next, tag: Data([1]), type: "Note")
+        #expect(try confirming.drafts.fetch(id: .string("n1"), in: "Note")?.upload == next.upload)
         try confirming.save()
         let stored: Database.Row = try #require(try database.fetch(id: .string("n1"), in: "Note"))
         #expect(stored.ours == nil)
-        #expect(stored.theirs == pending.ours)
+        #expect(stored.theirs == next.upload?.sent)
         #expect(stored.tag == Data([1]))
         #expect(stored.failure == nil)
+        #expect(stored.upload == nil)
     }
 
     @Test func rollbackDropsEveryDraftAndToken() throws {
@@ -171,21 +179,6 @@ import Versioning
         try context.insert(json: #"{"id":"n2","title":"Next","body":"","likes":0}"#, id: .string("n2"), tag: Data([2]), type: "Note")
         try context.save()
         #expect(try database.fetch(id: .string("n2"), in: "Note") != nil)
-    }
-
-    @Test func aRefusalIsStampedOnAWaitingChange() throws {
-        let database: Database = try Database()
-        let context: Database.Context = Database.Context(database)
-        let json: String = #"{"id":"n1","title":"Title","body":"","likes":0}"#
-        try context.insert(json: json, id: .string("n1"), tag: Data([1]), type: "Note")
-        // The refusal of an upload of the same value, as the row holds when the answer is saved.
-        let sent: Database.Row = Database.Row(id: .string("n1"), schema: nil, modified: Date(), theirs: try JSONBEncoder().encode(parsing: json))
-        try context.insert(failure: .recordTooLarge, uploaded: sent, type: "Note")
-        let draft: Database.Row = try #require(try context.drafts.fetch(id: .string("n1"), in: "Note"))
-        #expect(draft.tag == Data([1]))
-        #expect(draft.failure == .recordTooLarge)
-        try context.save()
-        #expect(try database.fetch(id: .string("n1"), in: "Note")?.failure == .recordTooLarge)
     }
 
     // MARK: The app's drafts

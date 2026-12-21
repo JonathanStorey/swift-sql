@@ -24,7 +24,7 @@ extension Scenarios {
                 try mac.sync()
                 #expect(try mac.note("n1")?.title == "Edited")
                 #expect(try server.note("n1")?.title == "Edited")
-                #expect(try mac.pending().isEmpty)
+                #expect(try mac.waiting().isEmpty)
             }
         }
 
@@ -106,7 +106,7 @@ extension Scenarios {
                 // Created as version 1, then edited ten times.
                 #expect(try mac.row("n1")?.tag == TestServer.tag(11))
                 #expect(try server.note("n1")?.title == "Version 10")
-                #expect(try mac.pending().isEmpty)
+                #expect(try mac.waiting().isEmpty)
             }
         }
 

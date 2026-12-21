@@ -89,7 +89,7 @@ extension Scenarios {
                 phone.database.mainContext.insert(Chore(id: "c2", task: "Dust"))
                 // The edit's save saves the chores with it, in one transaction.
                 try phone.edit(note: "n1") { $0.title = "With chores" }
-                #expect(Set(try phone.pending().map(\.type)) == [TestServer.table, chores])
+                #expect(Set(try phone.waiting().map(\.type)) == [TestServer.table, chores])
                 try phone.sync()
                 try mac.sync()
                 #expect(server.json("c1", type: chores) != nil)
@@ -103,8 +103,8 @@ extension Scenarios {
                 let left: [Chore] = try phone.database.mainContext.fetch(Chore.self, where: #Predicate<Chore> { $0.done == false })
                 #expect(left == [Chore(id: "c2", task: "Dust")])
                 #expect(try phone.database.mainContext.fetchCount(Chore.self) == 2)
-                #expect(try phone.pending().isEmpty)
-                #expect(try mac.pending().isEmpty)
+                #expect(try phone.waiting().isEmpty)
+                #expect(try mac.waiting().isEmpty)
             }
         }
     }

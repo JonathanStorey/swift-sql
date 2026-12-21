@@ -321,9 +321,9 @@ struct Benchmarks {
                 for (_, row) in pending { texts.append(try row.json) }
             }) / Double(count))
             var uploads: [TestDevice.Upload] = []
-            times.append(microseconds(clock.measure {
+            times.append(microseconds(try clock.measure {
                 for (index, (type, row)) in pending.enumerated() {
-                    uploads.append((type: type, row: row, response: server.save(type: type, id: row.id, json: texts[index], expecting: nil)))
+                    uploads.append((type: type, row: row, response: server.save(type: type, id: row.id, json: texts[index], expecting: nil, key: try #require(row.upload).key)))
                 }
             }) / Double(count))
             times.append(microseconds(try clock.measure { try phone.confirm(uploads) }) / Double(count))

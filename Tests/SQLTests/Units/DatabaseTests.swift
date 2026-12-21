@@ -201,6 +201,53 @@ import Versioning
         #expect(FileManager.default.fileExists(atPath: url.path(percentEncoded: false)))
     }
 
+    /// A file whose tables were made before uploads were kept in flight gains their column and index at open, and
+    /// its rows read and upload as before.
+    @Test func aTableFromBeforeUploadsGainsItsColumn() throws {
+        let url: URL = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).sqlite")
+        defer { try? FileManager.default.removeItem(at: url) }
+        var handle: OpaquePointer? = nil
+        try #require(sqlite3_open(url.path(percentEncoded: false), &handle) == SQLITE_OK)
+        let older: String = #"""
+            CREATE TABLE "Note" (id ANY PRIMARY KEY NOT NULL, schema BLOB, modified INTEGER NOT NULL,
+                failure TEXT, ours BLOB, theirs BLOB, base BLOB, tag BLOB) STRICT;
+            CREATE INDEX "Note.ready" ON "Note" (modified) WHERE ours IS NOT NULL AND base IS NULL AND failure IS NULL;
+            """#
+        try #require(sqlite3_exec(handle, older, nil, nil, nil) == SQLITE_OK)
+        sqlite3_close(handle)
+
+        let database: Database = try Database(at: url)
+        database.mainContext.insert(Note(id: "n1", title: "Title"))
+        try database.mainContext.save()
+        let pending: Database.Row = try #require(try database.mainContext.fetchPending().first?.row)
+        #expect(try database.fetch(id: .string("n1"), in: "Note")?.upload == pending.upload)
+        let indexes: [String] = try database.connection.withLock { (connection: inout Database.Connection) throws -> [String] in
+            let statement: OpaquePointer = try connection.statement(#"SELECT name FROM sqlite_schema WHERE type = 'index' AND tbl_name = 'Note' AND sql IS NOT NULL ORDER BY name"#)
+            defer { sqlite3_reset(statement) }
+            var names: [String] = []
+            while sqlite3_step(statement) == SQLITE_ROW { names.append(String(cString: sqlite3_column_text(statement, 0))) }
+            return names
+        }
+        #expect(indexes == ["Note.ready", "Note.sending"])
+        try database.close()
+    }
+
+    /// An upload keeps its key, tag and what it sent through the column that holds it, with or without a tag.
+    @Test func anUploadReadsBackAsItWasWritten() {
+        let sent: Data = Data([0x0C, 0x61])
+        let uploads: [Database.Row.Upload] = [
+            Database.Row.Upload(key: UUID(), tag: Data("7".utf8), creates: false, sent: sent),
+            Database.Row.Upload(key: UUID(), tag: nil, creates: true, sent: Database.Row.tombstone),
+            Database.Row.Upload(key: UUID(), tag: Data(), creates: true, sent: sent),
+        ]
+        for upload: Database.Row.Upload in uploads {
+            #expect(Database.Row.Upload(upload.data) == upload)
+        }
+        #expect(uploads[0].expected == Data("7".utf8))
+        #expect(uploads[2].expected == nil)
+        #expect(Database.Row.Upload(Data(count: 20)) == nil)
+    }
+
     @Test func pathWithSpaces() throws {
         let url: URL = FileManager.default.temporaryDirectory.appending(path: "My Store \(UUID().uuidString).sqlite")
         defer { try? FileManager.default.removeItem(at: url) }

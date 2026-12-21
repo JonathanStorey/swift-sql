@@ -140,6 +140,18 @@ public final class Database: Sendable {
                 #endif
                 sqlite3_exec(handle, "\(collations); PRAGMA user_version = \(Database.collationVersion)", nil, nil, nil)
             }
+            // A table made before uploads were kept in flight gets their column and index.
+            var older: [String] = []
+            let sql: String = #"SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite\_%' ESCAPE '\' AND name NOT LIKE '\_%' ESCAPE '\' AND sql NOT LIKE '%upload BLOB%'"#
+            if sqlite3_prepare_v2(handle, sql, -1, &statement, nil) == SQLITE_OK {
+                while sqlite3_step(statement) == SQLITE_ROW {
+                    if let name: UnsafePointer<UInt8> = sqlite3_column_text(statement, 0) { older.append(String(cString: name)) }
+                }
+            }
+            sqlite3_finalize(statement)
+            for table: String in older where tuned == SQLITE_OK {
+                tuned = sqlite3_exec(handle, #"ALTER TABLE "\#(table)" ADD COLUMN upload BLOB; CREATE INDEX IF NOT EXISTS "\#(table).sending" ON "\#(table)" (modified) WHERE upload IS NOT NULL"#, nil, nil, nil)
+            }
         }
         guard tuned == SQLITE_OK else {
             let message: String = String(cString: sqlite3_errmsg(handle))

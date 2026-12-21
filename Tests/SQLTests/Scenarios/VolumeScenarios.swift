@@ -22,7 +22,7 @@ extension Scenarios {
                     try phone.sync()
                     try mac.sync()
                     #expect(server.changes(since: 0).changes.count == AtVolume.count)
-                    #expect(try phone.pending().isEmpty)
+                    #expect(try phone.waiting().isEmpty)
                     #expect(try mac.notes().count == AtVolume.count)
                     #expect(try mac.note("n999") == Note(id: "n999", title: "Note 999", body: "Written on the phone"))
                 }
@@ -67,7 +67,7 @@ extension Scenarios {
                     try phone.sync()
                     try mac.sync()
                     #expect(try mac.note("n999") == Note(id: "n999", title: "Phone's note 999", body: "Mac's body"))
-                    #expect(try phone.pending().isEmpty)
+                    #expect(try phone.waiting().isEmpty)
                 }
             }
         }

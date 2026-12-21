@@ -350,7 +350,10 @@ import Versioning
 
     @Test func aNewServerVersionClearsAFailure() throws {
         let database: Database = try synced()
-        let sent: Database.Row = try #require(try stored(in: database))
+        var edited: Tally = original
+        edited.title = "Refused"
+        try edit(edited, in: database)
+        let sent: Database.Row = try #require(try pending(in: database).first?.row)
         try receive(in: database) { (context: Database.Context) -> Void in
             try context.insert(failure: .permissionDenied, uploaded: sent, type: table)
         }
@@ -541,11 +544,12 @@ import Versioning
     @Test func aFailureStopsTheUpload() throws {
         let database: Database = try Database()
         try edit(original, in: database)
-        let sent: Database.Row = try #require(try stored(in: database))
+        let sent: Database.Row = try #require(try pending(in: database).first?.row)
+        let missing: Database.Row.Upload = Database.Row.Upload(key: UUID(), tag: nil, creates: true, sent: Database.Row.tombstone)
         try receive(in: database) { (context: Database.Context) -> Void in
             try context.insert(failure: .recordTooLarge, uploaded: sent, type: table)
             // A row that is not there is left alone.
-            try context.insert(failure: .recordTooLarge, uploaded: Database.Row(id: .number("2"), schema: nil, modified: Date()), type: table)
+            try context.insert(failure: .recordTooLarge, uploaded: Database.Row(id: .number("2"), schema: nil, modified: Date(), upload: missing), type: table)
         }
         #expect(try stored(in: database)?.failure == .recordTooLarge)
         #expect(try database.fetch(id: .number("2"), in: table) == nil)
