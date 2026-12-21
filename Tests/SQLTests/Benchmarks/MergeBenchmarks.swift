@@ -42,13 +42,12 @@ struct MergeBenchmarks {
         var row = try Database.Row(Item(id: 1, name: "new"))
         row.base = try JSONBEncoder().encode(parsing: #"{"id":1,"name":"old"}"#)
         row.theirs = try JSONBEncoder().encode(parsing: #"{"id":1,"name":"old","extra":true}"#)
-        var settled = 0
-        let time = ContinuousClock().measure {
-            for _ in 0..<10_000 {
-                if !row.resolved(using: entry).needsMerge { settled += 1 }
-            }
+        var settled: Int = 0
+        let time: Double = Benchmark.nanoseconds(10_000) {
+            if !row.resolved(using: entry).needsMerge { settled += 1 }
         }
-        print("Merge reconcile x10000: \(time), \(settled) settled")
+        print("Merge reconcile x10000: \(Int(time.rounded())) ns, \(settled / 5) settled")
+        Benchmark.check("Merge: resolve a mixed-schema server merge", nanoseconds: time)
     }
 
     private func measure<T: Codable & Identifiable & SendableMetatype>(
@@ -59,12 +58,12 @@ struct MergeBenchmarks {
         draft.schema = unknown ? nil : entry.id
         draft.base = try JSONBEncoder().encode(parsing: original)
         let stored = Database.Row(id: draft.id, schema: unknown ? nil : entry.id, modified: Date(), theirs: draft.base)
-        var written = 0
-        let time = try ContinuousClock().measure {
-            for _ in 0..<count {
-                if try stored.merging(draft, using: entry) != nil { written += 1 }
-            }
+        var written: Int = 0
+        // The best of five runs, as one run alone varied by 40% between two runs on one machine.
+        let time: Double = try Benchmark.nanoseconds(count) {
+            if try stored.merging(draft, using: entry) != nil { written += 1 }
         }
-        print("Merge \(label) x\(count): \(time), \(written) writes")
+        print("Merge \(label) x\(count): \(Int(time.rounded())) ns, \(written / 5) writes")
+        Benchmark.check("Merge: \(label), per document", nanoseconds: time)
     }
 }

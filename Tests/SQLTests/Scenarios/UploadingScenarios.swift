@@ -166,5 +166,107 @@ extension Scenarios {
                 #expect(try server.note("n1")?.body == "Short")
             }
         }
+
+        /// The server's answer names only a new tag; an edit made while the upload was in flight still waits to go.
+        @Test func anAnswerConfirmsOnlyWhatWasSent() throws {
+            try Scenarios.play {
+                let (server, phone, _): (TestServer, TestDevice, TestDevice) = try Editing.synced()
+                try phone.edit(note: "n1") { $0.title = "Sent" }
+                let inFlight: [TestDevice.Upload] = try phone.upload()
+                guard case .saved(let tag)? = inFlight.first?.response else {
+                    Issue.record("The server did not save the upload.")
+                    return
+                }
+                try phone.edit(note: "n1") { $0.body = "Later" }
+                try phone.confirm(inFlight)
+                let row: Database.Row = try #require(try phone.row("n1"))
+                #expect(row.tag == tag)
+                #expect(row.theirs == inFlight.first?.row.value)
+                #expect(try phone.pending().count == 1)
+                try phone.sync()
+                #expect(try server.note("n1")?.title == "Sent")
+                #expect(try server.note("n1")?.body == "Later")
+                #expect(try phone.pending().isEmpty)
+            }
+        }
+
+        /// The same answer recorded again, before and after another like, neither loses the like nor sends twice.
+        @Test func aRepeatedAnswerKeepsALaterEdit() throws {
+            try Scenarios.play {
+                let (server, phone, _): (TestServer, TestDevice, TestDevice) = try Editing.synced()
+                try phone.edit(note: "n1") { $0.likes.rawValue += 1 }
+                let inFlight: [TestDevice.Upload] = try phone.upload()
+                try phone.confirm(inFlight)
+                let saves: Int = server.saves
+                try phone.confirm(inFlight)
+                #expect(try phone.pending().isEmpty)
+                try phone.edit(note: "n1") { $0.likes.rawValue += 1 }
+                try phone.confirm(inFlight)
+                #expect(try phone.note("n1")?.likes.rawValue == 2)
+                #expect(try phone.pending().count == 1)
+                try phone.sync()
+                #expect(try server.note("n1")?.likes.rawValue == 2)
+                #expect(server.saves == saves + 1)
+            }
+        }
+
+        /// The server stores its own version of what was sent, such as trimmed text; an edit made here since keeps,
+        /// and goes over the server's version.
+        @Test func theServersVersionOfAnUploadKeepsALaterEdit() throws {
+            try Scenarios.play {
+                let (server, phone, _): (TestServer, TestDevice, TestDevice) = try Editing.synced()
+                try phone.edit(note: "n1") { $0.title = " Sent " }
+                let pending: (type: String, row: Database.Row) = try #require(try phone.pending().first)
+                let response: TestServer.Response = server.save(type: pending.type, id: pending.row.id,
+                    json: #"{"id":"n1","title":"Sent","body":"Body","likes":0}"#, expecting: pending.row.tag)
+                try phone.edit(note: "n1") { $0.body = "Later" }
+                try phone.confirm([(type: pending.type, row: pending.row, response: response)])
+                try phone.pull()
+                #expect(try phone.note("n1")?.body == "Later")
+                try phone.push()
+                #expect(try server.note("n1")?.body == "Later")
+                #expect(try server.note("n1")?.title == "Sent")
+            }
+        }
+
+        /// The answer to an upload is lost and the app relaunches from its file; the next sync settles from the pull
+        /// without sending again.
+        @Test func anAnswerLostBeforeARelaunchSettlesWithoutResending() throws {
+            try Scenarios.play(iterations: 10) {
+                try Scenarios.onFile { (url: URL) throws -> Void in
+                    let server: TestServer = TestServer()
+                    let phone: TestDevice = try TestDevice(server, at: url)
+                    try phone.insert(Note(id: "n1", title: "Title", body: "Body"))
+                    try phone.sync()
+                    try phone.edit(note: "n1") { $0.likes.rawValue += 1 }
+                    _ = try phone.upload()
+                    try phone.relaunch()
+                    try phone.register()
+                    #expect(try phone.pending().count == 1)
+                    let saves: Int = server.saves
+                    try phone.sync()
+                    #expect(try server.note("n1")?.likes.rawValue == 1)
+                    #expect(try phone.note("n1")?.likes.rawValue == 1)
+                    #expect(server.saves == saves)
+                    #expect(try phone.pending().isEmpty)
+                }
+            }
+        }
+
+        /// SYNC-007: reading the adapter's context while a downloaded page waits to save does not turn the download
+        /// into a confirmation of an upload.
+        @Test func aDownloadReadBeforeItsSaveIsStillADownload() throws {
+            try Scenarios.play {
+                let (_, phone, _): (TestServer, TestDevice, TestDevice) = try Editing.synced()
+                try phone.inbox.insert(json: #"{"id":"n1","title":"Latest","body":"Body","likes":0}"#,
+                                       id: .string("n1"), tag: TestServer.tag(2), type: TestServer.table)
+                phone.inbox.insert(token: TestServer.tag(2))
+                _ = try phone.inbox.fetchCount(Note.self)
+                try phone.inbox.save()
+                #expect(try phone.note("n1")?.title == "Latest")
+                #expect(try phone.inbox.fetchToken() == TestServer.tag(2))
+                #expect(try phone.pending().isEmpty)
+            }
+        }
     }
 }

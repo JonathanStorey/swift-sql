@@ -435,3 +435,31 @@ import Versioning
         #expect(try decoder.decode(Profile.self, checking: JSONBEncoder().encode(SQLTests.profile)).readsEveryKey)
     }
 }
+
+// MARK: Key regressions (SQL-001, SQL-002)
+
+extension DatabaseTests {
+    struct LargeKey: Identifiable, Codable {
+        var id: UInt64
+    }
+
+    /// SQL-002: a text key keeps an embedded zero, so it never collides with its prefix.
+    @Test func embeddedZeroDoesNotChangeID() throws {
+        let context: Database.Context = Database.Context(try Database())
+        let full: Note = Note(id: "a\0b", title: "full")
+        context.insert(full)
+        try context.save()
+        #expect(try context.fetch(Note.self, id: full.id) == full)
+        #expect(try context.fetch(Note.self, id: "a") == nil)
+    }
+
+    /// SQL-001: UInt64 keys above Int64.max stay distinct instead of rounding through REAL.
+    @Test func adjacentUnsignedIDsRemainDistinct() throws {
+        let context: Database.Context = Database.Context(try Database())
+        context.insert(LargeKey(id: UInt64.max - 1))
+        context.insert(LargeKey(id: UInt64.max))
+        try context.save()
+        #expect(try context.fetchCount(LargeKey.self) == 2)
+        #expect(try context.fetch(LargeKey.self, id: UInt64.max - 1)?.id == UInt64.max - 1)
+    }
+}

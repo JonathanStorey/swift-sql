@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+    # `labeled` reruns the checks when the `slower` label accepts an intended cost.
+    types: [opened, synchronize, reopened, labeled]
 
 jobs:
   linux:
@@ -13,10 +15,42 @@ jobs:
     container: public.ecr.aws/docker/library/swift:6.2-noble
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - run: apt-get update && apt-get install -y libsqlite3-dev
       - run: swift build --build-tests
       - run: swift test --skip-build
-      - name: Benchmarks
-        run: BENCHMARK=1 swift test -c release -Xswiftc -enable-testing --filter Benchmarks
-      - name: Scenario benchmarks
-        run: BENCHMARK=1 swift test -c release -Xswiftc -enable-testing --filter Scenarios
+      # Benchmarks compare with the base branch on this same machine (Tests/README.md). The base branch's library is
+      # built with this branch's tests in /tmp/base. Each side then runs twice, alternating, recording the best of each
+      # measurement, and this branch's last run compares its best with the base's. A base its tests cannot build
+      # against leaves no baseline, and this branch's measurements are then printed without being compared.
+      - name: Build the base branch with these tests
+        id: base
+        continue-on-error: true
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.before }}
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git worktree add /tmp/base "$BASE"
+          rm -rf /tmp/base/Tests && cp -R Tests /tmp/base/Tests
+          cd /tmp/base && swift build -c release -Xswiftc -enable-testing --build-tests
+      - run: swift build -c release -Xswiftc -enable-testing --build-tests
+      - name: Benchmarks, base then this branch, twice
+        env:
+          HAS_BASE: ${{ steps.base.outcome == 'success' }}
+          BENCHMARK_ACCEPT: ${{ contains(github.event.pull_request.labels.*.name, 'slower') && '1' || '0' }}
+        run: |
+          run() { BENCHMARK=1 swift test -c release -Xswiftc -enable-testing --skip-build --filter "$1"; }
+          base() { if [ "$HAS_BASE" = true ]; then (cd /tmp/base && BENCHMARK_RECORD=/tmp/base.json run "$1" > /dev/null 2>&1 || true); fi; }
+          for suite in Benchmarks Scenarios; do
+            base "$suite"
+            BENCHMARK_RECORD=/tmp/head.json run "$suite" > /dev/null 2>&1 || true
+            base "$suite"
+            echo "::group::$suite"
+            BENCHMARK_RECORD=/tmp/head.json BENCHMARK_BASELINE=/tmp/base.json run "$suite" || status=1
+            echo "::endgroup::"
+          done
+          exit ${status:-0}
+      # Its own process, as peak memory never goes down within one. Its limit is absolute, not a comparison.
+      - name: Save memory
+        run: BENCHMARK_MEMORY=1 swift test -c release -Xswiftc -enable-testing --skip-build --filter streamingSaveMemory

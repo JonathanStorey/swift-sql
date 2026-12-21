@@ -19,20 +19,6 @@ import CSQLite
         }
     }
 
-    /// Run alone with BENCHMARK=1 swift test -c release -Xswiftc -enable-testing --filter indexBuildLatency
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["BENCHMARK"] == "1"))
-    func indexBuildLatency() throws {
-        for size in [1_000, 10_000, 100_000] {
-            for shape in Shape.allCases {
-                for run in 0..<4 {
-                    for delayed in [run.isMultiple(of: 2), !run.isMultiple(of: 2)] {
-                        try measure(size, shape, delayed)
-                    }
-                }
-            }
-        }
-    }
-
     private func measure(_ size: Int, _ shape: Shape, _ delayed: Bool) throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -95,24 +81,17 @@ import CSQLite
                 return ms
             }
         }
-        let first = try fetch()
+        _ = try fetch()
         try #require(try !built())
         // Forget only the first request. The second fetch now performs a warm
         // scan and records the request again. Replay it after returning results.
         if delayed { db.indexes.withLock { $0 = Database.IndexRequests() } }
-        let second = try fetch()
+        _ = try fetch()
         try #require(try built() == !delayed)
-        var build = 0.0
         if delayed {
-            let start = DispatchTime.now().uptimeNanoseconds
             db.index(columns, on: "Note")
-            build = elapsed(start)
             try #require(try built())
         }
-        var warm = [Double]()
-        for _ in 0..<5 { warm.append(try fetch()) }
-        if size > 1_000 || ProcessInfo.processInfo.environment["BENCHMARK"] == "1" {
-            print("INDEX \(size) \(shape) \(delayed) \(first) \(second) \(build) \(warm.sorted()[2])")
-        }
+        for _ in 0..<5 { _ = try fetch() }
     }
 }

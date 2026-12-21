@@ -647,3 +647,27 @@ import Versioning
         #expect(try row.json == #"{"id":1,"title":"Title","views":3}"#)
     }
 }
+
+// MARK: Identity regressions (SQL-003)
+
+extension SyncTests {
+    private struct ComputedRecord: Codable, Identifiable {
+        enum CodingKeys: String, CodingKey { case key = "remote_key" }
+        let key: String
+        var id: String { "record-" + key }
+    }
+
+    /// SQL-003: a record's id is the decoded model's own, computed through its coding keys, not a guess at a path.
+    @Test func identityUsesTheDecodedProperty() throws {
+        let database: Database = try Database()
+        let context: Database.Context = database.mainContext
+        let table: String = Database.tableName(for: ComputedRecord.self)
+        try database.register(ComputedRecord.self)
+        for key: String in ["record-a", "record-b"] {
+            try context.insert(json: #"{"remote_key":"a"}"#, id: .string(key), tag: Data([1]), type: table)
+        }
+        try context.save()
+        #expect(try context.fetch(ComputedRecord.self).map(\.id) == ["record-a"])
+        #expect(try database.fetch(id: .string("record-b"), in: table)?.failure == .schemaMismatch)
+    }
+}

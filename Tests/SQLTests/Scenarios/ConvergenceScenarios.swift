@@ -54,14 +54,32 @@ extension Scenarios {
     @Suite struct Converging {
         enum Operation: CaseIterable {
             case create, retitle, rewrite, like, delete, resolve, draft, save, loseReply, forgetToken, sync
+            /// Uploads and keeps the answers in flight, to deliver at a later step.
+            case holdAnswers
+            /// Delivers every answer held in flight, sometimes in reverse order.
+            case deliverAnswers
+            /// Ends the app's process and launches it again, registering ``Note``: drafts and answers in flight are lost.
+            case relaunch
         }
 
         /// Plays `steps` random changes and syncs on `count` devices over `ids`, then settles and checks them.
-        static func converge(seed: UInt64, devices count: Int, ids: [String], steps: Int, counts: inout [Operation: Int]) throws {
+        ///
+        /// With `onFile`, each device keeps its database in a file, as an app does, so contexts read through the
+        /// write-ahead log and ``TestDevice/relaunch()`` closes and opens the file; otherwise each is in memory.
+        static func converge(
+            seed: UInt64, devices count: Int, ids: [String], steps: Int, onFile: Bool = false, counts: inout [Operation: Int]
+        ) throws {
             var random: SeededGenerator = SeededGenerator(state: seed)
             let server: TestServer = TestServer()
+            let folder: URL = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            if onFile { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+            defer { if onFile { try? FileManager.default.removeItem(at: folder) } }
             var devices: [TestDevice] = []
-            for _ in 0..<count { devices.append(try TestDevice(server)) }
+            for index: Int in 0..<count {
+                devices.append(onFile ? try TestDevice(server, at: folder.appending(path: "Device \(index).sqlite")) : try TestDevice(server))
+            }
+            // Each device's uploads whose answers have not arrived yet.
+            var inFlight: [[TestDevice.Upload]] = Array(repeating: [], count: count)
 
             // What happened, step by step, to print when the devices do not converge. Rows are dumped only outside
             // benchmarks, which would otherwise time the dumps.
@@ -113,6 +131,21 @@ extension Scenarios {
                 case .sync:
                     try device.sync()
                     trace.append("\(step): device \(index) syncs, server at save \(server.saves)")
+                case .holdAnswers:
+                    inFlight[index] += try device.upload()
+                    trace.append("\(step): device \(index) uploads and holds \(inFlight[index].count) answers, server at save \(server.saves)")
+                case .deliverAnswers:
+                    guard !inFlight[index].isEmpty else { continue }
+                    let reversed: Bool = Bool.random(using: &random)
+                    try device.confirm(reversed ? inFlight[index].reversed() : inFlight[index])
+                    trace.append("\(step): device \(index) receives \(inFlight[index].count) held answers\(reversed ? " in reverse" : "")")
+                    inFlight[index] = []
+                case .relaunch:
+                    // An app registers its types at launch, so merges that wait for the type settle.
+                    try device.relaunch()
+                    try device.register()
+                    inFlight[index] = []
+                    trace.append("\(step): device \(index) relaunches and registers, losing its drafts and held answers")
                 }
                 counts[operation, default: 0] += 1
                 if dumpsRows {
@@ -120,6 +153,11 @@ extension Scenarios {
                 }
             }
 
+            // Answers still in flight arrive before settling, in the order they were sent.
+            for (index, device) in devices.enumerated() where !inFlight[index].isEmpty {
+                try device.confirm(inFlight[index])
+                trace.append("before settling: device \(index) receives \(inFlight[index].count) held answers")
+            }
             // Settle: every device resolves what waits for it and syncs, until a whole round sends nothing.
             var rounds: Int = 0
             var quiet: Bool = false
@@ -248,6 +286,192 @@ extension Scenarios {
                 }
                 for operation in Operation.allCases {
                     #expect(counts[operation, default: 0] > 0, "Never executed \(operation) before settlement")
+                }
+            }
+        }
+
+        /// The same random play with each device's database in a file, as an app keeps it: contexts read through the
+        /// write-ahead log, and a relaunch closes and opens the file.
+        @Test func threeDevicesWithFilesConverge() throws {
+            try Scenarios.play(iterations: 1) {
+                var counts: [Operation: Int] = [:]
+                for seed: UInt64 in 200...204 {
+                    try Converging.converge(seed: seed, devices: 3, ids: ["n0", "n1", "n2"], steps: 150, onFile: true, counts: &counts)
+                }
+                for operation in Operation.allCases {
+                    #expect(counts[operation, default: 0] > 0, "Never executed \(operation) before settlement")
+                }
+            }
+        }
+
+        /// Every like is counted exactly once on the server, however the syncs, answers and relaunches fall: the
+        /// expected total comes from the likes made, never from a device or the server.
+        ///
+        /// One note, made once and never deleted, so every like has a known place to land. Equal likes on two devices
+        /// from the same version (SYNC-001) and a like after a lost or late answer (SYNC-002) still lose or double
+        /// some, so the final count is a known issue for the seeds that reach them. When both are fixed, every seed
+        /// passes and the wrapper reports it.
+        @Test(arguments: [7, 19, 42, 77] as [UInt64])
+        func likesAreNeverLostOrDoubled(seed: UInt64) throws {
+            try Scenarios.play(variant: "seed \(seed)", iterations: 1) {
+                var random: SeededGenerator = SeededGenerator(state: seed)
+                let server: TestServer = TestServer()
+                let devices: [TestDevice] = try (0..<3).map { (_: Int) throws -> TestDevice in try TestDevice(server) }
+                try devices[0].insert(Note(id: "n1", title: "Likes"))
+                try devices[0].sync()
+                for device: TestDevice in devices { try device.pull() }
+                var inFlight: [[TestDevice.Upload]] = Array(repeating: [], count: devices.count)
+                var likes: Int = 0
+                var lostAnswers: Int = 0
+                for _ in 0..<120 {
+                    let index: Int = Int.random(in: 0..<devices.count, using: &random)
+                    let device: TestDevice = devices[index]
+                    switch Int.random(in: 0..<8, using: &random) {
+                    case 0, 1:
+                        try device.edit(note: "n1") { $0.likes.rawValue += 1 }
+                        likes += 1
+                    case 2:
+                        try device.draftEdit(note: "n1") { $0.likes.rawValue += 1 }
+                        try device.save()
+                        likes += 1
+                    case 3: try device.sync()
+                    case 4: try device.pull()
+                    case 5: inFlight[index] += try device.upload()
+                    case 6:
+                        try device.confirm(inFlight[index])
+                        inFlight[index] = []
+                    default:
+                        // A lost answer: the server saved, and this device never hears.
+                        if !inFlight[index].isEmpty { lostAnswers += 1 }
+                        inFlight[index] = []
+                    }
+                }
+                for (index, device) in devices.enumerated() { try device.confirm(inFlight[index]) }
+                for _ in 0..<3 { for device: TestDevice in devices { try device.sync() } }
+                let counted: Int? = try server.note("n1")?.likes.rawValue
+                for device: TestDevice in devices {
+                    #expect(try device.note("n1")?.likes.rawValue == counted, "Seed \(seed): a device disagrees with the server")
+                    #expect(try device.pending().isEmpty)
+                }
+                reviewIssue("SYNC-001, SYNC-002", intermittent: true) {
+                    #expect(counted == likes, "Seed \(seed): \(likes) likes made, \(lostAnswers) answers lost")
+                }
+            }
+        }
+
+        /// A field only a newer version of the app knows, written between this version's random edits and syncs, is
+        /// never dropped: whatever this version writes, the server ends with the newer version's last value.
+        @Test(arguments: [3, 31, 59] as [UInt64])
+        func aFieldOnlyTheNewerAppKnowsSurvivesRandomSyncs(seed: UInt64) throws {
+            try Scenarios.play(variant: "seed \(seed)", iterations: 1) {
+                var random: SeededGenerator = SeededGenerator(state: seed)
+                let server: TestServer = TestServer()
+                let devices: [TestDevice] = try (0..<2).map { (_: Int) throws -> TestDevice in try TestDevice(server) }
+                try devices[0].insert(Note(id: "n1", title: "Title"))
+                try devices[0].sync()
+                var color: String? = nil
+                for step: Int in 0..<120 {
+                    let index: Int = Int.random(in: 0..<devices.count, using: &random)
+                    let device: TestDevice = devices[index]
+                    switch Int.random(in: 0..<9, using: &random) {
+                    case 0:
+                        // The newer app, on another device, syncs its own edit: the server's latest with a new color.
+                        let latest: String = try #require(server.json("n1"))
+                        var object: JSONRepresentation = try JSONRepresentation(parsing: latest)
+                        guard case .object(var fields) = object else {
+                            Issue.record("The server's note is not an object.")
+                            return
+                        }
+                        fields.removeAll { (field: (key: String, value: JSONRepresentation)) -> Bool in field.key == "color" }
+                        fields.append((key: "color", value: .string("Color \(step)")))
+                        object = .object(fields)
+                        server.write(object.description, id: "n1")
+                        color = "Color \(step)"
+                    case 1:
+                        guard try device.note("n1") != nil else { continue }
+                        try device.edit(note: "n1") { $0.title = "Title \(step)" }
+                    case 2:
+                        guard try device.note("n1") != nil else { continue }
+                        try device.edit(note: "n1") { $0.body = "Body \(step)" }
+                    case 3:
+                        guard try device.note("n1") != nil else { continue }
+                        try device.edit(note: "n1") { $0.likes.rawValue += 1 }
+                    case 4:
+                        guard try device.note("n1") != nil else { continue }
+                        try device.draftEdit(note: "n1") { $0.title = "Drafted \(step)" }
+                    case 5: try device.save()
+                    case 6: try device.pull()
+                    case 7:
+                        try device.relaunch()
+                        try device.register()
+                    default: try device.sync()
+                    }
+                }
+                for _ in 0..<2 {
+                    for device: TestDevice in devices {
+                        try device.save()
+                        try device.sync()
+                    }
+                }
+                for device: TestDevice in devices { try device.pull() }
+                #expect(color != nil, "Seed \(seed) never ran the newer app")
+                let document: JSONRepresentation = try JSONRepresentation(parsing: try #require(server.json("n1")))
+                guard case .object(let fields) = document else {
+                    Issue.record("The server's note is not an object.")
+                    return
+                }
+                let stored: JSONRepresentation? = fields.first { (field: (key: String, value: JSONRepresentation)) -> Bool in field.key == "color" }?.value
+                #expect(stored == color.map { (color: String) -> JSONRepresentation in .string(color) }, "Seed \(seed)")
+                for device: TestDevice in devices {
+                    #expect(try device.note("n1") == (try server.note("n1")))
+                }
+            }
+        }
+
+        /// One device likes while the others only read and sync, with answers held, delivered late or in reverse, and
+        /// relaunches from its file between. Held answers always arrive before the liker's next pull or relaunch: an
+        /// answer that arrives after a pull, or never, is the lost answer of SYNC-002. No two likes start from the
+        /// same version either, so every like must count exactly once today.
+        @Test(arguments: [5, 23, 61] as [UInt64])
+        func likesFromOneDeviceAreCountedExactly(seed: UInt64) throws {
+            try Scenarios.play(variant: "seed \(seed)", iterations: 1) {
+                try Scenarios.onFile { (url: URL) throws -> Void in
+                    var random: SeededGenerator = SeededGenerator(state: seed)
+                    let server: TestServer = TestServer()
+                    let liker: TestDevice = try TestDevice(server, at: url)
+                    let readers: [TestDevice] = try (0..<2).map { (_: Int) throws -> TestDevice in try TestDevice(server) }
+                    try liker.insert(Note(id: "n1", title: "Likes"))
+                    try liker.sync()
+                    var inFlight: [TestDevice.Upload] = []
+                    var likes: Int = 0
+                    for _ in 0..<120 {
+                        switch Int.random(in: 0..<8, using: &random) {
+                        case 0, 1:
+                            try liker.edit(note: "n1") { $0.likes.rawValue += 1 }
+                            likes += 1
+                        case 2:
+                            try liker.confirm(inFlight)
+                            inFlight = []
+                            try liker.sync()
+                        case 3: inFlight += try liker.upload()
+                        case 4:
+                            try liker.confirm(Bool.random(using: &random) ? inFlight.reversed() : inFlight)
+                            inFlight = []
+                        case 5:
+                            try liker.confirm(inFlight)
+                            try liker.relaunch()
+                            try liker.register()
+                            inFlight = []
+                        default:
+                            try readers[Int.random(in: 0..<readers.count, using: &random)].sync()
+                        }
+                    }
+                    try liker.confirm(inFlight)
+                    try liker.sync()
+                    for reader: TestDevice in readers { try reader.sync() }
+                    #expect(try server.note("n1")?.likes.rawValue == likes, "Seed \(seed)")
+                    #expect(try liker.note("n1")?.likes.rawValue == likes)
+                    for reader: TestDevice in readers { #expect(try reader.note("n1")?.likes.rawValue == likes) }
                 }
             }
         }

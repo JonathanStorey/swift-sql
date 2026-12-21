@@ -2,6 +2,8 @@
 
 [JonathanStorey/swift-sql at 7e79099](https://github.com/JonathanStorey/swift-sql/tree/7e79099a7d789fe42aece76cb7509a77967b0ba4) · Swift 6.2.3 · Linux x86-64 · SQLite 3.45.3 and 3.51.3
 
+> The tests this review names have since moved: review regressions to their topical unit suites and scenarios, open bugs to `Scenarios.KnownIssues`, and the draft storage and atomic page experiments to the guarded benchmarks. [Tests/README.md](../Tests/README.md) lists where each one is now.
+
 **Release recommendation** — Keep the SQLite and JSONB architecture. Fix row identity and context semantics before trusting local storage with irreplaceable data. Keep the sync adapter internal until it can track the history of each upload. The most important failures silently return plausible data, so a successful save or a quiet sync loop is insufficient evidence of correctness.
 
 | Priority | Failure | First change |

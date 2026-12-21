@@ -136,3 +136,29 @@ import Testing
         #expect(throws: EncodingError.self) { try JSONBEncoder().encode(DelayedSuper()) }
     }
 }
+
+// MARK: Codec regressions (JSON-001, JSON-002)
+
+extension JSONBIntegrityTests {
+    /// JSON-001: an integral token written as a decimal decodes exactly, never through Double.
+    @Test func wideIntegralFloatingTokenIsExact() throws {
+        let data: Data = SQLite().jsonb("9007199254740993.0")
+        #expect(try JSONBDecoder().decode(Int64.self, from: data) == 9_007_199_254_740_993)
+    }
+
+    struct Interleaved: Encodable {
+        enum Key: String, CodingKey { case left, right, child }
+        func encode(to encoder: any Encoder) throws {
+            var root: KeyedEncodingContainer<Key> = encoder.container(keyedBy: Key.self)
+            var left: KeyedEncodingContainer<Key> = root.nestedContainer(keyedBy: Key.self, forKey: .left)
+            try root.encode(1, forKey: .right)
+            var array: any UnkeyedEncodingContainer = left.nestedUnkeyedContainer(forKey: .child)
+            try array.encode(2)
+        }
+    }
+
+    /// JSON-002: writing to a container after a later sibling throws instead of producing invalid JSONB.
+    @Test func outOfOrderContainerThrows() {
+        #expect(throws: EncodingError.self) { try JSONBEncoder().encode(Interleaved()) }
+    }
+}

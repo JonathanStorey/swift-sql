@@ -173,3 +173,30 @@ import Versioning
         #expect(try phone.note("n1")?.likes.rawValue == 2)
     }
 }
+
+// MARK: Preservation regressions (API-002)
+
+extension MergePreservationTests {
+    struct Contact: Identifiable, Codable {
+        struct Address: Codable { var city: String }
+        var id: Int
+        var name: String
+        var address: Address
+    }
+
+    /// API-002: editing a top-level field keeps a nested field this type does not model.
+    @Test func editingNamePreservesUnknownNestedField() throws {
+        let database: Database = try Database()
+        let inbox: Database.Context = Database.Context(database)
+        let table: String = Database.tableName(for: Contact.self)
+        try inbox.insert(json: #"{"id":1,"name":"Ada","address":{"city":"Oslo","zip":"0150"}}"#,
+                         id: .number("1"), tag: Data([1]), type: table)
+        try inbox.save()
+        let app: Database.Context = Database.Context(database)
+        var local: Contact = try #require(try app.fetch(Contact.self, id: 1))
+        local.name = "New"
+        app.insert(local)
+        try app.save()
+        #expect(try inbox.fetchPending().first?.row.json?.contains("0150") == true)
+    }
+}

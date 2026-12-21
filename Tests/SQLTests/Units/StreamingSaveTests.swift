@@ -132,3 +132,50 @@ extension StreamingSaveTests {
         #expect(try peer.fetchToken() == nil)
     }
 }
+
+// MARK: Token regressions (SYNC-008)
+
+extension StreamingSaveTests {
+    final class CommitGate: Sendable {
+        let committing: DispatchSemaphore = DispatchSemaphore(value: 0)
+        let staged: DispatchSemaphore = DispatchSemaphore(value: 0)
+        let finished: DispatchSemaphore = DispatchSemaphore(value: 0)
+    }
+
+    /// SYNC-008: a token staged by another thread while a save commits is either in that save or kept for the next.
+    ///
+    /// The commit hook pauses the save after it took its snapshot of the tokens, while another thread stages one.
+    @Test func saveCannotEraseATokenStagedDuringCommit() throws {
+        let database: Database = try Database()
+        let inbox: Database.Context = Database.Context(database)
+        inbox.insert(token: Data([1]))
+        let gate: CommitGate = CommitGate()
+        database.connection.withLock { (connection: inout Database.Connection) -> Void in
+            _ = sqlite3_commit_hook(connection.handle, { (pointer: UnsafeMutableRawPointer?) -> Int32 in
+                guard let pointer else { return 1 }
+                let gate: CommitGate = Unmanaged<CommitGate>.fromOpaque(pointer).takeUnretainedValue()
+                gate.committing.signal()
+                _ = gate.staged.wait(timeout: .now() + 2)
+                return 0
+            }, Unmanaged.passUnretained(gate).toOpaque())
+        }
+        defer {
+            database.connection.withLock { (connection: inout Database.Connection) -> Void in _ = sqlite3_commit_hook(connection.handle, nil, nil) }
+            withExtendedLifetime(gate) {}
+        }
+        DispatchQueue.global().async {
+            defer { gate.finished.signal() }
+            guard gate.committing.wait(timeout: .now() + 3) == .success else {
+                Issue.record("The commit hook was not reached.")
+                return
+            }
+            inbox.insert(token: Data([2]))
+            gate.staged.signal()
+        }
+        try inbox.save()
+        try #require(gate.finished.wait(timeout: .now() + 4) == .success)
+        database.connection.withLock { (connection: inout Database.Connection) -> Void in _ = sqlite3_commit_hook(connection.handle, nil, nil) }
+        try inbox.save()
+        #expect(try inbox.fetchToken().map { (token: Data) -> [UInt8] in Array(token) } == [2])
+    }
+}
