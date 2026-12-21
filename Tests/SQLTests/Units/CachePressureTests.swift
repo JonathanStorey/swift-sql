@@ -117,6 +117,8 @@ private func matches(_ db: Database, key: String, value: Int) throws -> Int {
         db.index(["modified + \(i)"], on: "Item")
         if i % 50 == 0 { db.index(hot, on: "Item") }
     }
+    // The next commit builds the shape asked for again and again.
+    try db.commit()
     db.indexes.withLock { requests in
         #expect(requests.count <= 512)
         #expect(requests.truncated)

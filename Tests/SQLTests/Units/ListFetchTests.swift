@@ -137,13 +137,16 @@ import Versioning
                 return steps
             }
         }
-        /// Fetches the shape twice, checking that the first builds nothing and the second builds one index, in place
-        /// of another when `replacing`, lists the same, and reads through an index, without a sort of its own.
+        /// Fetches the shape twice, checking that neither fetch builds anything and the next commit builds one index, in
+        /// place of another when `replacing`, that both list the same, and that the shape reads through an index,
+        /// without a sort of its own.
         func twice(_ predicate: Predicate<Item>?, _ sort: [SortDescriptor<Item>], replacing: Bool = false, sourceLocation: SourceLocation = #_sourceLocation) throws {
             let before: Int = built().count - (replacing ? 1 : 0)
             let first: [Int] = try context.fetch(Item.self, where: predicate, sortedBy: sort, limit: sort.isEmpty ? nil : 2).map(\.id)
             #expect(built().count == before + (replacing ? 1 : 0), sourceLocation: sourceLocation)
             let second: [Int] = try context.fetch(Item.self, where: predicate, sortedBy: sort, limit: sort.isEmpty ? nil : 2).map(\.id)
+            #expect(built().count == before + (replacing ? 1 : 0), sourceLocation: sourceLocation)
+            try database.commit()
             #expect(built().count == before + 1, sourceLocation: sourceLocation)
             #expect(sort.isEmpty ? Set(second) == Set(first) : second == first, sourceLocation: sourceLocation)
             let steps: [String] = try plan(predicate, sort)
@@ -156,6 +159,7 @@ import Versioning
         try twice(#Predicate<Item> { $0.isDone == false }, [SortDescriptor(\Item.title)])
         // A shape whose columns begin the page's index, which serves it: no index of its own.
         for _ in 0..<2 { _ = try context.fetch(Item.self, where: #Predicate<Item> { $0.isDone == false }) }
+        try database.commit()
         #expect(built().count == 1)
         #expect(try plan(#Predicate<Item> { $0.isDone == false }, []).contains { (step: String) -> Bool in step.contains("USING INDEX Item(") })
         // A lookup of text, compared as Swift compares it, through the index's collation.
@@ -180,6 +184,7 @@ import Versioning
         // Past the cap, while every index serves a shape asked for in this launch, a shape reads without one.
         let byScore: [SortDescriptor<Item>] = [SortDescriptor(\Item.score)]
         for _ in 0..<2 { _ = try context.fetch(Item.self, sortedBy: byScore, limit: 2) }
+        try database.commit()
         #expect(built().count == Database.indexesPerTable)
         #expect(!built().contains { (name: String) -> Bool in name.contains("score") })
 
@@ -194,6 +199,7 @@ import Versioning
         #expect(page.count == 1 && built().contains(page[0]))
         // A fetch with nothing to search reads every row, and asks for nothing.
         for _ in 0..<2 { _ = try context.fetch(Item.self, where: #Predicate<Item> { $0.tags.contains("a") }) }
+        try database.commit()
         #expect(built().count == Database.indexesPerTable)
     }
 
@@ -211,6 +217,15 @@ import Versioning
                 return sqlite3_step(statement) == SQLITE_ROW ? sqlite3_column_int(statement, 0) : -1
             }
         }
+        /// How many indexes fetches built on the items' table.
+        func indexes(of database: Database) -> Int {
+            database.connection.withLock { (connection: inout Database.Connection) -> Int in
+                var statement: OpaquePointer? = nil
+                sqlite3_prepare_v2(connection.handle, #"SELECT count(*) FROM sqlite_schema WHERE tbl_name = 'Item' AND name LIKE 'Item(%'"#, -1, &statement, nil)
+                defer { sqlite3_finalize(statement) }
+                return sqlite3_step(statement) == SQLITE_ROW ? Int(sqlite3_column_int64(statement, 0)) : -1
+            }
+        }
         let byTitle: [SortDescriptor<Item>] = [SortDescriptor(\Item.title)]
         var listed: [Int] = []
         do {
@@ -222,7 +237,10 @@ import Versioning
             try seeding.save()
             let context: Database.Context = Database.Context(database)
             for _ in 0..<2 { listed = try context.fetch(Item.self, sortedBy: byTitle).map(\.id) }
-            // As an OS update leaves it: built under another version.
+            try database.commit()
+            // On Apple platforms the title's default sort is localized, so this is a LOCALIZED_STANDARD index there.
+            #expect(indexes(of: database) == 1)
+            // As an OS update or another locale leaves it: built under another version.
             database.connection.withLock { (connection: inout Database.Connection) -> Void in
                 #expect(sqlite3_exec(connection.handle, "PRAGMA user_version = 7", nil, nil, nil) == SQLITE_OK)
             }
@@ -230,7 +248,15 @@ import Versioning
         // Opened again, its text indexes are rebuilt and the file stamped with this version; it lists as before.
         let reopened: Database = try Database(at: URL(filePath: path))
         #expect(version(of: reopened) == Database.collationVersion)
+        #expect(indexes(of: reopened) == 1)
         #expect(try Database.Context(reopened).fetch(Item.self, sortedBy: byTitle).map(\.id) == listed)
+        // The rebuilt index is well formed for the collation as it orders now.
+        reopened.connection.withLock { (connection: inout Database.Connection) -> Void in
+            var statement: OpaquePointer? = nil
+            sqlite3_prepare_v2(connection.handle, "PRAGMA integrity_check", -1, &statement, nil)
+            defer { sqlite3_finalize(statement) }
+            #expect(sqlite3_step(statement) == SQLITE_ROW && String(cString: sqlite3_column_text(statement, 0)) == "ok")
+        }
     }
 
     @Test func listsDraftsAndSavedRowsInMemory() throws {
@@ -383,7 +409,7 @@ import Versioning
         #expect(try context.fetch(Item.self, id: 6) == nil)
     }
 
-    @Test func anIndexWaitsForABusyWriterAndIsBuiltByTheNextFetch() throws {
+    @Test func aRepeatedShapeIsIndexedByTheNextCommitNeverByItsFetch() throws {
         let database: Database = try PredicateTests.database()
         let context: Database.Context = Database.Context(database)
         let byTitle: [SortDescriptor<Item>] = [SortDescriptor(\Item.title)]
@@ -414,10 +440,13 @@ import Versioning
         release.signal()
         #expect(finished.wait(timeout: .now() + 5) == .success)
         #expect(second == first)
-        #expect(built() == 0)
-        // The next fetch finds the writer free, and builds it.
+        // More fetches with the writer free still build nothing: a fetch never pays for an index.
         #expect(try context.fetch(Item.self, sortedBy: byTitle).map(\.id) == first)
+        #expect(built() == 0)
+        // The next commit builds it, and the fetch after reads through it.
+        try database.commit()
         #expect(built() == 1)
+        #expect(try context.fetch(Item.self, sortedBy: byTitle).map(\.id) == first)
     }
 
     @Test func aTypeWithOnlyDraftsListsWithoutItsTable() throws {

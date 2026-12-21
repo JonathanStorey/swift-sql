@@ -562,6 +562,8 @@ struct Benchmarks {
         }
         let firstPage: Double = try once { sink &+= try indexing.fetch(Person.self, where: older, sortedBy: [byName], limit: 50).count }
         let secondPage: Double = try once { sink &+= try indexing.fetch(Person.self, where: older, sortedBy: [byName], limit: 50).count }
+        // The second fetch only asked: the next commit builds the index, once.
+        let build: Double = try once { try relaunched.commit() }
         let indexedPage: Double = try nanoseconds(200) { sink &+= try indexing.fetch(Person.self, where: older, sortedBy: [byName], limit: 50).count } / 1_000
         let indexedDrafts: Database.Context = Database.Context(relaunched)
         for index: Int in stride(from: 0, to: count, by: count / 50) {
@@ -592,7 +594,7 @@ struct Benchmarks {
               Filter, per row                \(Int(filter.rounded())) ns, 50 drafts \(Int(filterDrafts.rounded())) ns  (Swift: fetch all, evaluate \(Int(filterSwift.rounded())) ns)
               Sort all, per row              \(Int(sort.rounded())) ns  (Swift: fetch all, sorted \(Int(sortSwift.rounded())) ns)
               First page of 50, per fetch    \(Int(page.rounded())) µs, 50 drafts \(Int(pageDrafts.rounded())) µs, after a commit \(Int(pageAfterCommit.rounded())) µs  (Swift: \(Int(pageSwift.rounded())) µs)
-              Page of 50 older, by name      every row \(Int(scanPage.rounded())) µs; first fetch \(Int(firstPage.rounded())) µs, second, building its index, \(Int(secondPage.rounded())) µs, then \(Int(indexedPage.rounded())) µs, with 50 drafts \(Int(indexedPageDrafts.rounded())) µs
+              Page of 50 older, by name      every row \(Int(scanPage.rounded())) µs; first fetch \(Int(firstPage.rounded())) µs, second \(Int(secondPage.rounded())) µs, the commit building its index \(Int(build.rounded())) µs, then \(Int(indexedPage.rounded())) µs, with 50 drafts \(Int(indexedPageDrafts.rounded())) µs
               Count older                    \(Int(counted.rounded())) µs  (listing them all: \(Int(countByListing.rounded())) µs)
               Save one row                   \(Int(commit.rounded())) µs, with the page's index \(Int(commitIndexed.rounded())) µs
               Lookup by name                 every row \(Int(scanLookup.rounded())) µs; first fetch \(Int(firstLookup.rounded())) µs, second \(Int(secondLookup.rounded())) µs, then \(Int(indexedLookup.rounded())) µs
@@ -606,7 +608,8 @@ struct Benchmarks {
         Benchmark.check("List Person: first page of 50 after a commit", nanoseconds: pageAfterCommit * 1_000, tolerance: 0.8)
         Benchmark.check("List Person: page by name, every row", nanoseconds: scanPage * 1_000)
         // Timed once each: a shape's second fetch builds its index, the main-thread stall an app sees.
-        Benchmark.check("List Person: page by name, second fetch building its index", nanoseconds: secondPage * 1_000, tolerance: 1.0)
+        Benchmark.check("List Person: page by name, second fetch", nanoseconds: secondPage * 1_000, tolerance: 1.0)
+        Benchmark.check("List Person: page by name, the commit building its index", nanoseconds: build * 1_000, tolerance: 1.0)
         Benchmark.check("List Person: page by name, indexed", nanoseconds: indexedPage * 1_000)
         Benchmark.check("List Person: page by name, indexed with 50 drafts", nanoseconds: indexedPageDrafts * 1_000)
         Benchmark.check("List Person: count older, indexed", nanoseconds: counted * 1_000)

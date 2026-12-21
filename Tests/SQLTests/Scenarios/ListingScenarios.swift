@@ -61,7 +61,7 @@ extension Scenarios {
             }
         }
 
-        @Test func theSecondListOfTheSameShapeReadsThroughAnIndex() throws {
+        @Test func aListShownTwiceReadsThroughAnIndexAfterTheNextSave() throws {
             try Scenarios.play(iterations: 10) {
                 let phone: TestDevice = try TestDevice(TestServer())
                 // Titles of two digits, so their text order is their number's: n49 is titled 50, first by title.
@@ -69,7 +69,10 @@ extension Scenarios {
                 let first: [Note] = try phone.notes(limit: 10)
                 #expect(first.map(\.id) == (40..<50).reversed().map { (index: Int) -> String in "n\(index)" })
                 #expect(Listing.indexes(phone) == 0)
+                // The second list asks for an index, and the next save builds it: a list never waits on a build.
                 #expect(try phone.notes(limit: 10) == first)
+                #expect(Listing.indexes(phone) == 0)
+                try phone.edit(note: "n0") { $0.body = "Saved" }
                 #expect(Listing.indexes(phone) == 1)
                 // Read through the index, a draft over it still moves its note: n49, titled last, leaves the page.
                 try phone.draftEdit(note: "n49") { $0.title = "Title 99" }

@@ -12,14 +12,10 @@ import CSQLite
 @Suite struct IndexLatencyTests {
     enum Shape: CaseIterable, Sendable { case page, count }
 
+    /// A shape lists the same before its index, while it is wanted, and after the next commit builds it.
     @Test(arguments: Shape.allCases)
     func indexTimingPreservesResults(_ shape: Shape) throws {
-        for delayed in [false, true] {
-            try measure(1_000, shape, delayed)
-        }
-    }
-
-    private func measure(_ size: Int, _ shape: Shape, _ delayed: Bool) throws {
+        let size: Int = 1_000
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -82,16 +78,10 @@ import CSQLite
             }
         }
         _ = try fetch()
-        try #require(try !built())
-        // Forget only the first request. The second fetch now performs a warm
-        // scan and records the request again. Replay it after returning results.
-        if delayed { db.indexes.withLock { $0 = Database.IndexRequests() } }
         _ = try fetch()
-        try #require(try built() == !delayed)
-        if delayed {
-            db.index(columns, on: "Note")
-            try #require(try built())
-        }
+        try #require(try !built())
+        try db.commit()
+        try #require(try built())
         for _ in 0..<5 { _ = try fetch() }
     }
 }
