@@ -41,6 +41,7 @@ extension Database {
     func save(_ context: Context) throws {
         // The context's lock first, then the database's, as every save takes them.
         try context.drafts.connection.withLock { (drafts: inout Connection) throws -> Void in
+            guard drafts.handle != nil else { throw DatabaseError.closed }
             // Keep only table metadata outside the writer lock. A context can
             // receive downloads before an app edit supplies the table's type.
             var received: [(table: String, local: Schema?)] = []
@@ -155,7 +156,7 @@ extension Database {
             }
 
             // Saved: the drafts are done with.
-            try drafts.removeAll()
+            context.discardDrafts(&drafts)
             // Token staging has its own lock. Leave later changes for the next save.
             context.tokens.withLock { pending in
                 for (zone, token) in tokens where pending[zone] == .some(token) {
