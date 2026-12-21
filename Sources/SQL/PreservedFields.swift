@@ -31,8 +31,11 @@ private final class PreservedFields {
         case .annotated(let inner, _), .optional(let inner):
             try append(base, edit, at: start, using: inner)
         case .reference(let name):
+            // A recursive type's schema names itself rather than nesting forever, so a reference names an enclosing
+            // object. One that names none is a fault in the inferred schema, not in the data: the type cannot
+            // describe the value.
             guard let parent = parents.last(where: { $0.title == name }) else {
-                throw Database.Failure.invalidData
+                throw Database.Failure.schemaMismatch
             }
             try append(base, edit, at: start, using: parent)
         case .object(let properties, _) where edit.type == ElementType.object:
