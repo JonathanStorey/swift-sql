@@ -49,8 +49,8 @@ extension Database {
         let directory: URL
         /// The keys of the top-level fields marked `x-asset`.
         let keys: Set<String>
-        /// The folder inside ``directory`` naming each file a save copied since the last open, by a second link to it,
-        /// and holding the copies being written.
+        /// The folder inside ``directory`` naming each file a save copied since the last open, by an empty file of
+        /// its name, and holding the copies being written.
         static let copies: String = ".copies"
 
         /// The asset fields of `schema`, or nil when it has none or there is no `directory`.
@@ -86,12 +86,12 @@ extension Database {
         /// `document`, JSONB, with each asset's file copied into this folder and its URL replaced by the copy's name,
         /// every other field's bytes kept exactly: what a save writes for a draft or a merge.
         ///
-        /// The copy is written in the `.copies` folder and linked as `<checksum>.asset` only once complete, so a file
+        /// The copy is written in the `.copies` folder and renamed to `<checksum>.asset` only once complete, so a file
         /// of that name is always whole, and one already there is the same bytes, so equal files share it. A file
         /// already in this folder keeps its name, and a name stays as it is. A file that cannot be read keeps its
         /// URL, and reads as `nil`.
         ///
-        /// The copy keeps a second name in the `.copies` folder, so the next open checks it, whether its save
+        /// The copy leaves an empty file of its name in the `.copies` folder, so the next open checks it, whether its save
         /// committed, rolled back, or never finished, and removes it if no row names it.
         /// - Throws: An error reading `document`, or creating the folder or writing a copy into it.
         func adopting(_ document: Data) throws -> Data {
@@ -106,16 +106,18 @@ extension Database {
                 let name: String = data.assetName
                 let file: URL = directory.appending(path: name)
                 if manager.fileExists(atPath: file.path(percentEncoded: false)) { return name }
-                // The copy is written whole under `.copies`, which names it for the next open to check, then
-                // linked into place: one file, two names, so the folder's name appears only once complete.
+                // An empty file in `.copies` names the copy for the next open to check, whether this save commits,
+                // rolls back or never finishes. The bytes are written under a temporary name in the same folder, which
+                // that open clears too, then renamed into place, so the folder's name appears only once complete.
+                // A rename, not a second link: a link costs macOS three times as much.
                 let copies: URL = directory.appending(path: Database.Assets.copies, directoryHint: .isDirectory)
                 try manager.createDirectory(at: copies, withIntermediateDirectories: true)
-                let copy: URL = copies.appending(path: name)
-                // A plain write: until the link below, the copy has no name a row could read, and a partial one
-                // left by a crash is overwritten here or removed by the next open.
-                try data.write(to: copy)
+                try Data().write(to: copies.appending(path: name))
+                let partial: URL = copies.appending(path: UUID().uuidString)
+                defer { try? manager.removeItem(at: partial) }
+                try data.write(to: partial)
                 // Another save may have published the same bytes first.
-                do { try manager.linkItem(at: copy, to: file) }
+                do { try manager.moveItem(at: partial, to: file) }
                 catch { if !manager.fileExists(atPath: file.path(percentEncoded: false)) { throw error } }
                 return name
             }

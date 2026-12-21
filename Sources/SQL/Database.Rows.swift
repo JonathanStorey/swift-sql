@@ -312,11 +312,11 @@ extension Database.Connection {
         refusal: Database.Failure? = nil
     ) throws(DatabaseError) {
         // A merge may copy an `@Asset` file, so the write lock is taken first, as a save copying files takes it, so no
-        // other process's open removes the copy before the row naming it commits. A no-op delete takes it once per
-        // transaction; `_assets` exists once a type with an asset registers.
+        // other process's open removes the copy before the row naming it commits. A no-op delete from the row's own
+        // table takes it once per transaction; with no table yet there is no stored row to merge with.
         if schema.assets != nil, !isDrafts, let handle, sqlite3_txn_state(handle, "main") != SQLITE_TXN_WRITE {
             do {
-                if let reserve: OpaquePointer = try statement(ifTablesExist: #"DELETE FROM main."_assets" WHERE 0"#) {
+                if let reserve: OpaquePointer = try statement(ifTablesExist: #"DELETE FROM main."\#(schema.table)" WHERE 0"#) {
                     let reserved: Int32 = sqlite3_step(reserve)
                     sqlite3_reset(reserve)
                     guard reserved == SQLITE_DONE else { throw DatabaseError(code: reserved, handle: handle) }
