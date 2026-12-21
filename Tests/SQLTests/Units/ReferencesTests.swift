@@ -569,16 +569,16 @@ extension ReferencesTests {
         let context: Database.Context = try context()
         let shelf: Shelf = Shelf(id: "s1")
         let copy: [Book] = shelf.books
-        func code(_ body: () throws -> Any) -> Int32 {
-            do { _ = try body(); return 0 } catch let error as DatabaseError { return error.code } catch { return -1 }
+        func code(_ body: () throws -> Void) -> Int32 {
+            do { try body(); return 0 } catch let error as DatabaseError { return error.code } catch { return -1 }
         }
         let codes: [Int32] = [
-            code { try context.fetch(copy) },
-            code { try context.fetchCount(copy) },
-            code { try context.insert(Book(id: "b"), into: copy) },
-            code { try context.remove(Book(id: "b"), from: copy) },
-            code { try context.fetch(shelf.books + Shelf(id: "s2").books) },
-            code { try context.fetch(shelf.books.first) },
+            code { _ = try context.fetch(copy) },
+            code { _ = try context.fetchCount(copy) },
+            code { _ = try context.insert(Book(id: "b"), into: copy) },
+            code { _ = try context.remove(Book(id: "b"), from: copy) },
+            code { _ = try context.fetch(shelf.books + Shelf(id: "s2").books) },
+            code { _ = try context.fetch(shelf.books.first) },
         ]
         #expect(codes == [20, 20, 20, 20, 20, 20])
     }
