@@ -1,0 +1,14 @@
+{
+  "originHash" : "c802e33897253dd9df65a7ac5f70c6fc569628a447d08d32ed3913bf025d5987",
+  "pins" : [
+    {
+      "identity" : "swift-versioning",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/JonathanStorey/swift-versioning",
+      "state" : {
+        "revision" : "09105d31d3649a9a1ba6ab36fa3a2c88d6ccc223"
+      }
+    }
+  ],
+  "version" : 3
+}

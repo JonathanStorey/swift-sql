@@ -29,4 +29,13 @@ import Testing
         let title: Substring = name.hasSuffix("()") ? name.dropLast(2) : Substring(name)
         print("Scenario \(title): \(Int(microseconds.rounded())) µs")
     }
+
+    /// Runs `body` with the URL of a database file in a new folder, then removes the folder and everything in it,
+    /// write-ahead log included.
+    static func onFile(_ body: (URL) throws -> Void) throws {
+        let folder: URL = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try body(folder.appending(path: "Notes.sqlite"))
+    }
 }

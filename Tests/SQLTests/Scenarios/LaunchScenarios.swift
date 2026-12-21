@@ -10,7 +10,7 @@ extension Scenarios {
                 let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try Editing.synced()
                 try phone.edit(note: "n1") { $0.title = "Phone's title" }
                 // A new launch: the download comes before the app has used Note, so the merge waits.
-                phone.relaunch()
+                try phone.relaunch()
                 try mac.edit(note: "n1") { $0.body = "Mac's body" }
                 try mac.sync()
                 try phone.pull()
@@ -33,7 +33,7 @@ extension Scenarios {
                 for index: Int in 0..<100 { try phone.insert(Note(id: "n\(index)", title: "Note \(index)")) }
                 try phone.sync()
                 let before: Set<Database.Row> = Set(try phone.rows())
-                phone.relaunch()
+                try phone.relaunch()
                 try phone.register()
                 // The launch pass reads every row and writes none.
                 #expect(Set(try phone.rows()) == before)

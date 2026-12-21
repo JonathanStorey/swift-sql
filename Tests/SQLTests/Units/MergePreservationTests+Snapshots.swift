@@ -31,7 +31,7 @@ extension MergePreservationTests {
         #expect(pending.base == nil && pending.schema == nil)
 
         // Download before registration so we can inspect the pending three-way merge.
-        phone.relaunch()
+        try phone.relaunch()
         server.write(#"{"id":"n1","title":"T","body":"","likes":0,"color":"blue"}"#, id: "n1")
         try phone.pull()
         let waiting = try #require(try phone.row("n1"))

@@ -72,3 +72,23 @@ import Versioning
         }
     }
 }
+
+// MARK: Registration regressions (REG-001)
+
+extension RegistrationTests {
+    /// REG-001: a save that fails and rolls back keeps the types registered before it.
+    @Test func registrationSurvivesUnrelatedSaveFailure() throws {
+        let (_, phone, mac): (TestServer, TestDevice, TestDevice) = try Scenarios.Editing.synced()
+        try phone.register()
+        let stale: Database.Context = Database.Context(phone.database)
+        stale.delete(Note.self, id: "n1")
+        try phone.edit(note: "n1") { $0.title = "mine" }
+        #expect(throws: Database.Failure.localMergeConflict) { try stale.save() }
+        stale.rollback()
+        try mac.edit(note: "n1") { $0.body = "remote" }
+        try mac.sync()
+        try phone.sync()
+        #expect(try mac.server.note("n1")?.title == "mine")
+        #expect(try phone.row("n1")?.needsMerge == false)
+    }
+}

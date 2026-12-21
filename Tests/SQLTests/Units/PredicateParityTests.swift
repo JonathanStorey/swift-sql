@@ -78,3 +78,39 @@ extension Benchmarks {
         }
     }
 }
+
+// MARK: Equality regressions (SQL-004, SQL-005, SQL-006)
+
+extension PredicateParityTests {
+    struct PricePair: Identifiable, Codable {
+        var id: Int
+        var a: Decimal
+        var b: Decimal
+    }
+
+    /// SQL-004: two Decimal fields compare exactly, not as rounded REALs.
+    @Test func decimalColumnsCompareExactly() throws {
+        let database: Database = try Database()
+        let pair: PricePair = PricePair(id: 1, a: PredicateTests.big, b: PredicateTests.bigger)
+        database.mainContext.insert(pair)
+        try database.mainContext.save()
+        try PredicateTests.check(#Predicate<PricePair> { $0.a == $0.b }, among: [pair], in: database)
+    }
+
+    /// SQL-005: two failed force unwraps never select a row by comparing equal.
+    @Test func twoMissingUnwrapsDoNotCompareEqual() throws {
+        let database: Database = try PredicateTests.database()
+        try PredicateTests.check(#Predicate<Item> { $0.due! == $0.due! }, in: database)
+    }
+
+    /// SQL-006: arrays of text compare as Swift strings, so canonically equivalent spellings match.
+    @Test func arrayEqualityUsesSwiftStringSemantics() throws {
+        let database: Database = try Database()
+        var item: Item = PredicateTests.items[0]
+        item.tags = ["cafe\u{301}"]
+        database.mainContext.insert(item)
+        try database.mainContext.save()
+        let search: [String] = ["café"]
+        try PredicateTests.check(#Predicate<Item> { $0.tags == search }, among: [item], in: database)
+    }
+}

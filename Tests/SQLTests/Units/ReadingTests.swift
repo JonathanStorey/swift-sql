@@ -154,3 +154,18 @@ import Versioning
         #expect(try context.fetch(Note.self, where: invalid, sortedBy: order, limit: 1).isEmpty)
     }
 }
+
+// MARK: Lifetime regressions (API-004)
+
+extension ReadingTests {
+    /// API-004: a context reading an attached container rejects reads once the database is closed.
+    @Test func existingContextRejectsReadsAfterDatabaseClose() throws {
+        let database: Database = try Database()
+        let context: Database.Context = Database.Context(database)
+        context.insert(Note(id: "n1", title: "saved"))
+        try context.save()
+        try database.close()
+        let error: DatabaseError? = #expect(throws: DatabaseError.self) { _ = try context.fetch(Note.self, id: "n1") }
+        #expect(error?.code == DatabaseError.closed.code)
+    }
+}

@@ -111,3 +111,95 @@ import Versioning
         #expect(try peer.fetch(Note.self, id: "n1")?.likes.rawValue == 4)
     }
 }
+
+// MARK: Checkout regressions (CTX-001, CTX-002, API-001)
+
+extension DraftIsolationTests {
+    /// CTX-002: a draft that changes nothing does not bring back a row a peer deleted.
+    @Test func untouchedDraftDoesNotRestoreDeletedRow() throws {
+        let database: Database = try Database()
+        let editor: Database.Context = Database.Context(database)
+        let peer: Database.Context = Database.Context(database)
+        let note: Note = Note(id: "n1", title: "original")
+        peer.insert(note)
+        try peer.save()
+        editor.insert(note)
+        peer.delete(Note.self, id: note.id)
+        try peer.save()
+        try editor.save()
+        #expect(try peer.fetch(Note.self, id: note.id) == nil)
+    }
+
+    /// CTX-002 control: a count between the draft and its save changes nothing.
+    @Test func untouchedDraftAfterCountDoesNotRestoreDeletedRow() throws {
+        let database: Database = try Database()
+        let editor: Database.Context = Database.Context(database)
+        let peer: Database.Context = Database.Context(database)
+        let note: Note = Note(id: "n1", title: "original")
+        peer.insert(note)
+        try peer.save()
+        editor.insert(note)
+        peer.delete(Note.self, id: note.id)
+        try peer.save()
+        _ = try editor.fetchCount(Note.self)
+        try editor.save()
+        #expect(try peer.fetch(Note.self, id: note.id) == nil)
+    }
+
+    /// API-001: a fetch checks nothing out; the first insert takes the latest commit as the draft's base.
+    @Test func firstInsertChecksOutTheLatestCommit() throws {
+        let database: Database = try Database()
+        let editor: Database.Context = Database.Context(database)
+        let peer: Database.Context = Database.Context(database)
+        peer.insert(Note(id: "n1", title: "old", body: "old"))
+        try peer.save()
+        var held: Note = try #require(try editor.fetch(Note.self, id: "n1"))
+        peer.insert(Note(id: "n1", title: "old", body: "remote"))
+        try peer.save()
+        #expect(try editor.drafts.fetch(id: .string("n1"), in: "Note") == nil)
+        held.title = "mine"
+        editor.insert(held)
+        let draft: Database.Row = try #require(try editor.drafts.fetch(id: .string("n1"), in: "Note"))
+        let base: Note = try JSONBDecoder().decode(Note.self, from: #require(draft.base))
+        #expect(base.body == "remote")
+        try editor.save()
+        #expect(try peer.fetch(Note.self, id: "n1") == held)
+    }
+
+    /// CTX-001: counting between two inserts of a held edit does not change which fields survive the save.
+    @Test func countingDoesNotChangeWhatAHeldEditSaves() throws {
+        let database: Database = try Database()
+        let editor: Database.Context = Database.Context(database)
+        let peer: Database.Context = Database.Context(database)
+        var held: Note = Note(id: "n1", title: "old", body: "old")
+        peer.insert(held)
+        try peer.save()
+        held.title = "draft"
+        editor.insert(held)
+        peer.insert(Note(id: "n1", title: "old", body: "remote"))
+        try peer.save()
+        _ = try editor.fetchCount(Note.self)
+        held.title = "final"
+        editor.insert(held)
+        try editor.save()
+        #expect(try peer.fetch(Note.self, id: "n1")?.body == "remote")
+    }
+
+    /// CTX-001 control: the same held edit without the count.
+    @Test func heldEditWithoutCountKeepsThePeersField() throws {
+        let database: Database = try Database()
+        let editor: Database.Context = Database.Context(database)
+        let peer: Database.Context = Database.Context(database)
+        var held: Note = Note(id: "n1", title: "old", body: "old")
+        peer.insert(held)
+        try peer.save()
+        held.title = "draft"
+        editor.insert(held)
+        peer.insert(Note(id: "n1", title: "old", body: "remote"))
+        try peer.save()
+        held.title = "final"
+        editor.insert(held)
+        try editor.save()
+        #expect(try peer.fetch(Note.self, id: "n1")?.body == "remote")
+    }
+}

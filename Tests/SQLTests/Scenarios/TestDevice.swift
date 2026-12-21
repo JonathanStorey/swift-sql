@@ -17,23 +17,55 @@ final class TestDevice: Sendable {
     typealias Upload = (type: String, row: Database.Row, response: TestServer.Response)
 
     let server: TestServer
-    let database: Database
-    /// The sync adapter's own context, kept for the device's life and saved once per page, as an adapter keeps one.
-    let inbox: Database.Context
+    /// The database's file, or nil for a database in memory.
+    let url: URL?
+    /// The app's database and the sync adapter's own context, kept for the device's life and saved once per page, as
+    /// an adapter keeps one. Both are replaced by ``relaunch()``.
+    private let launch: Mutex<(database: Database, inbox: Database.Context)>
+
+    /// The app's database, as of the current launch.
+    var database: Database { launch.withLock { (launch: inout (database: Database, inbox: Database.Context)) -> Database in launch.database } }
+    /// The sync adapter's context, as of the current launch.
+    var inbox: Database.Context { launch.withLock { (launch: inout (database: Database, inbox: Database.Context)) -> Database.Context in launch.inbox } }
 
     /// A new device, with an empty database in memory, that syncs with `server`.
     init(_ server: TestServer) throws {
         self.server = server
-        database = try Database()
-        inbox = Database.Context(database)
+        url = nil
+        let database: Database = try Database()
+        launch = Mutex((database: database, inbox: Database.Context(database)))
     }
 
     /// A new device whose database is the file at `url`, as an app's is, that syncs with `server`: only a file has a
     /// write-ahead log, so only here do a context's reads not wait on a transaction.
     init(_ server: TestServer, at url: URL) throws {
         self.server = server
-        database = try Database(at: url)
-        inbox = Database.Context(database)
+        self.url = url
+        let database: Database = try Database(at: url)
+        launch = Mutex((database: database, inbox: Database.Context(database)))
+    }
+
+    /// A new launch of the app, as after the process ends: unsaved drafts in the main context are lost, the adapter's
+    /// context starts empty, and no type is registered.
+    ///
+    /// A file is closed and opened again, so every connection, statement and cache starts fresh. A database in memory
+    /// cannot outlive its connection, so it stays open: its registrations are forgotten, its main context's drafts
+    /// are rolled back, and the adapter gets a new context.
+    func relaunch() throws {
+        try launch.withLock { (launch: inout (database: Database, inbox: Database.Context)) throws -> Void in
+            if let url {
+                try launch.database.close()
+                let database: Database = try Database(at: url)
+                launch = (database: database, inbox: Database.Context(database))
+            } else {
+                launch.database.mainContext.rollback()
+                launch.database.connection.withLock { (connection: inout Database.Connection) -> Void in
+                    connection.schemas = [:]
+                    connection.reconciledVersions = [:]
+                }
+                launch.inbox = Database.Context(launch.database)
+            }
+        }
     }
 
     // MARK: Syncing
@@ -104,11 +136,6 @@ final class TestDevice: Sendable {
     func forgetToken() throws {
         inbox.insert(token: nil)
         try inbox.save()
-    }
-
-    /// Forgets every registered type, as a new launch of the app does.
-    func relaunch() {
-        database.connection.withLock { (connection: inout Database.Connection) -> Void in connection.schemas = [:] }
     }
 
     /// Registers ``Note``, as an app does at launch.

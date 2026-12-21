@@ -74,5 +74,33 @@ extension Scenarios {
                 #expect(try phone.pending().isEmpty)
             }
         }
+
+        /// MERGE-001: a server's own key order is not an edit here: reinserting the note it sent uploads nothing.
+        @Test func aServersReorderedFieldsAreNotAnEditHere() throws {
+            try Scenarios.play {
+                let server: TestServer = TestServer()
+                let phone: TestDevice = try TestDevice(server)
+                server.write(#"{"likes":0,"body":"","title":"Title","id":"n1"}"#, id: "n1")
+                try phone.pull()
+                try phone.insert(try #require(try phone.note("n1")))
+                #expect(try phone.pending().isEmpty)
+            }
+        }
+
+        /// MERGE-002: a field a newer version adds while a draft is held here survives that save and the next one.
+        @Test func aFieldAddedWhileADraftWasHeldSurvivesTwoSaves() throws {
+            try Scenarios.play {
+                let (server, phone, _): (TestServer, TestDevice, TestDevice) = try Editing.synced()
+                try phone.draftEdit(note: "n1") { $0.title = "first" }
+                server.write(#"{"id":"n1","title":"Title","body":"Body","likes":0,"color":"red"}"#, id: "n1")
+                try phone.pull()
+                try phone.save()
+                #expect(try phone.row("n1")?.json?.contains("color") == true)
+                #expect(try phone.row("n1")?.schema == nil)
+                try phone.edit(note: "n1") { $0.title = "second" }
+                try phone.sync()
+                #expect(server.json("n1")?.contains(#""color":"red""#) == true)
+            }
+        }
     }
 }
