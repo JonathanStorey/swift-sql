@@ -209,6 +209,20 @@ extension Database.Connection {
         return true
     }
 
+    /// Writes `upload` over the row with `id` in `table`, and nothing else: how
+    /// ``Database/Context/fetchPending(type:limit:)`` keeps an upload in flight.
+    mutating func update(upload: Database.Row.Upload, id: Database.Row.ID, in table: String) throws {
+        guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
+        let statement: OpaquePointer = try self.statement(#"UPDATE main."\#(table)" SET upload = ?2 WHERE id = ?1"#)
+        defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
+        var code: Int32 = try bind(id, to: statement, at: 1)
+        if code == SQLITE_OK { code = bind(upload.data, to: statement, at: 2) }
+        guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
+        let stepped: Int32 = sqlite3_step(statement)
+        guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
+        changed.insert(table)
+    }
+
     /// Removes the row with `id` from `table`, if there is one. A missing table means no rows rather than an error.
     ///
     /// This deletes the row itself. Deleting a value leaves a tombstone instead, a row whose `value` is nil, so the
@@ -356,12 +370,13 @@ extension Database.Connection {
         }
     }
 
-    /// The names of the tables that hold rows, one per type, in no particular order: every table but SQLite's own
-    /// (`sqlite_…`) and this database's own (`_…`), such as the tokens table. `database` names whose tables:
+    /// The names of the tables that hold rows, one per type, in no particular order: every table with a type's
+    /// columns, so neither SQLite's own (`sqlite_…`), this database's own (`_…`), such as the tokens table, nor one the
+    /// app keeps in the same file. `database` names whose tables:
     /// `"main"`, this connection's own, or one attached to it, as a context reads its container through `"container"`.
     mutating func tables(of database: String = "main") throws -> [String] {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
-        let list: OpaquePointer = try statement(#"SELECT name FROM \#(database).sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite\_%' ESCAPE '\' AND name NOT LIKE '\_%' ESCAPE '\'"#)
+        let list: OpaquePointer = try statement(#"SELECT name FROM \#(database).sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite\_%' ESCAPE '\' AND name NOT LIKE '\_%' ESCAPE '\' AND sql LIKE '%failure TEXT, ours BLOB, theirs BLOB, base BLOB, tag BLOB%'"#)
         defer { sqlite3_reset(list) }
         var names: [String] = []
         var stepped: Int32 = sqlite3_step(list)

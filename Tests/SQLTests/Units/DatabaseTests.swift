@@ -202,7 +202,8 @@ import Versioning
     }
 
     /// A file whose tables were made before uploads were kept in flight gains their column and index at open, and
-    /// its rows read and upload as before.
+    /// its rows read and upload as before. Tables the app keeps in the same file, with a `modified` column or
+    /// without, are left alone.
     @Test func aTableFromBeforeUploadsGainsItsColumn() throws {
         let url: URL = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).sqlite")
         defer { try? FileManager.default.removeItem(at: url) }
@@ -212,6 +213,8 @@ import Versioning
             CREATE TABLE "Note" (id ANY PRIMARY KEY NOT NULL, schema BLOB, modified INTEGER NOT NULL,
                 failure TEXT, ours BLOB, theirs BLOB, base BLOB, tag BLOB) STRICT;
             CREATE INDEX "Note.ready" ON "Note" (modified) WHERE ours IS NOT NULL AND base IS NULL AND failure IS NULL;
+            CREATE TABLE "Settings" (key TEXT PRIMARY KEY, value TEXT);
+            CREATE TABLE "Log" (id INTEGER PRIMARY KEY, modified INTEGER, message TEXT);
             """#
         try #require(sqlite3_exec(handle, older, nil, nil, nil) == SQLITE_OK)
         sqlite3_close(handle)
@@ -221,14 +224,18 @@ import Versioning
         try database.mainContext.save()
         let pending: Database.Row = try #require(try database.mainContext.fetchPending().first?.row)
         #expect(try database.fetch(id: .string("n1"), in: "Note")?.upload == pending.upload)
-        let indexes: [String] = try database.connection.withLock { (connection: inout Database.Connection) throws -> [String] in
-            let statement: OpaquePointer = try connection.statement(#"SELECT name FROM sqlite_schema WHERE type = 'index' AND tbl_name = 'Note' AND sql IS NOT NULL ORDER BY name"#)
-            defer { sqlite3_reset(statement) }
-            var names: [String] = []
-            while sqlite3_step(statement) == SQLITE_ROW { names.append(String(cString: sqlite3_column_text(statement, 0))) }
-            return names
+        func strings(_ sql: String) throws -> [String] {
+            try database.connection.withLock { (connection: inout Database.Connection) throws -> [String] in
+                let statement: OpaquePointer = try connection.statement(sql)
+                defer { sqlite3_reset(statement) }
+                var names: [String] = []
+                while sqlite3_step(statement) == SQLITE_ROW { names.append(String(cString: sqlite3_column_text(statement, 0))) }
+                return names
+            }
         }
-        #expect(indexes == ["Note.ready", "Note.sending"])
+        #expect(try strings(#"SELECT name FROM sqlite_schema WHERE type = 'index' AND sql IS NOT NULL ORDER BY name"#) == ["Note.ready", "Note.sending"])
+        #expect(try strings(#"SELECT name FROM pragma_table_info('Settings')"#) == ["key", "value"])
+        #expect(try strings(#"SELECT name FROM pragma_table_info('Log')"#) == ["id", "modified", "message"])
         try database.close()
     }
 

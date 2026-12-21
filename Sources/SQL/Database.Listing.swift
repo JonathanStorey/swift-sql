@@ -321,10 +321,11 @@ extension Database.Context {
             found.sort { ($0.row.upload == nil ? 1 : 0, $0.row.modified) < ($1.row.upload == nil ? 1 : 0, $1.row.modified) }
             if let limit, limit >= 0, found.count > limit { found.removeLast(found.count - limit) }
             for index: Int in found.indices where found[index].row.upload == nil {
-                guard let ours: Data = found[index].row.ours else { continue }
                 let row: Database.Row = found[index].row
-                found[index].row.upload = Database.Row.Upload(key: UUID(), tag: row.tag, creates: row.theirs == nil, sent: ours)
-                try connection.insert(found[index].row, into: found[index].type)
+                guard let ours: Data = row.ours else { continue }
+                let upload: Database.Row.Upload = Database.Row.Upload(key: UUID(), tag: row.tag, creates: row.theirs == nil, sent: ours)
+                try connection.update(upload: upload, id: row.id, in: found[index].type)
+                found[index].row.upload = upload
             }
             return found
         }

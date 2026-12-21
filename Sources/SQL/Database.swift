@@ -140,17 +140,24 @@ public final class Database: Sendable {
                 #endif
                 sqlite3_exec(handle, "\(collations); PRAGMA user_version = \(Database.collationVersion)", nil, nil, nil)
             }
-            // A table made before uploads were kept in flight gets their column and index.
+            // A type's table made before uploads were kept in flight gets their column and index, together, so an
+            // open that stops partway leaves the table as it was. A table is a type's by its columns: tables the app
+            // keeps in the same file are left alone.
             var older: [String] = []
-            let sql: String = #"SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite\_%' ESCAPE '\' AND name NOT LIKE '\_%' ESCAPE '\' AND sql NOT LIKE '%upload BLOB%'"#
+            let sql: String = #"SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite\_%' ESCAPE '\' AND name NOT LIKE '\_%' ESCAPE '\' AND sql LIKE '%failure TEXT, ours BLOB, theirs BLOB, base BLOB, tag BLOB%' AND sql NOT LIKE '%upload BLOB%'"#
             if sqlite3_prepare_v2(handle, sql, -1, &statement, nil) == SQLITE_OK {
                 while sqlite3_step(statement) == SQLITE_ROW {
                     if let name: UnsafePointer<UInt8> = sqlite3_column_text(statement, 0) { older.append(String(cString: name)) }
                 }
             }
             sqlite3_finalize(statement)
-            for table: String in older where tuned == SQLITE_OK {
-                tuned = sqlite3_exec(handle, #"ALTER TABLE "\#(table)" ADD COLUMN upload BLOB; CREATE INDEX IF NOT EXISTS "\#(table).sending" ON "\#(table)" (modified) WHERE upload IS NOT NULL"#, nil, nil, nil)
+            if tuned == SQLITE_OK, !older.isEmpty {
+                var upgrade: String = "BEGIN IMMEDIATE;"
+                for table: String in older {
+                    upgrade += #" ALTER TABLE "\#(table)" ADD COLUMN upload BLOB; CREATE INDEX "\#(table).sending" ON "\#(table)" (modified) WHERE upload IS NOT NULL;"#
+                }
+                tuned = sqlite3_exec(handle, upgrade + " COMMIT", nil, nil, nil)
+                if tuned != SQLITE_OK, sqlite3_get_autocommit(handle) == 0 { sqlite3_exec(handle, "ROLLBACK", nil, nil, nil) }
             }
         }
         guard tuned == SQLITE_OK else {

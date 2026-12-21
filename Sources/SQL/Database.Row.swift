@@ -135,16 +135,19 @@ extension Database.Row {
     ///
     /// The server keeps `key` with the version it saves and answers a save whose key it already took with that
     /// version's tag, saving nothing again: an idempotency key, as HTTP services and payment APIs take one.
-    struct Upload: Sendable, Hashable {
+    ///
+    /// A class, so a row holds one reference rather than its fields: every row is copied often while it merges, and
+    /// almost none has an upload in flight.
+    final class Upload: Sendable, Hashable {
         /// The key the server keeps with the version this upload saves.
-        var key: UUID
+        let key: UUID
         /// The row's tag when the upload was made: the server version it was made from, if any.
-        var tag: Data?
+        let tag: Data?
         /// Whether the server had no version, so the save makes a new record whatever `tag` names, such as a
         /// deletion on the server.
-        var creates: Bool
+        let creates: Bool
         /// What was sent: JSONB, or ``Database/Row/tombstone`` for a deletion.
-        var sent: Data
+        let sent: Data
 
         /// The tag the save must name as the server's live version, or nil to save a new record.
         var expected: Data? { creates ? nil : tag }
@@ -178,18 +181,21 @@ extension Database.Row {
         }
 
         /// The upload `data` holds, as ``data`` writes it; nil when it is too short to be one.
-        init?(_ data: Data) {
+        convenience init?(_ data: Data) {
             let bytes: [UInt8] = [UInt8](data)
             guard bytes.count >= 21 else { return nil }
             let key: UUID = bytes.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> UUID in UUID(uuid: raw.loadUnaligned(as: uuid_t.self)) }
             let flags: UInt8 = bytes[16]
             let count: Int = bytes[17..<21].reduce(0) { (total: Int, byte: UInt8) -> Int in total << 8 | Int(byte) }
             guard bytes.count >= 21 + count else { return nil }
-            self.key = key
-            tag = flags & 1 == 0 ? nil : Data(bytes[21..<(21 + count)])
-            creates = flags & 2 != 0
-            sent = Data(bytes[(21 + count)...])
+            self.init(key: key, tag: flags & 1 == 0 ? nil : Data(bytes[21..<(21 + count)]), creates: flags & 2 != 0, sent: Data(bytes[(21 + count)...]))
         }
+
+        static func == (lhs: Upload, rhs: Upload) -> Bool {
+            lhs.key == rhs.key && lhs.tag == rhs.tag && lhs.creates == rhs.creates && lhs.sent == rhs.sent
+        }
+
+        func hash(into hasher: inout Hasher) { hasher.combine(key) }
     }
 }
 

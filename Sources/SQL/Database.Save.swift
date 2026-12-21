@@ -108,7 +108,8 @@ extension Database {
                                 }
                                 // A conflict keeps everything as it is: a version that arrived meanwhile merges now
                                 // from `base`, the version before it, and otherwise the next pull brings one.
-                                if let schema {
+                                // Only a version left to merge needs the type; any other answer writes as it is.
+                                if let schema, row.needsMerge {
                                     try connection.reconcile(row, over: stored, using: schema, refusal: refusal)
                                 } else {
                                     if let refusal { row.failure = refusal }
