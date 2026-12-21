@@ -198,32 +198,41 @@ extension Database.Connection {
     ///     let query: PredicateSQL = try PredicateSQL(predicate, on: Database.Connection.document)
     ///     let notes: [Note] = try drafts.fetch(Note.self, in: "Note", where: query, orderedBy: ["(coalesce(ours, theirs) ->> '$.title') COLLATE SWIFT"], limit: 50)
     ///
-    /// Only the rows returned are decoded, straight from SQLite's buffer, into values that share nothing with the
-    /// connection, so they can leave its lock.
+    /// Decode each candidate at most once, directly from SQLite’s buffer before the next step.
     mutating func fetch<T: Decodable & SendableMetatype>(_ type: T.Type, in table: String, where predicate: PredicateSQL?, orderedBy order: [String], limit: Int?) throws -> sending [T] {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
-        guard let statement: OpaquePointer = try list(table, where: predicate, orderedBy: order, limit: limit, selecting: Database.Connection.document) else {
-            return []
-        }
-        defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
-
+        if limit == 0 { return [] }
+        // Keep SQLite's bounded sort for a normal page. Without a stable sort,
+        // stream a single cursor and stop as soon as enough values decode.
+        var bound = order.isEmpty ? nil : limit
+        var skip = 0
         var values: [T] = []
         let decoder: JSONBDecoder = JSONBDecoder()
-        var stepped: Int32 = sqlite3_step(statement)
-        while stepped == SQLITE_ROW {
-            // Decoded in place, from SQLite's buffer, which the next step frees. A decoded value copies all it reads,
-            // so none points into the buffer; the buffer's address is taken as a number for that reason, so the
-            // compiler does not tie the values to the connection, whose statement owns the buffer, and lets them leave
-            // its lock. Copying each document into a `Data` first would do the same at a copy per value.
-            let address: Int = Int(bitPattern: sqlite3_column_blob(statement, 0))
-            let count: Int = Int(sqlite3_column_bytes(statement, 0))
-            if let bytes: UnsafeRawPointer = UnsafeRawPointer(bitPattern: address),
-               let value: T = try? decoder.decode(type, from: UnsafeRawBufferPointer(start: bytes, count: count)) {
-                values.append(value)
+        while let statement = try list(table, where: predicate, orderedBy: order, limit: bound, selecting: Database.Connection.document) {
+            defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
+            var seen = 0
+            var stepped = sqlite3_step(statement)
+            while stepped == SQLITE_ROW {
+                seen += 1
+                if seen > skip {
+                    let address = Int(bitPattern: sqlite3_column_blob(statement, 0))
+                    let count = Int(sqlite3_column_bytes(statement, 0))
+                    if let bytes = UnsafeRawPointer(bitPattern: address),
+                       let value = try? decoder.decode(type, from: UnsafeRawBufferPointer(start: bytes, count: count)) {
+                        values.append(value)
+                        if values.count == limit { return values }
+                    }
+                }
+                stepped = sqlite3_step(statement)
             }
-            stepped = sqlite3_step(statement)
+            guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
+            // A full candidate page with a decode failure may hide readable rows.
+            // Reopen at most once in this snapshot. ORDER BY includes the unique id,
+            // so skip the exact prefix already tried without decoding it again.
+            guard let page = bound, seen == page else { break }
+            skip = seen
+            bound = nil
         }
-        guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
         return values
     }
 
@@ -266,6 +275,7 @@ extension Database.Context {
     /// - Throws: A ``DatabaseError`` for a table name that is empty, holds a double quote, or begins with `sqlite_` or `_`,
     ///   or a database error.
     func fetchPending(type: String? = nil, limit: Int? = nil) throws -> [(type: String, row: Database.Row)] {
+        try requireOpen()
         if let type { try validate(type) }
         // Read through the container's file attached to the drafts, in one snapshot, as a list fetch reads: never
         // waiting on the container's writer, so a sync's download on another thread goes on while it uploads.
@@ -309,7 +319,8 @@ extension Database.Context {
     /// and is the same as `""`.
     /// - Throws: A database error.
     func fetchToken(zone: String? = nil) throws -> Data? {
-        try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Data? in
+        try requireOpen()
+        return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Data? in
             guard let handle: OpaquePointer = drafts.handle else { throw DatabaseError.closed }
             guard let statement: OpaquePointer = try drafts.statement(ifTablesExist: #"SELECT token FROM container."_tokens" WHERE zone = ?1"#) else { return nil }
             defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }

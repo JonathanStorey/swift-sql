@@ -118,6 +118,10 @@ extension Database {
 }
 
 extension Database.Context {
+    func requireOpen() throws {
+        guard container.isOpen else { throw DatabaseError.closed }
+    }
+
     // MARK: Saving
 
     /// Merges every draft and token waiting in the context into its container in one transaction, then clears them.
@@ -135,12 +139,14 @@ extension Database.Context {
     /// of a value changed since, is stamped with the ``Database/Failure``, for the app to resolve by inserting or
     /// deleting again.
     public func save() throws {
+        try requireOpen()
         try container.save(self)
     }
 
     /// Drops every draft and token waiting in the context, as `ModelContext.rollback()` does: what a sync adapter
     /// calls when a batch fails partway, so the context can take the next one.
     public func rollback() {
+        precondition(container.isOpen, "The database is closed.")
         do {
             try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in try drafts.removeAll() }
         } catch {
@@ -169,6 +175,7 @@ extension Database.Context {
     /// It never throws, as SwiftData's does not: it writes only the drafts, in memory. A value or id that cannot
     /// encode, a type with no schema, or a closed or failing container is a programmer error and traps.
     public func insert<T: Codable & Identifiable & SendableMetatype>(_ value: T) where T.ID: Encodable {
+        precondition(container.isOpen, "The database is closed.")
         let id: Database.Row.ID
         let ours: Data
         do {
@@ -188,6 +195,7 @@ extension Database.Context {
     /// Deleting what the container does not have saves as nothing, as does deleting a value inserted here and never
     /// saved. It never throws, as ``insert(_:)`` does not, and traps as it does.
     public func delete<T: Codable & Identifiable & SendableMetatype>(_ type: T.Type, id: T.ID) where T.ID: Encodable {
+        precondition(container.isOpen, "The database is closed.")
         let key: Database.Row.ID
         do {
             key = try Database.Row.ID(id: id)
@@ -211,6 +219,7 @@ extension Database.Context {
     /// A type with no schema, or an id that cannot encode, is a programmer error and traps.
     /// - Throws: A database error reading the container or draft.
     public func fetch<T: Codable & Identifiable & SendableMetatype>(_ type: T.Type, id: T.ID) throws -> T? where T.ID: Encodable {
+        try requireOpen()
         let key: Database.Row.ID
         do {
             key = try Database.Row.ID(id: id)
@@ -238,8 +247,8 @@ extension Database.Context {
     ///
     ///     let firstPage: [Note] = try context.fetch(Note.self, where: #Predicate { $0.rank > 2 }, sortedBy: [SortDescriptor(\.title)], limit: 50)
     ///
-    /// SQLite filters, sorts and limits the drafts and the container's last commit together, in one query, so the
-    /// container's rows are never all decoded: only the ones returned. Values that sort the same come in the order
+    /// SQLite filters and sorts drafts together with the last commit. Unreadable rows
+    /// are skipped and do not consume the limit. Values that sort the same come in the order
     /// SQLite keeps their ids: numbers by value, a `UUID` by its bytes, other text by its UTF-8 bytes, which is not
     /// always `String`'s order for text beyond ASCII; without `sort`, in no set order. The container is read in one snapshot, through its file attached
     /// read-only, so the query never waits on its writer, as ``fetch(_:id:)`` does not.
@@ -257,6 +266,7 @@ extension Database.Context {
     public func fetch<T: Codable & Identifiable & SendableMetatype>(
         _ type: T.Type, where predicate: Predicate<T>? = nil, sortedBy sort: [SortDescriptor<T>] = [], limit: Int? = nil
     ) throws -> [T] where T.ID: Encodable {
+        try requireOpen()
         // SQLite reads a negative limit as none, where `prefix(_:)` traps: neither is what a caller meant.
         if let limit, limit < 0 {
             throw DatabaseError(code: SQLITE_MISUSE, message: "A fetch of \(T.self) asked for a negative limit, \(limit).")
@@ -290,9 +300,8 @@ extension Database.Context {
         }
     }
 
-    /// How many values of `type` the app sees through this context, those `predicate` selects or all, as
-    /// ``fetch(_:where:sortedBy:limit:)`` would list them, as SwiftData's `fetchCount(_:)` counts: SQLite counts, and
-    /// nothing is decoded, so a badge's count reads no value. A stored value that would not decode is counted.
+    /// Counts matching rows in SQL without decoding them. Unreadable rows count,
+    /// so this can exceed the number of values returned by an unlimited fetch.
     ///
     ///     let open: Int = try context.fetchCount(Note.self, where: #Predicate { !$0.isDone })
     ///
@@ -301,6 +310,7 @@ extension Database.Context {
     /// - Throws: A ``DatabaseError`` when SQLite cannot run `predicate` exactly as Swift does, before anything is
     ///   read; a database error reading; or an error decoding a version being merged.
     public func fetchCount<T: Codable & Identifiable & SendableMetatype>(_ type: T.Type, where predicate: Predicate<T>? = nil) throws -> Int where T.ID: Encodable {
+        try requireOpen()
         // As in `fetch(_:where:sortedBy:limit:)`.
         let condition: PredicateSQL? = try predicate.map { (predicate: Predicate<T>) throws -> PredicateSQL in try PredicateSQL(predicate, on: Database.Connection.document) }
         container.index((condition?.equalities ?? []) + (condition?.orderings.prefix(1) ?? []), on: Database.tableName(for: type))
@@ -360,6 +370,7 @@ extension Database.Context {
     /// - Throws: `DecodingError` when `json` is not JSON, or a ``DatabaseError`` for a table name that is empty,
     ///   holds a double quote, or begins with `sqlite_` or `_`.
     func insert(json: String, id: Database.Row.ID, tag: Data, type: String) throws {
+        try requireOpen()
         try validate(type)
         let draft: Database.Row = Database.Row(id: id, schema: nil, modified: Date(), theirs: try JSONBEncoder().encode(parsing: json), tag: tag)
         try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in try drafts.insert(draft, into: type) }
@@ -370,6 +381,7 @@ extension Database.Context {
     /// which stamps ``Database/Failure/deletedOnServer`` so the app can restore it or let it go.
     /// - Throws: A ``DatabaseError`` for a table name that is empty, holds a double quote, or begins with `sqlite_` or `_`.
     func delete(id: Database.Row.ID, tag: Data, type: String) throws {
+        try requireOpen()
         try validate(type)
         let draft: Database.Row = Database.Row(id: id, schema: nil, modified: Date(), tag: tag)
         try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in try drafts.insert(draft, into: type) }
@@ -381,6 +393,7 @@ extension Database.Context {
     /// with nothing to merge.
     /// - Throws: A ``DatabaseError`` for a table name that is empty, holds a double quote, or begins with `sqlite_` or `_`.
     func insert(uploaded row: Database.Row, tag: Data, type: String) throws {
+        try requireOpen()
         try validate(type)
         let draft: Database.Row = Database.Row(id: row.id, schema: nil, modified: Date(), ours: row.value ?? Database.Row.tombstone, tag: tag)
         try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in try drafts.insert(draft, into: type) }
@@ -390,6 +403,7 @@ extension Database.Context {
     /// On save the stored row is stamped, so it stops uploading until the app resolves it; a missing row is left alone.
     /// - Throws: A ``DatabaseError`` for a table name that is empty, holds a double quote, or begins with `sqlite_` or `_`.
     func insert(failure: Database.Failure, id: Database.Row.ID, type: String) throws {
+        try requireOpen()
         try validate(type)
         try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in
             var draft: Database.Row = try drafts.fetch(id: id, in: type) ?? Database.Row(id: id, schema: nil, modified: Date())
@@ -402,6 +416,7 @@ extension Database.Context {
     /// CloudKit answers `changeTokenExpired`. On save it is kept in the same transaction as the changes it ends; nil
     /// `zone` is a feed of the whole database, the same as `""`.
     func insert(token: Data?, zone: String? = nil) {
+        precondition(container.isOpen, "The database is closed.")
         // `.some`, so a nil token is kept as a forgetting rather than removing the key.
         tokens.withLock { (tokens: inout [String: Data?]) -> Void in tokens[zone ?? ""] = .some(token) }
     }

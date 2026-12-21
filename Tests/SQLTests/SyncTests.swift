@@ -637,8 +637,9 @@ import Versioning
 
     @Test func savingToAClosedDatabaseThrowsADatabaseError() throws {
         let database: Database = try synced()
+        database.mainContext.insert(original)
         try database.close()
-        #expect(throws: DatabaseError.self) { try edit(original, in: database) }
+        #expect(throws: DatabaseError.self) { try database.mainContext.save() }
     }
 
     @Test func jsonIsCompactText() throws {

@@ -319,7 +319,7 @@ func reviewIssue(
         #expect(integer == 9_007_199_254_740_993)
     }
 
-    // Proposed page semantics. Current counts explicitly include invalid rows.
+    // Counts include invalid rows, but a page limit counts only readable values.
     @Test func invalidFirstRowDoesNotStarveReadablePage() throws {
         let server = TestServer()
         let phone = try TestDevice(server)
@@ -330,9 +330,7 @@ func reviewIssue(
         let fullList = try phone.notes().map(\.id)
         #expect(fullList == ["n2"])
         let firstPage = try phone.notes(limit: 1).map(\.id)
-        reviewIssue("API-003") {
-            #expect(firstPage == ["n2"])
-        }
+        #expect(firstPage == ["n2"])
     }
 }
 
@@ -416,8 +414,7 @@ extension ReviewRegressions {
         #expect(throws: EncodingError.self) { try JSONBEncoder().encode(Interleaved()) }
     }
 
-    // Policy probe. This records the difference between the lifetime of the
-    // writer and that of the reader attached to a context.
+    // Attached readers must honor explicit writer closure.
     @Test func existingContextRejectsReadsAfterDatabaseClose() throws {
         let db = try Database()
         let ctx = Database.Context(db)
@@ -427,9 +424,7 @@ extension ReviewRegressions {
         let closed: Bool
         do { _ = try ctx.fetch(Note.self, id: "n1"); closed = false }
         catch let error as DatabaseError { closed = error.code == SQLITE_MISUSE }
-        reviewIssue("API-004") {
-            #expect(closed)
-        }
+        #expect(closed)
     }
 }
 

@@ -148,12 +148,17 @@ public final class Database: Sendable {
         }
     }
 
+    // Context readers must not take the writer lock, even to check for closure.
+    private let closed = Atomic<Bool>(false)
+
     /// Whether the connection is open.
     public var isOpen: Bool {
-        connection.withLock { connection in connection.handle != nil }
+        !closed.load(ordering: .acquiring)
     }
 
-    /// Closes the connection. Closing a closed database does nothing.
+    /// Closes the writer and invalidates associated contexts. Closing twice is harmless.
+    /// Reads already in progress may finish. Contexts release their attached readers
+    /// when destroyed. Use a new database and new contexts to reopen the file.
     public func close() throws {
         try connection.withLock { connection in
             guard let open: OpaquePointer = connection.handle else { return }
@@ -165,6 +170,7 @@ public final class Database: Sendable {
                 throw DatabaseError(code: code, message: String(cString: sqlite3_errmsg(open)))
             }
             connection.handle = nil
+            closed.store(true, ordering: .releasing)
         }
     }
 }
