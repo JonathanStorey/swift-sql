@@ -362,6 +362,12 @@ On a failed snapshot, discard the revision and overlay markers for all tables. I
 
 [Recovery tests](../Tests/SQLTests/SnapshotRecoveryTests.swift) inject a trigger abort, an SQLite interrupt during the second overlay insert and a denied COMMIT. They check autocommit, filtered counts, merged values, draft preservation and a subsequent save. SQLite 3.45.3 and 3.51.3 passed 361 debug tests with nine known issues. All 58 focused strict tests passed.
 
+### Automatic index recovery · [#59](https://github.com/JonathanStorey/swift-sql/pull/59)
+
+A failed schema inspection or DDL attempt used to mark the request settled. At capacity, a failed CREATE could also leave the table with five automatic indexes because DROP had already committed. Fetches now retry failed work on the next matching request. A replacement runs DROP and CREATE in one transaction. A full table with no eligible replacement still skips the build.
+
+[Failure injection](../Tests/SQLTests/IndexRecoveryTests.swift) covers denied schema reads, initial creation, replacement creation, deletion and a rejected commit. Each case checks the fetch result, previous index names, transaction state and eventual creation. Both SQLite versions passed 362 debug tests with nine known issues. All 19 focused strict tests passed. Persistent failures can incur repeated work on matching fetches.
+
 ### Reproduced failures
 
 | ID | Observation | Test | Status | Resolution PR |
