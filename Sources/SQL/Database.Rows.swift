@@ -309,6 +309,7 @@ extension Database.Connection {
         refusal: Database.Failure? = nil
     ) throws(DatabaseError) {
         var row = candidate.resolved(using: schema)
+        assert(row.stampHolds(using: schema), "A schema was stamped on \(row.id) without validating it.")
         if let refusal { row.failure = refusal }
         try persist(row, over: stored, in: schema.table)
     }
@@ -347,6 +348,7 @@ extension Database.Connection {
         let current = stored ?? Database.Row(id: draft.id, schema: nil, modified: draft.modified)
         let written = try current.merging(draft, using: schema)
         guard let written else { return }
+        assert(written.stampHolds(using: schema), "A schema was stamped on \(written.id) without validating it.")
         // Kept while an upload is in flight, so its answer finds the row and the deletion uploads after it.
         if written.isDeleted && (written.tag == nil || written.ours == nil) && written.upload == nil {
             if stored != nil { try remove(id: written.id, from: table) }

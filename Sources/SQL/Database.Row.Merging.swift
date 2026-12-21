@@ -346,8 +346,7 @@ extension Database.Row {
             guard let ours: Data = value, let theirs: Data = theirs else {
                 preconditionFailure("An inserted or updated side has a value.")
             }
-            let encoded: Data
-            do { encoded = try Self.merge(ours, theirs, from: ancestor, using: strategy) } catch { throw .serverMergeConflict }
+            guard let encoded: Data = try? Self.merge(ours, theirs, from: ancestor, using: strategy) else { throw .serverMergeConflict }
             merged = encoded
         }
 
@@ -357,5 +356,16 @@ extension Database.Row {
         failure = nil
         // The schema described the value before; a new one waits for registering or a save to validate it.
         if value != previous { schema = nil }
+    }
+}
+
+extension Database.Row {
+    /// Whether a schema stamp on the row holds: unstamped by `entry`, deleted, or a value that decodes as its type,
+    /// whose every field the type reads, and whose own id is the row's key. A stamped row is read without these
+    /// checks, so debug builds assert this wherever a row is written.
+    func stampHolds(using entry: Database.Schema) -> Bool {
+        guard schema == entry.id, let value else { return true }
+        guard let checked = try? JSONBDecoder().decode(entry.type, checking: value) else { return false }
+        return checked.readsEveryKey && Self.matches(checked.value, id: id)
     }
 }
