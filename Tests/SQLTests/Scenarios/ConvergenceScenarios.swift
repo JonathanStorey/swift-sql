@@ -207,6 +207,14 @@ extension Scenarios {
                 for row: Database.Row in try device.rows() where row.failure != nil || row.base != nil {
                     problems.append("device \(index) left \(try TestDevice.describe(row))")
                 }
+                // A stamped row is read without decoding checks, so every stamp must mean the value decodes and its own
+                // id is the row's key, however the merges, downloads and relaunches fell.
+                for row: Database.Row in try device.rows() where row.schema != nil && row.value != nil {
+                    let note: Note? = try? row.decode(Note.self)
+                    if note.map({ (note: Note) -> Database.Row.ID in .string(note.id) }) != row.id {
+                        problems.append("device \(index) stamped a schema on \(try TestDevice.describe(row)), whose value is not its own")
+                    }
+                }
             }
             if !problems.isEmpty {
                 Issue.record("Seed \(seed) did not converge after \(rounds) rounds:\n\(problems.joined(separator: "\n"))\nSteps:\n\(trace.joined(separator: "\n"))")

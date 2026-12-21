@@ -24,6 +24,36 @@ extension Database.Row {
         }
     }
 
+    /// What two sides' changes since one ancestor come to, before either merge's own rules apply: the one decision
+    /// behind saving a draft, ``merging(_:using:)``, and settling a server's version, ``merge(using:)``. Each maps
+    /// every case in its own exhaustive `switch`, so how an app's edit and a server's change differ stays in view
+    /// where each is made.
+    enum Outcome: Hashable, Sendable {
+        /// Ours changed nothing, or both deleted: theirs stands.
+        case theirs
+        /// Theirs changed nothing: ours stands.
+        case ours
+        /// Both changed the value, or both created it: a merge.
+        case merge
+        /// Ours edited what theirs deleted.
+        case editedOverDeletion
+        /// Ours deleted what theirs edited.
+        case deletedOverEdit
+
+        /// The outcome of `ours` and `theirs`, each what that side did since the same ancestor.
+        init(ours: Status, theirs: Status) {
+            self = switch (ours, theirs) {
+            case (.unmodified, _), (.deleted, .deleted): .theirs
+            case (_, .unmodified): .ours
+            case (.updated, .deleted): .editedOverDeletion
+            case (.deleted, .updated): .deletedOverEdit
+            case (.updated, .updated), (.inserted, .inserted): .merge
+            case (.inserted, .updated), (.inserted, .deleted), (.updated, .inserted), (.deleted, .inserted):
+                preconditionFailure("An inserted side had no ancestor, and an updated or deleted side had one.")
+            }
+        }
+    }
+
     /// `ours` and `theirs`, both JSONB, merged as JSON by `strategy`, `ours` winning each conflict: three ways from
     /// `base`, or two ways when there is none, as when both sides created the id. The one merge behind saving a
     /// draft, ``merging(_:using:)``, and settling a server's version, ``resolve(as:using:)``.
@@ -133,17 +163,18 @@ extension Database.Row {
         // The value to write, and whether it is anything but the draft exactly as the app encoded it.
         let value: Data?
         var merged = false
-        switch (draft.status, theirChange) {
-        case (.unmodified, _), (.deleted, .deleted):
+        switch Outcome(ours: draft.status, theirs: theirChange) {
+        case .theirs:
             // Nothing new, unless a merge with the server failed under this row: the app writing its version again,
             // such as deleting again over a local merge conflict, settles that merge as the app chose.
             guard failure != nil, base != nil else { return nil }
             value = draft.value
-        case (_, .unmodified), (.updated, .deleted):
+        case .ours, .editedOverDeletion:
+            // The app's edit over a deletion restores the value, so an edit is not lost to a delete.
             value = draft.value
-        case (.deleted, .updated):
+        case .deletedOverEdit:
             throw Database.Failure.localMergeConflict
-        case (.updated, .updated), (.inserted, .inserted):
+        case .merge:
             guard let ours: Data = draft.value, let stored: Data = self.value else {
                 preconditionFailure("An inserted or updated row has a value.")
             }
@@ -153,32 +184,34 @@ extension Database.Row {
             value = try Self.merge(ours, stored, from: ancestor, using: entry.merge)
             if value == stored { return nil }
             merged = true
-        case (.inserted, .updated), (.inserted, .deleted), (.updated, .inserted), (.deleted, .inserted):
-            preconditionFailure("An inserted side had no base, and an updated or deleted side had one.")
         }
 
         // The decode check. A value the app encoded is valid by construction; a merged or completed one must still
         // decode as the app's type, or the app would write data it cannot read back.
-        var written: Database.Row = self
-        written.schema = entry.id
+        // Whether the app's type describes the value whole. The draft's key was made from the app's value's own id, so
+        // a value written as the app encoded it needs neither check.
+        var describes: Bool = true
         if merged || carried, let value {
             do {
                 if merged {
                     // The peer may have added or removed unmodeled fields.
                     let checked = try decoder.decode(entry.type, checking: value)
                     guard Self.matches(checked.value, id: id) else { throw Database.Failure.schemaMismatch }
-                    if !checked.readsEveryKey { written.schema = nil }
+                    describes = checked.readsEveryKey
                 } else {
                     // A completed draft still contains the fields we just copied.
                     // Check readability without counting every key again.
                     let carriedValue = try decoder.decode(entry.type, from: value)
                     guard Self.matches(carriedValue, id: id) else { throw Database.Failure.schemaMismatch }
-                    written.schema = nil
+                    describes = false
                 }
             } catch {
                 throw Database.Failure.schemaMismatch
             }
         }
+        // Stamped only once the value's own id is known to be this row's key: a stamped row is read without either check.
+        var written: Database.Row = self
+        written.schema = describes ? entry.id : nil
 
         written.modified = draft.modified
         written.failure = nil
@@ -238,15 +271,18 @@ extension Database.Row {
         guard let bytes = row.value else { return (row, nil) }
         do {
             let decoded: T
-            if row.schema == entry.id {
+            var describes: Bool = row.schema == entry.id
+            if describes {
                 decoded = try JSONBDecoder().decode(type, from: bytes)
             } else {
                 // An unknown field requires preserving the original document on the next edit.
                 let checked = try JSONBDecoder().decode(type, checking: bytes)
                 decoded = checked.value
-                if checked.readsEveryKey { row.schema = entry.id }
+                describes = checked.readsEveryKey
             }
             guard Self.matches(decoded, id: id) else { throw Database.Failure.schemaMismatch }
+            // Stamped only once the value's own id is this row's key: a stamped row is read without either check.
+            if describes { row.schema = entry.id }
             if !row.needsMerge, row.failure == .schemaMismatch { row.failure = nil }
             return (row, decoded)
         } catch {
@@ -296,24 +332,23 @@ extension Database.Row {
         let theirChange: Status = Status(ancestor: ancestor, value: theirs)
 
         let merged: Data?
-        switch (status, theirChange) {
-        case (.unmodified, _), (.deleted, .deleted):
+        switch Outcome(ours: status, theirs: theirChange) {
+        case .theirs:
             merged = theirs
-        case (_, .unmodified):
+        case .ours:
             merged = value
-        case (.updated, .deleted):
+        case .editedOverDeletion:
+            // A server's deletion stops an edit made here, for the app to restore it or let it go.
             throw .deletedOnServer
-        case (.deleted, .updated):
+        case .deletedOverEdit:
             throw .localMergeConflict
-        case (.updated, .updated), (.inserted, .inserted):
+        case .merge:
             guard let ours: Data = value, let theirs: Data = theirs else {
                 preconditionFailure("An inserted or updated side has a value.")
             }
             let encoded: Data
             do { encoded = try Self.merge(ours, theirs, from: ancestor, using: strategy) } catch { throw .serverMergeConflict }
             merged = encoded
-        case (.inserted, .updated), (.inserted, .deleted), (.updated, .inserted), (.deleted, .inserted):
-            preconditionFailure("An inserted side had no base, and an updated or deleted side had one.")
         }
 
         // Ours only while it differs from the server's version; nothing of its own is in sync.

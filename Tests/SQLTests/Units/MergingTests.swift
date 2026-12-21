@@ -15,6 +15,23 @@ import Versioning
     let original: Note = Note(id: 1, title: "Title", body: "Body", tags: ["a"])
     let tag: Data = Data([1, 2, 3])
 
+    /// The one decision both merges share: what each pair of sides' changes comes to. Pairs that cannot happen, an
+    /// inserted side against one with an ancestor, are left out, as they trap.
+    @Test func everyPairOfChangesHasOneOutcome() {
+        typealias Status = Database.Row.Status
+        let expected: [(ours: Status, theirs: Status, outcome: Database.Row.Outcome)] = [
+            (.unmodified, .unmodified, .theirs), (.unmodified, .updated, .theirs), (.unmodified, .deleted, .theirs),
+            (.deleted, .deleted, .theirs),
+            (.updated, .unmodified, .ours), (.deleted, .unmodified, .ours), (.inserted, .unmodified, .ours),
+            (.updated, .deleted, .editedOverDeletion),
+            (.deleted, .updated, .deletedOverEdit),
+            (.updated, .updated, .merge), (.inserted, .inserted, .merge),
+        ]
+        for (ours, theirs, outcome) in expected {
+            #expect(Database.Row.Outcome(ours: ours, theirs: theirs) == outcome, "\(ours) over \(theirs)")
+        }
+    }
+
     /// The JSONB of `note`.
     func encoded(_ note: Note) throws -> Data { try JSONBEncoder().encode(note) }
 
