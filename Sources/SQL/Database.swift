@@ -30,6 +30,9 @@ public final class Database: Sendable {
     /// methods compile and keep statements, so they are `mutating`.
     struct Connection {
         var handle: OpaquePointer?
+        /// The folder this connection's database copies `@Asset` files into, which a decoded asset resolves its name
+        /// against: on a context's drafts, the container's.
+        var assetsDirectory: URL?
         var isDrafts: Bool = false
         var statements: [String: OpaquePointer] = [:]
         /// The schema of each type registered on this connection, keyed by the type: see ``register(_:)``.
@@ -74,6 +77,11 @@ public final class Database: Sendable {
     let main: Mutex<Context?> = Mutex(nil)
     /// The URI a context attaches this database by, read-only: its file's, or its shared database in memory's.
     let readOnlyURI: String
+    /// The folder a save copies `@Asset` files into: `Notes.sqlite.assets` beside `Notes.sqlite`, or a temporary
+    /// folder for a database in memory, removed with it, as `URL.temporaryDirectory` names the process's own.
+    let assetsDirectory: URL
+    /// Whether ``assetsDirectory`` is a database in memory's temporary folder, removed when the database is released.
+    private let removesAssetsDirectory: Bool
 
     /// Opens the database file at `url`, creating it if it does not exist.
     public convenience init(at url: URL) throws {
@@ -152,7 +160,14 @@ public final class Database: Sendable {
             sqlite3_close(handle)
             throw DatabaseError(code: tuned, message: "\(message) (\(path))")
         }
-        connection = Mutex(Connection(handle: handle))
+        // A file's path is absolute; a database in memory opens by its `file:` URI.
+        removesAssetsDirectory = !path.hasPrefix("/")
+        assetsDirectory = removesAssetsDirectory
+            ? URL.temporaryDirectory.appending(path: UUID().uuidString + ".assets", directoryHint: .isDirectory)
+            : URL(filePath: path + ".assets", directoryHint: .isDirectory)
+        var opened: Connection = Connection(handle: handle, assetsDirectory: assetsDirectory)
+        if !removesAssetsDirectory { opened.removeUnusedAssets() }
+        connection = Mutex(opened)
     }
 
     /// The version of the order the text collations give, which ``init(path:readOnlyURI:)`` keeps in a file's
@@ -177,6 +192,7 @@ public final class Database: Sendable {
     }()
 
     deinit {
+        if removesAssetsDirectory { try? FileManager.default.removeItem(at: assetsDirectory) }
         connection.withLock { (connection: inout Connection) -> Void in connection.close() }
     }
 

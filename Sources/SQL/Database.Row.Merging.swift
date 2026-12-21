@@ -61,16 +61,22 @@ extension Database.Row {
     /// Merged as JSON by the type's own rules, so `Mergeable` values, identified arrays, sets and optionals merge as
     /// their types do.
     /// - Throws: An error decoding a version as JSON, or merging or encoding the result.
-    private static func merge(_ ours: Data, _ theirs: Data, from base: Data?, using strategy: DefaultMerge<JSONRepresentation>) throws -> Data {
+    private static func merge(_ ours: Data, _ theirs: Data, from base: Data?, using entry: Database.Schema) throws -> Data {
         let decoder: JSONBDecoder = JSONBDecoder()
-        let mine: JSONRepresentation = try decoder.decode(JSONRepresentation.self, from: ours)
-        let yours: JSONRepresentation = try decoder.decode(JSONRepresentation.self, from: theirs)
+        func version(_ bytes: Data) throws -> JSONRepresentation {
+            let document: JSONRepresentation = try decoder.decode(JSONRepresentation.self, from: bytes)
+            return entry.assets?.resolving(document) ?? document
+        }
+        let strategy: DefaultMerge<JSONRepresentation> = entry.merge
+        let mine: JSONRepresentation = try version(ours)
+        let yours: JSONRepresentation = try version(theirs)
         let merged: JSONRepresentation = if let base {
-            try strategy.merge(base: try decoder.decode(JSONRepresentation.self, from: base), ours: mine, theirs: yours)
+            try strategy.merge(base: try version(base), ours: mine, theirs: yours)
         } else {
             try strategy.merge(ours: mine, theirs: yours)
         }
-        return try JSONBEncoder().encode(merged)
+        let result: Data = try JSONBEncoder().encode(merged)
+        return try entry.assets?.adopting(result) ?? result
     }
 
     /// How the row differs from its own ancestor, worked out from its fields alone.
@@ -186,7 +192,7 @@ extension Database.Row {
             // Merged even when the two are equal: both sides making the same change to a `Mergeable` value, such as
             // adding one like each, adds up. A draft is never an echo of the row it saves over. Favoring ours settles
             // every conflict with the draft's side instead of throwing.
-            value = try Self.merge(ours, stored, from: ancestor, using: entry.merge)
+            value = try Self.merge(ours, stored, from: ancestor, using: entry)
             if value == stored { return nil }
             merged = true
         }
@@ -253,7 +259,7 @@ extension Database.Row {
     /// The stored row's value as `type`, settled in memory without writing anything, or nil when deleted, unreadable,
     /// or another record's. A draft keeps its checkout in `base`, so a context decodes drafts directly instead.
     func read<T: Codable & SendableMetatype>(_ type: T.Type, using entry: Database.Schema) -> T? {
-        guard needsResolution(using: entry) else { return try? decode(type) }
+        guard needsResolution(using: entry) else { return try? decode(type, assetsDirectory: entry.assets?.directory) }
         return resolve(as: type, using: entry).value
     }
 
@@ -271,9 +277,9 @@ extension Database.Row {
                 return mismatches(bytes, using: entry)
             }) {
                 row.failure = .schemaMismatch
-                return (row, try? decode(type))
+                return (row, try? decode(type, assetsDirectory: entry.assets?.directory))
             }
-            do throws(Database.Failure) { try row.merge(using: entry.merge) }
+            do throws(Database.Failure) { try row.merge(using: entry) }
             catch { row.failure = error }
         }
         guard let bytes: Data = row.value else { return (row, nil) }
@@ -281,10 +287,10 @@ extension Database.Row {
             let decoded: T
             var describes: Bool = row.schema == entry.id
             if describes {
-                decoded = try JSONBDecoder().decode(type, from: bytes)
+                decoded = try JSONBDecoder(assetsDirectory: entry.assets?.directory).decode(type, from: bytes)
             } else {
                 // An unknown field requires preserving the original document on the next edit.
-                let checked: (value: T, readsEveryKey: Bool) = try JSONBDecoder().decode(type, checking: bytes)
+                let checked: (value: T, readsEveryKey: Bool) = try JSONBDecoder(assetsDirectory: entry.assets?.directory).decode(type, checking: bytes)
                 decoded = checked.value
                 describes = checked.readsEveryKey
             }
@@ -298,7 +304,7 @@ extension Database.Row {
             if needsMerge, row.value != value {
                 row = self
                 row.failure = .schemaMismatch
-                return (row, try? decode(type))
+                return (row, try? decode(type, assetsDirectory: entry.assets?.directory))
             }
             row.schema = nil
             row.failure = .schemaMismatch
@@ -316,7 +322,7 @@ extension Database.Row {
     /// Settles a merge the server left waiting, ``needsMerge``: merges `ours` with `theirs` from `base` by `strategy`,
     /// this device winning each conflict, so the row is ready to upload.
     ///
-    ///     try merge(using: entry.merge)
+    ///     try merge(using: entry)
     ///
     /// Only ``resolve(as:using:)`` merges, as a download of a type not registered yet cannot: the merge waits for
     /// the type. Each side's change is measured against `base`, the server's
@@ -333,7 +339,7 @@ extension Database.Row {
     /// | inserted | inserted | Two-way merge, as both created the id: `base` is a ``tombstone``. |
     ///
     /// The resolver validates the candidate before accepting it. Failure leaves the versions intact.
-    private mutating func merge(using strategy: DefaultMerge<JSONRepresentation>) throws(Database.Failure) {
+    private mutating func merge(using entry: Database.Schema) throws(Database.Failure) {
         guard let base else { return }
         let ancestor: Data? = base == Self.tombstone ? nil : base
         let previous: Data? = value
@@ -355,7 +361,7 @@ extension Database.Row {
             guard let ours: Data = value, let theirs: Data = theirs else {
                 preconditionFailure("An inserted or updated side has a value.")
             }
-            guard let encoded: Data = try? Self.merge(ours, theirs, from: ancestor, using: strategy) else { throw .serverMergeConflict }
+            guard let encoded: Data = try? Self.merge(ours, theirs, from: ancestor, using: entry) else { throw .serverMergeConflict }
             merged = encoded
         }
 

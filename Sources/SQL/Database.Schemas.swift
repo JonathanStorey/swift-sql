@@ -8,17 +8,20 @@ extension Database {
     /// The id is kept beside the schema because `JSONSchema.id` writes and hashes the whole schema on every access.
     /// The merge records the type's `Mergeable` values and `Identifiable` elements once, so each merge of its rows
     /// follows them at no extra cost.
-    typealias Schema = (id: JSONSchema.ID, table: String, schema: JSONSchema, type: any (Codable & SendableMetatype).Type, merge: DefaultMerge<JSONRepresentation>)
+    typealias Schema = (id: JSONSchema.ID, table: String, schema: JSONSchema, assets: Assets?, type: any (Codable & SendableMetatype).Type, merge: DefaultMerge<JSONRepresentation>)
 
-    /// The schema of `type`, inferred from the type alone: no database is involved, and nothing is kept.
+    /// The schema of `type`, inferred from the type alone, and nothing is kept. `directory` is the folder its
+    /// `@Asset` files are copied into, a connection's ``Connection/assetsDirectory``; without one, they stay where
+    /// they are.
     ///
     ///     let schema: Database.Schema = try Database.schema(for: Person.self)
     ///
-    /// - Throws: `DecodingError` when the type has no schema, such as an enum with associated values.
-    static func schema<T: Codable & SendableMetatype>(for type: T.Type) throws -> Schema {
+    /// - Throws: `DecodingError` when the type has no schema, such as an enum with associated values, or an `@Asset`
+    ///   is nested inside another value.
+    static func schema<T: Codable & SendableMetatype>(for type: T.Type, directory: URL? = nil) throws -> Schema {
         let schema: JSONSchema = try JSONSchema(for: type)
         let table: String = tableName(for: type)
-        return (id: schema.id, table: table, schema: schema, type: type, merge: DefaultMerge(favoring: .ours, for: type))
+        return (id: schema.id, table: table, schema: schema, assets: try Assets(schema, directory: directory), type: type, merge: DefaultMerge(favoring: .ours, for: type))
     }
 
     /// Makes `types` known to the database ahead of their first use, as an app may at launch: optional, and
@@ -56,7 +59,7 @@ extension Database.Connection {
         let key: ObjectIdentifier = ObjectIdentifier(type)
         if let kept: Database.Schema = schemas[key] { return kept }
         do {
-            return try Database.schema(for: type)
+            return try Database.schema(for: type, directory: assetsDirectory)
         } catch {
             preconditionFailure("""
                 \(type) cannot be stored: \(error)
