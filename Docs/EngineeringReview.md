@@ -164,7 +164,11 @@ Swift's nested container factories cannot throw. The encoder records the first f
 
 [JSONBIntegrityTests.swift](../Tests/SQLTests/JSONBIntegrityTests.swift) uses SQLite's `jsonb(?)` as the input for numeric boundary cases, including 128-bit integers. Compare re-encoded integers byte for byte with SQLite's canonical integer blobs. Container headers may differ in width, so require strict `json_valid(?, 8)` and compare SQLite's `json(?)` output against its own JSONB for the expected document. Interleaved writes must throw.
 
-Both full Linux debug runs passed on SQLite 3.45.3 and 3.51.3. All 37 focused tests passed in strict debug and release runs. In a local release microbenchmark against #43, encoding arrays of 10,000 ordinary Int64 values took 107 versus 86 ns per integer. Decoding took 101 versus 99 ns. These are medians over 20 samples per revision with 100 array operations per sample. Moving error inspection off the successful path reduced the initial encoding cost from 127 ns. Further work should isolate per-element preparation overhead while retaining invalid-write detection.
+The first version of #44 slowed ordinary Int64 array encoding from 86 to 107 ns per element. Changing the digit loop or forcing inlining did little. Built-in integer arrays now open one container and write each scalar directly. Custom Encodable types still follow the checked container path. SQLite comparisons cover all twelve built-in integer types, empty and nested arrays, and decimal widths through 128 bits.
+
+Final paired Linux release measurements against #43 used 20 samples per revision, alternating runs of 100 arrays of 10,000 Int64 values. Median encoding fell from 80.7 to 26.2 ns per integer (67% less time). Decoding measured 94.7 and 93.8 ns respectively. Run `BENCHMARK=1 swift test -c release -Xswiftc -enable-testing --filter Benchmarks.integerArray` for the repository's best-of-five benchmark.
+
+Both full debug runs passed on SQLite 3.45.3 and 3.51.3 with 15 known issues. All 39 focused strict debug tests and 41 focused release tests including two benchmarks passed.
 
 ### Reproduced failures
 

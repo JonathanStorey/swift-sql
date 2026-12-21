@@ -17,6 +17,18 @@ import Versioning
 /// - `JSONEncoder` then SQLite's `jsonb()`: the text route to JSONB.
 @Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["BENCHMARK"] != nil))
 struct Benchmarks {
+    @Test func integerArray() throws {
+        let values = (0..<10_000).map { Int64($0) - 5_000 }
+        let encoder = JSONBEncoder()
+        let decoder = JSONBDecoder()
+        let bytes = try encoder.encode(values)
+        var total = 0
+        let encode = try nanoseconds(100) { total += try encoder.encode(values).count }
+        let decode = try nanoseconds(100) { total += try decoder.decode([Int64].self, from: bytes).count }
+        #expect(total == 500 * (bytes.count + values.count))
+        print("Int64 array, best of five, ns per integer: encode \(encode / Double(values.count)), decode \(decode / Double(values.count))")
+    }
+
     @Test func person() throws {
         try compare(SQLTests.person, named: "Person", iterations: 100_000)
     }
