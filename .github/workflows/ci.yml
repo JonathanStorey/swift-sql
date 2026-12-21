@@ -4,8 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    # `labeled` reruns the checks when the `slower` label accepts an intended cost.
-    types: [opened, synchronize, reopened, labeled]
+    types: [opened, synchronize, reopened]
   # By hand from the Actions tab, such as for one Linux run of main: with no base to compare, benchmarks only print.
   workflow_dispatch:
 
@@ -40,7 +39,9 @@ jobs:
       - name: Benchmarks, base then this branch, twice
         env:
           HAS_BASE: ${{ steps.base.outcome == 'success' }}
-          BENCHMARK_ACCEPT: ${{ contains(github.event.pull_request.labels.*.name, 'slower') && '1' || '0' }}
+          # Report only: identical code on one shared runner still moved measurements by up to 110%, so speed is
+          # judged on a quiet machine from the printed numbers, never by this step's result.
+          BENCHMARK_ACCEPT: '1'
         run: |
           run() { BENCHMARK=1 swift test -c release -Xswiftc -enable-testing --skip-build --filter "$1"; }
           base() { if [ "$HAS_BASE" = true ]; then (cd /tmp/base && BENCHMARK_RECORD=/tmp/base.json run "$1" > /dev/null 2>&1 || true); fi; }

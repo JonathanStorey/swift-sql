@@ -26,7 +26,7 @@ CI runs all four on Linux, the last three on one release build.
 | `BENCHMARK_MEMORY=1` | Turns on the save memory benchmark. Run it alone: peak memory never goes down within a process. |
 | `BENCHMARK_RECORD=<path>` | Writes every measurement of the run, merged into what `<path>` holds, to `<path>`. |
 | `BENCHMARK_BASELINE=<path>` | Compares every measurement with the one recorded in `<path>`. Without it, measurements print without a comparison. |
-| `BENCHMARK_ACCEPT=1` | Prints regressions without failing. CI sets it for a pull request labeled `slower`. |
+| `BENCHMARK_ACCEPT=1` | Prints regressions without failing. CI always sets it: its comparison only reports. |
 | `BENCHMARK_EXPERIMENTS=1` | Turns on design experiments that are kept for reference and guard nothing (the download backlog). |
 | `SQL_REVIEW_STRICT=1` | Makes every known issue fail as an ordinary test, to see which open bugs remain. |
 
@@ -56,8 +56,8 @@ In a release build a measurement worse than the base by more than its tolerance 
 debug build prints and passes. Unchanged code compared this way on a shared machine still moved single measurements
 by up to 63%, so tolerances catch large regressions only: 50% unless the code names another, file writes 80%, the
 second fetch that builds an index 100%, and SQLite statement memory, which is exact, 10%. A change of a few percent,
-such as an encoder 20% slower, needs a quiet machine and the printed numbers. To accept an intended cost, label the pull
-request `slower`: CI reruns and prints the regressions without failing.
+such as an encoder 20% slower, needs a quiet machine and the printed numbers. On CI's shared runners identical code moved
+by up to 110%, so CI only prints the comparison and never fails on it; speed is judged on a quiet machine.
 
 The save memory benchmark has its own absolute limit and runs on this branch only.
 
