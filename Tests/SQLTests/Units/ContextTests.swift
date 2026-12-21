@@ -141,7 +141,7 @@ import Versioning
         let pending: Database.Row = try #require(try database.fetch(id: .string("n1"), in: "Note"))
 
         let refusing: Database.Context = Database.Context(database)
-        try refusing.insert(failure: .recordTooLarge, id: pending.id, type: "Note")
+        try refusing.insert(failure: .recordTooLarge, uploaded: pending, type: "Note")
         #expect(try database.fetch(id: .string("n1"), in: "Note")?.failure == nil)
         try refusing.save()
         #expect(try database.fetch(id: .string("n1"), in: "Note")?.failure == .recordTooLarge)
@@ -176,8 +176,11 @@ import Versioning
     @Test func aRefusalIsStampedOnAWaitingChange() throws {
         let database: Database = try Database()
         let context: Database.Context = Database.Context(database)
-        try context.insert(json: #"{"id":"n1","title":"Title","body":"","likes":0}"#, id: .string("n1"), tag: Data([1]), type: "Note")
-        try context.insert(failure: .recordTooLarge, id: .string("n1"), type: "Note")
+        let json: String = #"{"id":"n1","title":"Title","body":"","likes":0}"#
+        try context.insert(json: json, id: .string("n1"), tag: Data([1]), type: "Note")
+        // The refusal of an upload of the same value, as the row holds when the answer is saved.
+        let sent: Database.Row = Database.Row(id: .string("n1"), schema: nil, modified: Date(), theirs: try JSONBEncoder().encode(parsing: json))
+        try context.insert(failure: .recordTooLarge, uploaded: sent, type: "Note")
         let draft: Database.Row = try #require(try context.drafts.fetch(id: .string("n1"), in: "Note"))
         #expect(draft.tag == Data([1]))
         #expect(draft.failure == .recordTooLarge)

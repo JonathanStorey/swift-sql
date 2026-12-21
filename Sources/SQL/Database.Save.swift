@@ -16,8 +16,9 @@ extension Database {
     /// ``Failure`` rolls the whole save back, is stamped on that draft, and is thrown.
     ///
     /// Every other draft is the server's latest word on one record: its version in `theirs`, nil for a deletion,
-    /// with its `tag`, and any refusal in `failure`; or, for an upload's confirmation, what was sent in `ours`, with
-    /// the new `tag`. Its `base` stays nil. A draft of a
+    /// with its `tag`, and any refusal in `failure`, with what was refused in `base`; or, for an upload's
+    /// confirmation, what was sent in `ours`, with the new `tag`, and in `base` the tag the upload was made from. A
+    /// draft of a
     /// type registered on the database merges here, by the type's own rules, through the connection. A
     /// draft of any other type is stored as the server sent it, with an edit made here waiting in `ours` and the
     /// version it was made from in `base`, and the same reconcile merges it when its type is registered. Server data
@@ -29,10 +30,12 @@ extension Database {
     /// | In sync, or edited here to this same value | The server's version, in sync. |
     /// | Edited here | Merged with the server's version from the version the edit was made from, now or once the type is registered; a merge that fails is stamped and waits for the app. |
     ///
-    /// A confirmation makes what was sent the server's version: in sync, unless the app changed the row again while
-    /// the upload ran, and then that change, made from what was sent, waits to upload. A confirmed deletion removes
-    /// the row, and a confirmation of a row removed since does nothing. A new server version clears
-    /// any failure; a refusal is stamped after. A row left with neither `ours` nor `theirs` is removed.
+    /// A confirmation makes what was sent the server's version, and never changes what the app sees: in sync, unless
+    /// the app changed the row again while the upload ran, and then that change, made from what was sent, waits to
+    /// upload, a deletion included. A confirmation that arrives after the row moved past the version its upload was
+    /// made from, through a pull or a later answer, keeps the newer version and only marks what it confirms as sent. A
+    /// new server version clears any failure; a refusal is stamped after, only while the row still holds what was
+    /// refused. A row left with neither `ours` nor `theirs` is removed.
     ///
     /// Each token is kept in this database's own `_tokens` table, which no type's table can be named, in the same
     /// transaction as the changes it ends; a nil token forgets its zone's.
@@ -72,17 +75,28 @@ extension Database {
                             }
                             var written: Row? = stored
                             if let tag: Data = draft.tag, draft.ours != nil {
-                                // A confirmation: what was sent, `ours`, is the server's version now. A change the app
-                                // made while the upload ran was made from it, so it stays, waiting to upload, with
-                                // nothing to merge.
-                                if var row: Row = stored {
-                                    let sent: Data? = draft.value
-                                    if row.value == sent { row.ours = nil }
+                                // A confirmation: what was sent, `ours`, is the server's version now. It never changes
+                                // what the app sees: a change the app made while the upload ran, an undo or a deletion
+                                // included, was made from what was sent, so it waits to upload with nothing to merge.
+                                let sent: Data? = draft.value
+                                let visible: Data? = stored?.value
+                                if stored?.tag == draft.base {
+                                    var row: Row = stored ?? Row(id: draft.id, schema: nil, modified: Date())
+                                    row.ours = visible == sent ? nil : (visible ?? Row.tombstone)
                                     row.theirs = sent
                                     row.base = nil
                                     row.tag = tag
                                     row.failure = nil
                                     written = row
+                                } else if var row: Row = stored, row.ours != nil, row.value == sent {
+                                    // A late answer: a pull or a later answer already moved the row past the version
+                                    // the upload was made from. The server's version and tag stay; only the change it
+                                    // confirms is no longer waiting.
+                                    row.ours = nil
+                                    row.base = nil
+                                    written = row
+                                } else {
+                                    return
                                 }
                             } else if let tag: Data = draft.tag {
                                 let theirs: Data? = draft.theirs
@@ -116,7 +130,8 @@ extension Database {
                             }
                             // Confirmations, standalone refusals and unregistered downloads need no typed merge.
                             guard var row = written else { return }
-                            if let failure = draft.failure { row.failure = failure }
+                            // A refusal holds what was refused in `base`: a change the app made since is not refused.
+                            if let failure = draft.failure, draft.base == nil || (row.value ?? Row.tombstone) == draft.base { row.failure = failure }
                             try connection.persist(row, over: stored, in: table)
                         }
                     }
