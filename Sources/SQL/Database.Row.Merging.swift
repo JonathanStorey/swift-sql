@@ -105,6 +105,10 @@ extension Database.Row {
     /// result.
     func merging(_ draft: Database.Row, using entry: Database.Schema) throws -> Database.Row? {
         // The version the app checked out.
+        // A local save must not clear quarantine or copy fields from a foreign row.
+        if failure == .schemaMismatch, let theirs, mismatches(theirs, using: entry) {
+            throw Database.Failure.schemaMismatch
+        }
         let ancestor: Data? = draft.base ?? draft.theirs
         let decoder: JSONBDecoder = JSONBDecoder()
 
@@ -162,11 +166,13 @@ extension Database.Row {
                 if merged {
                     // The peer may have added or removed unmodeled fields.
                     let checked = try decoder.decode(entry.type, checking: value)
+                    guard Self.matches(checked.value, id: id) else { throw Database.Failure.schemaMismatch }
                     if !checked.readsEveryKey { written.schema = nil }
                 } else {
                     // A completed draft still contains the fields we just copied.
                     // Check readability without counting every key again.
-                    _ = try decoder.decode(entry.type, from: value)
+                    let carriedValue = try decoder.decode(entry.type, from: value)
+                    guard Self.matches(carriedValue, id: id) else { throw Database.Failure.schemaMismatch }
                     written.schema = nil
                 }
             } catch {
@@ -187,6 +193,19 @@ extension Database.Row {
 
 extension Database.Row {
     /// A committed row can be read directly only when its schema and merge state are current.
+    // Registration also accepts Codable types without an identifiable key.
+    // Use the model's actual ID so computed properties and CodingKeys work.
+    static func matches(_ model: Any, id: ID) -> Bool {
+        guard let record = model as? any Identifiable else { return true }
+        guard let key = record.id as? any Encodable else { return false }
+        return (try? ID(id: key)) == id
+    }
+
+    private func mismatches(_ bytes: Data, using entry: Database.Schema) -> Bool {
+        guard let model = try? JSONBDecoder().decode(entry.type, from: bytes) else { return false }
+        return !Self.matches(model, id: id)
+    }
+
     private func needsResolution(using entry: Database.Schema) -> Bool {
         schema != entry.id || needsMerge || failure != nil
     }
@@ -205,6 +224,14 @@ extension Database.Row {
     ) -> (row: Self, value: T?) {
         var row = self
         if needsMerge {
+            // A merge can retain our ID while importing fields from another record.
+            if [theirs, base].contains(where: { bytes in
+                guard let bytes, bytes != Self.tombstone else { return false }
+                return mismatches(bytes, using: entry)
+            }) {
+                row.failure = .schemaMismatch
+                return (row, try? decode(type))
+            }
             do throws(Database.Failure) { try row.merge(using: entry.merge) }
             catch { row.failure = error }
         }
@@ -219,6 +246,7 @@ extension Database.Row {
                 decoded = checked.value
                 if checked.readsEveryKey { row.schema = entry.id }
             }
+            guard Self.matches(decoded, id: id) else { throw Database.Failure.schemaMismatch }
             if !row.needsMerge, row.failure == .schemaMismatch { row.failure = nil }
             return (row, decoded)
         } catch {
@@ -228,6 +256,7 @@ extension Database.Row {
                 row.failure = .schemaMismatch
                 return (row, try? decode(type))
             }
+            row.schema = nil
             row.failure = .schemaMismatch
             return (row, nil)
         }

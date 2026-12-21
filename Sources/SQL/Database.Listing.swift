@@ -208,7 +208,7 @@ extension Database.Connection {
         var skip = 0
         var values: [T] = []
         let decoder: JSONBDecoder = JSONBDecoder()
-        while let statement = try list(table, where: predicate, orderedBy: order, limit: bound, selecting: Database.Connection.document) {
+        while let statement = try list(table, where: predicate, orderedBy: order, limit: bound, selecting: Database.Connection.document + ", id") {
             defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
             var seen = 0
             var stepped = sqlite3_step(statement)
@@ -218,7 +218,8 @@ extension Database.Connection {
                     let address = Int(bitPattern: sqlite3_column_blob(statement, 0))
                     let count = Int(sqlite3_column_bytes(statement, 0))
                     if let bytes = UnsafeRawPointer(bitPattern: address),
-                       let value = try? decoder.decode(type, from: UnsafeRawBufferPointer(start: bytes, count: count)) {
+                       let value = try? decoder.decode(type, from: UnsafeRawBufferPointer(start: bytes, count: count)),
+                       Database.Row.matches(value, id: try rowID(statement, 1)) {
                         values.append(value)
                         if values.count == limit { return values }
                     }
