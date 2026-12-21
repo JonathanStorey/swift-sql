@@ -26,6 +26,7 @@ public final class Database: Sendable {
     struct Connection {
         var handle: OpaquePointer?
         var isDrafts = false
+        var listCache = ListCache()
         var statements: [String: OpaquePointer] = [:]
         /// The schema of each type registered on this connection, keyed by the type: see ``register(_:)``.
         var schemas: [ObjectIdentifier: Database.Schema] = [:]
@@ -143,6 +144,7 @@ public final class Database: Sendable {
         // Nothing else can hold the connection now; a failure here has no one to report to.
         // SQLite refuses to close while statements are unfinalized, so they go first.
         connection.withLock { connection in
+            connection.listCache.clear()
             for statement: OpaquePointer in connection.statements.values { sqlite3_finalize(statement) }
             sqlite3_close(connection.handle)
             connection = Connection(handle: nil)
@@ -164,6 +166,7 @@ public final class Database: Sendable {
         try connection.withLock { connection in
             guard let open: OpaquePointer = connection.handle else { return }
             // SQLite refuses to close while statements are unfinalized, so they go first.
+            connection.listCache.clear()
             for statement: OpaquePointer in connection.statements.values { sqlite3_finalize(statement) }
             connection.statements = [:]
             let code: Int32 = sqlite3_close(open)
