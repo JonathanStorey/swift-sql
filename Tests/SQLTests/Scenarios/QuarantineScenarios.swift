@@ -56,7 +56,7 @@ extension Scenarios {
                 #expect(after.base == before.theirs)
                 #expect(try phone.note("n1")?.title == "Local")
                 #expect(try phone.notes().first?.body == "")
-                #expect(try phone.pending().isEmpty)
+                #expect(try phone.waiting().isEmpty)
             }
         }
 

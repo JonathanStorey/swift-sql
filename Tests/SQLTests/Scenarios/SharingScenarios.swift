@@ -30,7 +30,7 @@ extension Scenarios {
                     #expect(try server.note("n1")?.body == "Milk")
                     #expect(try server.note("n2")?.title == "From the widget")
                     // The widget's own adapter has nothing left to send: the app's sync confirmed both.
-                    #expect(try widget.pending().isEmpty)
+                    #expect(try widget.waiting().isEmpty)
                     try widget.pull()
                     #expect(try widget.note("n1") == (try server.note("n1")))
                 }

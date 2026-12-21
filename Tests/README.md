@@ -98,7 +98,11 @@ Each scenario plays a story with a `TestServer` (in memory, versions as tags, a 
 injected writes from other devices or app versions, refusals) and one or more `TestDevice`s. A device holds a
 `Database` in memory or on a file, its sync adapter's context (`inbox`), and the app's main context. Its operations
 are what an app and its adapter do: `insert`, `edit`, `delete`, the drafting forms `draft`, `draftEdit`, `save`, and
-`sync`, `pull`, `push`, `upload`, `confirm`, `register`, `relaunch` (a file is closed and opened again).
+`sync`, `pull`, `push`, `upload`, `confirm`, `register`, `relaunch` (a file is closed and opened again). `pending()`
+hands out uploads, as an adapter does just before sending them, so checks use `waiting()`, which reads what the next
+push would send without handing anything out. The server keeps each save's idempotency key, so an upload sent again
+after a lost answer is answered as the first send was, and `push` sends again while an answer saved something and a
+change still waits.
 
 With `BENCHMARK=1`, each scenario is timed as a whole, fresh server and devices included, and compared with the
 base branch as `Scenario <name>`. A test with arguments keeps one entry per argument, as `Scenario <name> [seed 7]`.
@@ -159,7 +163,12 @@ base branch as `Scenario <name>`. A test with arguments keeps one entry per argu
 - `anUndoDuringAnUploadIsSentNext`: SYNC-004, fixed.
 - `aLateAnswerDoesNotUndoANewerPull`: SYNC-005, fixed.
 - `aRefusalOfAnOldEditDoesNotBlockTheCorrectedOne`: SYNC-006, fixed.
-- `answersArrivingInReverseKeepTheLastAcceptedVersion`: SYNC-009, fixed.
+- `answersArrivingInReverseKeepTheLastAcceptedVersion`: SYNC-009, fixed: an upload sent again, both answers in reverse.
+- `equalLikesOnTwoDevicesBothCount`: SYNC-001, fixed.
+- `aLikeAfterALostAnswerCountsOnce`: SYNC-002, fixed.
+- `aLikeAfterALostAnswerAndARelaunchCountsOnce`: SYNC-010, fixed, on a file.
+- `aNewerVersionOverALostAnswerMergesFromWhatWasSent`: another device builds on a like whose answer was lost here.
+- `aConflictAnsweredAfterAPullMergesWithThatVersion`: a version pulled while the upload's conflict answer is held.
 
 ### Versions (older and newer app versions sharing the server)
 - `aNewerVersionsFieldIsKeptWhenThisVersionEditsTheNote`
@@ -207,20 +216,15 @@ later or in reverse, relaunch), then rounds of syncing until nothing changes, co
 - `threeDevicesMakingRandomChangesToFiveNotesConverge`
 - `twoDevicesFightingOverOneNoteConverge`
 - `threeDevicesWithFilesConverge`: on files, so relaunch closes and opens each file.
-- `likesAreNeverLostOrDoubled(seed:)`: every like made on any device is counted once on the server. Fails today on known issues SYNC-001 and SYNC-002.
+- `likesAreNeverLostOrDoubled(seed:)`: every like made on any device is counted once on the server, with equal likes, lost, late and repeated answers.
 - `likesFromOneDeviceAreCountedExactly(seed:)`: the same oracle with one device, on a file, answers held and reversed.
 - `aFieldOnlyTheNewerAppKnowsSurvivesRandomSyncs(seed:)`: a field written by a newer app version survives every random sync, and its last value wins.
 
 ### Known issues
-Open bugs from `Docs/EngineeringReview.md`, each a scenario of what should happen, wrapped in `reviewIssue(_:)`
-(`Support/KnownIssue.swift`) so it is reported but does not fail. When a fix lands, its wrapper reports that the issue
-no longer occurs, and the wrapper is removed. Run with `SQL_REVIEW_STRICT=1` to fail on each.
-
-| Scenario | Issue |
-| --- | --- |
-| `equalLikesOnTwoDevicesBothCount` | SYNC-001: an equal change from two devices reads as an echo. |
-| `aLikeAfterALostAnswerCountsOnce` | SYNC-002: a change after a lost answer is counted twice. |
-| `aLikeAfterALostAnswerAndARelaunchCountsOnce` | SYNC-010: SYNC-002 across a relaunch, on a file. |
+None are open. An open bug from `Docs/EngineeringReview.md` is a scenario of what should happen, its failing assertion
+wrapped in `reviewIssue(_:)` (`Support/KnownIssue.swift`) so it is reported but does not fail. When a fix lands, its
+wrapper reports that the issue no longer occurs, and the wrapper is removed. Run with `SQL_REVIEW_STRICT=1` to fail on
+each.
 
 ## Unit suites (`Units`)
 

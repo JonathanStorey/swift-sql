@@ -16,26 +16,26 @@ extension Database {
     /// ``Failure`` rolls the whole save back, is stamped on that draft, and is thrown.
     ///
     /// Every other draft is the server's latest word on one record: its version in `theirs`, nil for a deletion,
-    /// with its `tag`, and any refusal in `failure`, with what was refused in `base`; or, for an upload's
-    /// confirmation, what was sent in `ours`, with the new `tag`, and in `base` the tag the upload was made from. A
-    /// draft of a
-    /// type registered on the database merges here, by the type's own rules, through the connection. A
-    /// draft of any other type is stored as the server sent it, with an edit made here waiting in `ours` and the
-    /// version it was made from in `base`, and the same reconcile merges it when its type is registered. Server data
-    /// never needs a registered type.
+    /// with its `tag`; or its answer to an upload, holding that ``Row/upload``. A draft of a type registered on the
+    /// database merges here, by the type's own rules, through the connection. A draft of any other type is stored as
+    /// the server sent it, with an edit made here waiting in `ours` and the version it was made from in `base`, and
+    /// the same reconcile merges it when its type is registered. Server data never needs a registered type.
     ///
     /// | Stored row | Outcome |
     /// |---|---|
     /// | None | The server's version, validated and stamped once its type is registered; nothing for a deletion. |
-    /// | In sync, or edited here to this same value | The server's version, in sync. |
-    /// | Edited here | Merged with the server's version from the version the edit was made from, now or once the type is registered; a merge that fails is stamped and waits for the app. |
+    /// | In sync, or deleted here and on the server | The server's version, in sync. |
+    /// | Edited here | Merged with the server's version from the version the edit was made from, now or once the type is registered, even when the two are equal, as both may have added one like; a merge that fails is stamped and waits for the app. |
+    /// | Edited here, its upload in flight | Kept beside the edit, unmerged, until the answer: only that says whether the server's version holds what was sent. |
     ///
-    /// A confirmation makes what was sent the server's version, and never changes what the app sees: in sync, unless
-    /// the app changed the row again while the upload ran, and then that change, made from what was sent, waits to
-    /// upload, a deletion included. A confirmation that arrives after the row moved past the version its upload was
-    /// made from, through a pull or a later answer, keeps the newer version and only marks what it confirms as sent. A
-    /// new server version clears any failure; a refusal is stamped after, only while the row still holds what was
-    /// refused. A row left with neither `ours` nor `theirs` is removed.
+    /// An answer matches the row's upload in flight by its key, and one to an upload no longer in flight changes
+    /// nothing, so an answer repeated after sending again, or arriving late, is harmless. A save makes what was sent
+    /// the server's version, and never changes what the app sees: in sync, unless the app changed the row again while
+    /// the upload ran, and then that change, made from what was sent, waits to upload, a deletion included. A version
+    /// that arrived while it was in flight came after what was sent, so a change made since merges with it from what
+    /// was sent. A conflict leaves such a version to merge from the version before it, as the server never took what
+    /// was sent. A refusal is stamped only while the row still holds what was refused; a new server version clears
+    /// any failure. A row left with neither `ours` nor `theirs` is removed.
     ///
     /// Each token is kept in this database's own `_tokens` table, which no type's table can be named, in the same
     /// transaction as the changes it ends; a nil token forgets its zone's.
@@ -73,66 +73,94 @@ extension Database {
                                 failed = nil
                                 return
                             }
-                            var written: Row? = stored
-                            if let tag: Data = draft.tag, draft.ours != nil {
-                                // A confirmation: what was sent, `ours`, is the server's version now. It never changes
-                                // what the app sees: a change the app made while the upload ran, an undo or a deletion
-                                // included, was made from what was sent, so it waits to upload with nothing to merge.
-                                let sent: Data? = draft.value
-                                let visible: Data? = stored?.value
-                                if stored?.tag == draft.base {
-                                    var row: Row = stored ?? Row(id: draft.id, schema: nil, modified: Date())
-                                    row.ours = visible == sent ? nil : (visible ?? Row.tombstone)
-                                    row.theirs = sent
-                                    row.base = nil
-                                    row.tag = tag
-                                    row.failure = nil
-                                    written = row
-                                } else if var row: Row = stored, row.ours != nil, row.value == sent {
-                                    // A late answer: a pull or a later answer already moved the row past the version
-                                    // the upload was made from. The server's version and tag stay; only the change it
-                                    // confirms is no longer waiting.
-                                    row.ours = nil
-                                    row.base = nil
-                                    written = row
-                                } else {
-                                    return
-                                }
-                            } else if let tag: Data = draft.tag {
-                                let theirs: Data? = draft.theirs
-                                if var row: Row = stored {
-                                    if theirs != row.theirs { row.failure = nil }
-                                    if row.ours == nil || row.value == theirs {
-                                        // Nothing waiting here, or this device made the same change: the server's
-                                        // version is the value.
+                            if let upload: Row.Upload = draft.upload {
+                                // The server's answer to an upload. One to an upload no longer in flight, such as the
+                                // answer to a send repeated after a lost one, was already received.
+                                guard var row: Row = stored, row.upload?.key == upload.key else { return }
+                                row.upload = nil
+                                let visible: Data = row.value ?? Row.tombstone
+                                var refusal: Failure? = nil
+                                if let tag: Data = draft.tag {
+                                    if row.tag == upload.tag {
+                                        // Saved, and nothing arrived since it was sent: what was sent is the server's
+                                        // version now. What the app sees never changes: a change made while the upload
+                                        // ran, an undo or a deletion included, was made from what was sent, so it
+                                        // waits to upload with nothing to merge.
+                                        row.ours = visible == upload.sent ? nil : visible
+                                        row.theirs = upload.sent == Row.tombstone ? nil : upload.sent
+                                        row.base = nil
+                                        row.tag = tag
+                                        row.failure = nil
+                                    } else if visible == upload.sent {
+                                        // Saved, and a newer server version arrived while it was in flight, made from
+                                        // what was sent, with nothing changed here since: that version is the value.
                                         row.ours = nil
                                         row.base = nil
-                                    } else if let base: Data = row.base {
-                                        // Already waiting to merge from `base`: only the server's side moves, unless it
-                                        // went back to `base`.
-                                        if theirs == (base == Row.tombstone ? nil : base) { row.base = nil }
-                                    } else if theirs != row.theirs {
-                                        // An edit waits here, made from the server version before this one, or from
-                                        // nothing: the merge's ancestor.
-                                        row.base = row.theirs ?? Row.tombstone
+                                    } else {
+                                        // Saved, and a newer version arrived, made from what was sent, as was the
+                                        // change made here since: they merge from what was sent.
+                                        row.base = (row.theirs ?? Row.tombstone) == upload.sent ? nil : upload.sent
                                     }
-                                    row.theirs = theirs
-                                    row.tag = tag
-                                    if row.value != stored?.value { row.schema = nil }
-                                    written = row
-                                } else if let theirs {
-                                    written = Row(id: draft.id, schema: nil, modified: Date(), theirs: theirs, tag: tag)
+                                } else if let failure: Failure = draft.failure, visible == upload.sent {
+                                    // Refused, and the row still holds what was refused: it stops uploading until the
+                                    // app resolves it. A change made since was not refused, and uploads next.
+                                    refusal = failure
                                 }
-                                if let schema, let written {
-                                    try connection.reconcile(written, over: stored, using: schema, refusal: draft.failure)
-                                    return
+                                // A conflict keeps everything as it is: a version that arrived meanwhile merges now
+                                // from `base`, the version before it, and otherwise the next pull brings one.
+                                // Only a version left to merge needs the type; any other answer writes as it is.
+                                if let schema, row.needsMerge {
+                                    try connection.reconcile(row, over: stored, using: schema, refusal: refusal)
+                                } else {
+                                    if let refusal { row.failure = refusal }
+                                    try connection.persist(row, over: stored, in: table)
                                 }
+                                return
                             }
-                            // Confirmations, standalone refusals and unregistered downloads need no typed merge.
-                            guard var row = written else { return }
-                            // A refusal holds what was refused in `base`: a change the app made since is not refused.
-                            if let failure = draft.failure, draft.base == nil || (row.value ?? Row.tombstone) == draft.base { row.failure = failure }
-                            try connection.persist(row, over: stored, in: table)
+                            guard let tag: Data = draft.tag else { return }
+                            // The server's version, or its deletion.
+                            let theirs: Data? = draft.theirs
+                            var written: Row? = nil
+                            if var row: Row = stored {
+                                if theirs != row.theirs { row.failure = nil }
+                                if row.upload != nil {
+                                    // An upload is in flight, and only its answer says whether this version already
+                                    // holds what was sent: it waits beside the app's value, unmerged, from the version
+                                    // before it, as if the server had not saved the upload. A save's answer moves that
+                                    // ancestor to what was sent.
+                                    if theirs != row.theirs || tag != row.tag {
+                                        if row.ours == nil { row.ours = row.theirs ?? Row.tombstone }
+                                        if row.base == nil { row.base = row.theirs ?? Row.tombstone }
+                                    }
+                                } else if row.ours == nil || (row.value == nil && theirs == nil) {
+                                    // Nothing waiting here, or deleted on both sides: the server's version is the
+                                    // value. An equal edit made here is not taken for this one, as it may be another
+                                    // device's equal change, such as one more like; it merges below.
+                                    row.ours = nil
+                                    row.base = nil
+                                } else if let base: Data = row.base {
+                                    // Already waiting to merge from `base`: only the server's side moves, unless it
+                                    // went back to `base`.
+                                    if theirs == (base == Row.tombstone ? nil : base) { row.base = nil }
+                                } else if theirs != row.theirs {
+                                    // An edit waits here, made from the server version before this one, or from
+                                    // nothing: the merge's ancestor.
+                                    row.base = row.theirs ?? Row.tombstone
+                                }
+                                row.theirs = theirs
+                                row.tag = tag
+                                if row.value != stored?.value { row.schema = nil }
+                                written = row
+                            } else if let theirs {
+                                written = Row(id: draft.id, schema: nil, modified: Date(), theirs: theirs, tag: tag)
+                            }
+                            guard let row: Row = written else { return }
+                            if let schema {
+                                try connection.reconcile(row, over: stored, using: schema)
+                            } else {
+                                // A type not registered yet: stored as the server sent it, merged once it is.
+                                try connection.persist(row, over: stored, in: table)
+                            }
                         }
                     }
 

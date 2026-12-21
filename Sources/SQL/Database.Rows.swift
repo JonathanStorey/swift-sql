@@ -104,11 +104,11 @@ extension Database.Connection {
     /// or returns nil when there is none. A missing table means no rows rather than an error.
     ///
     /// `body` gets the statement on its one result row, columns in order: schema, modified, failure, ours, theirs,
-    /// base, tag. The statement is reset when `body` returns, so nothing read in place may outlive it, and nothing
+    /// base, tag, upload. The statement is reset when `body` returns, so nothing read in place may outlive it, and nothing
     /// may be written until then.
     mutating func withRow<R>(id: Database.Row.ID, in table: String, of database: String = "main", _ body: (OpaquePointer) throws -> R) throws -> R? {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
-        let sql: String = #"SELECT schema, modified, failure, ours, theirs, base, tag FROM \#(database)."\#(table)" WHERE id = ?1"#
+        let sql: String = #"SELECT schema, modified, failure, ours, theirs, base, tag, upload FROM \#(database)."\#(table)" WHERE id = ?1"#
         guard let statement: OpaquePointer = try self.statement(ifTablesExist: sql) else { return nil }
         // Reset, not finalize: the statement is kept for the next call. Clearing frees the copied id.
         defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
@@ -126,11 +126,11 @@ extension Database.Connection {
     mutating func insert(_ row: Database.Row, into table: String) throws {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
         let sql: String = #"""
-            INSERT INTO main."\#(table)" (id, schema, modified, failure, ours, theirs, base, tag)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+            INSERT INTO main."\#(table)" (id, schema, modified, failure, ours, theirs, base, tag, upload)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
             ON CONFLICT (id) DO UPDATE SET schema = excluded.schema, modified = excluded.modified,
                 failure = excluded.failure, ours = excluded.ours, theirs = excluded.theirs, base = excluded.base,
-                tag = excluded.tag
+                tag = excluded.tag, upload = excluded.upload
             """#
         var compiled: OpaquePointer? = try self.statement(ifTablesExist: sql)
         if compiled == nil {
@@ -139,7 +139,7 @@ extension Database.Connection {
             var create: String = #"""
                 CREATE TABLE main."\#(table)" (
                     id ANY PRIMARY KEY NOT NULL, schema BLOB, modified INTEGER NOT NULL,
-                    failure TEXT, ours BLOB, theirs BLOB, base BLOB, tag BLOB
+                    failure TEXT, ours BLOB, theirs BLOB, base BLOB, tag BLOB, upload BLOB
                 ) STRICT;
                 """#
             if !isDrafts {
@@ -148,6 +148,7 @@ extension Database.Connection {
                         WHERE ours IS NOT NULL AND base IS NULL AND failure IS NULL;
                     CREATE INDEX main."\#(table).waiting" ON "\#(table)" (id)
                         WHERE ours IS NOT NULL AND base IS NOT NULL AND failure IS NULL;
+                    CREATE INDEX main."\#(table).sending" ON "\#(table)" (modified) WHERE upload IS NOT NULL;
                     """#
             }
             let created: Int32 = sqlite3_exec(handle, create, nil, nil, nil)
@@ -178,6 +179,7 @@ extension Database.Connection {
         if code == SQLITE_OK { code = bind(row.theirs, to: statement, at: 6) }
         if code == SQLITE_OK { code = bind(row.base, to: statement, at: 7) }
         if code == SQLITE_OK { code = bind(row.tag, to: statement, at: 8) }
+        if code == SQLITE_OK { code = bind(row.upload?.data, to: statement, at: 9) }
         guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
         let stepped: Int32 = sqlite3_step(statement)
         guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
@@ -205,6 +207,20 @@ extension Database.Connection {
         guard sqlite3_changes(handle) > 0 else { return false }
         changed.insert(table)
         return true
+    }
+
+    /// Writes `upload` over the row with `id` in `table`, and nothing else: how
+    /// ``Database/Context/fetchPending(type:limit:)`` keeps an upload in flight.
+    mutating func update(upload: Database.Row.Upload, id: Database.Row.ID, in table: String) throws {
+        guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
+        let statement: OpaquePointer = try self.statement(#"UPDATE main."\#(table)" SET upload = ?2 WHERE id = ?1"#)
+        defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
+        var code: Int32 = try bind(id, to: statement, at: 1)
+        if code == SQLITE_OK { code = bind(upload.data, to: statement, at: 2) }
+        guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
+        let stepped: Int32 = sqlite3_step(statement)
+        guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
+        changed.insert(table)
     }
 
     /// Removes the row with `id` from `table`, if there is one. A missing table means no rows rather than an error.
@@ -236,12 +252,12 @@ extension Database.Connection {
     /// connection. Reset before retry or failure stamping, including on throw.
     mutating func forEachRow(in table: String, _ body: (Database.Row) throws -> Void) throws {
         guard let handle else { throw DatabaseError.closed }
-        let sql = #"SELECT schema, modified, failure, ours, theirs, base, tag, id FROM main."\#(table)""#
+        let sql = #"SELECT schema, modified, failure, ours, theirs, base, tag, upload, id FROM main."\#(table)""#
         guard let cursor = try statement(ifTablesExist: sql) else { return }
         defer { sqlite3_reset(cursor) }
         var code = sqlite3_step(cursor)
         while code == SQLITE_ROW {
-            try body(row(try rowID(cursor, 7), from: cursor))
+            try body(row(try rowID(cursor, 8), from: cursor))
             code = sqlite3_step(cursor)
         }
         guard code == SQLITE_DONE else { throw DatabaseError(code: code, handle: handle) }
@@ -259,7 +275,7 @@ extension Database.Connection {
     /// none, unless the type or its rows changed since the last launch.
     mutating func reconcile(_ schema: Database.Schema) throws(DatabaseError) {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
-        let sql: String = #"SELECT schema, modified, failure, ours, theirs, base, tag, id FROM main."\#(schema.table)" WHERE schema IS NOT ?1 OR base IS NOT NULL OR failure IS NOT NULL"#
+        let sql: String = #"SELECT schema, modified, failure, ours, theirs, base, tag, upload, id FROM main."\#(schema.table)" WHERE schema IS NOT ?1 OR base IS NOT NULL OR failure IS NOT NULL"#
         // Read first, then write, so no write happens while the statement is stepping.
         var unsettled: [Database.Row] = []
         do {
@@ -271,7 +287,7 @@ extension Database.Connection {
             guard bound == SQLITE_OK else { throw DatabaseError(code: bound, handle: handle) }
             var stepped: Int32 = sqlite3_step(statement)
             while stepped == SQLITE_ROW {
-                unsettled.append(row(try rowID(statement, 7), from: statement))
+                unsettled.append(row(try rowID(statement, 8), from: statement))
                 stepped = sqlite3_step(statement)
             }
             guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
@@ -331,7 +347,8 @@ extension Database.Connection {
         let current = stored ?? Database.Row(id: draft.id, schema: nil, modified: draft.modified)
         let written = try current.merging(draft, using: schema)
         guard let written else { return }
-        if written.isDeleted && (written.tag == nil || written.ours == nil) {
+        // Kept while an upload is in flight, so its answer finds the row and the deletion uploads after it.
+        if written.isDeleted && (written.tag == nil || written.ours == nil) && written.upload == nil {
             if stored != nil { try remove(id: written.id, from: table) }
         } else {
             try insert(written, into: table)
@@ -353,12 +370,13 @@ extension Database.Connection {
         }
     }
 
-    /// The names of the tables that hold rows, one per type, in no particular order: every table but SQLite's own
-    /// (`sqlite_…`) and this database's own (`_…`), such as the tokens table. `database` names whose tables:
+    /// The names of the tables that hold rows, one per type, in no particular order: every table with a type's
+    /// columns, so neither SQLite's own (`sqlite_…`), this database's own (`_…`), such as the tokens table, nor one the
+    /// app keeps in the same file. `database` names whose tables:
     /// `"main"`, this connection's own, or one attached to it, as a context reads its container through `"container"`.
     mutating func tables(of database: String = "main") throws -> [String] {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
-        let list: OpaquePointer = try statement(#"SELECT name FROM \#(database).sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite\_%' ESCAPE '\' AND name NOT LIKE '\_%' ESCAPE '\'"#)
+        let list: OpaquePointer = try statement(#"SELECT name FROM \#(database).sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite\_%' ESCAPE '\' AND name NOT LIKE '\_%' ESCAPE '\' AND sql LIKE '%failure TEXT, ours BLOB, theirs BLOB, base BLOB, tag BLOB%'"#)
         defer { sqlite3_reset(list) }
         var names: [String] = []
         var stepped: Int32 = sqlite3_step(list)
@@ -534,7 +552,7 @@ func blob(_ statement: OpaquePointer?, _ column: Int32) -> Data? {
 }
 
 /// The row with `id` from the current result of `statement`, whose columns are, in order:
-/// schema, modified, failure, ours, theirs, base, tag.
+/// schema, modified, failure, ours, theirs, base, tag, upload.
 func row(_ id: Database.Row.ID, from statement: OpaquePointer?) -> Database.Row {
     // A schema is 16 bytes of `uuid_t`, read in place; anything else was not written here and is treated as unknown.
     let schema: UUID? = sqlite3_column_blob(statement, 0).flatMap { (bytes: UnsafeRawPointer) -> UUID? in
@@ -553,6 +571,7 @@ func row(_ id: Database.Row.ID, from statement: OpaquePointer?) -> Database.Row 
         ours: blob(statement, 3),
         theirs: blob(statement, 4),
         base: blob(statement, 5),
-        tag: blob(statement, 6)
+        tag: blob(statement, 6),
+        upload: blob(statement, 7).flatMap(Database.Row.Upload.init(_:))
     )
 }

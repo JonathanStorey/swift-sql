@@ -49,8 +49,9 @@ extension Database {
         ///
         /// An app's draft holds its value in `ours` and the container's value it was made from in `base`, with no
         /// `tag`. A server's change holds its version in `theirs`, nil for a deletion, with its `tag`, and any refusal
-        /// in `failure`. An upload's confirmation holds what was sent in `ours` instead, with the new `tag`. A later
-        /// change to a record replaces the earlier one, and a refusal is stamped on whatever waits.
+        /// in `failure`. The server's answer to an upload holds that ``Database/Row/upload``, with the new `tag` when
+        /// it saved, a `failure` when it refused, and neither when the version it named was no longer live. A later
+        /// change to a record replaces the earlier one.
         ///
         /// Its connection's `schemas` keep each type the app touched here, inferred once and never registered, so
         /// saving knows the type of each table of app drafts.
@@ -261,6 +262,35 @@ extension Database.Context {
         return decoded?.id == id ? decoded : nil
     }
 
+    /// Why the value of `type` with `id` is stuck, as the app sees it through this context, or nil when it is not: the
+    /// failure a save stamped on its draft, otherwise the container's, such as ``Database/Failure/deletedOnServer``
+    /// after the server deleted a value edited here, or a refusal of its upload.
+    ///
+    ///     if let failure: Database.Failure = try context.failure(of: Note.self, id: note.id) { /* show it beside the note */ }
+    ///
+    /// The app resolves one by inserting or deleting the value again, which saves its choice. The container's row is
+    /// read as ``fetch(_:id:)`` reads it, from its last commit, with a merge the server left waiting settled in
+    /// memory, so a merge that would fail shows its failure before anything saves it.
+    ///
+    /// A type with no schema, or an id that cannot encode, is a programmer error and traps.
+    /// - Throws: A database error reading the container or draft.
+    public func failure<T: Codable & Identifiable & SendableMetatype>(of type: T.Type, id: T.ID) throws -> Database.Failure? where T.ID: Encodable {
+        try requireOpen()
+        let key: Database.Row.ID
+        do {
+            key = try Database.Row.ID(id: id)
+        } catch {
+            preconditionFailure("The id of \(type) cannot be stored: \(error)")
+        }
+        return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Database.Failure? in
+            let schema: Database.Schema = drafts.draftSchema(for: type)
+            if drafts.changed.contains(schema.table), let failure: Database.Failure = try drafts.fetch(id: key, in: schema.table)?.failure {
+                return failure
+            }
+            return try drafts.fetch(id: key, in: schema.table, of: "container")?.resolved(using: schema).failure
+        }
+    }
+
     /// The values of `type` the app sees through this context, those `predicate` selects or all, sorted by `sort`,
     /// at most `limit`: each draft's value where it has one, otherwise the container's, as ``fetch(_:id:)`` reads one.
     /// A deletion, or a value that does not decode, is never returned.
@@ -407,34 +437,47 @@ extension Database.Context {
         try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in try drafts.insert(draft, into: type) }
     }
 
-    /// Receives the server's answer that it saved `row`, as ``fetchPending(type:limit:)`` returned it, under `tag`.
-    /// The draft holds what was sent in `ours`, the one server draft that does. On save the row is in sync, unless the
-    /// app changed it again while the upload ran: that change was made from what was sent, so it waits to upload
-    /// with nothing to merge.
+    /// Receives the server's answer that it saved `row`'s upload, as ``fetchPending(type:limit:)`` handed it out,
+    /// as the version `tag` names. On save the row is in sync, unless the app changed it again while the upload ran:
+    /// that change was made from what was sent, so it waits to upload with nothing to merge. A server version that
+    /// arrived while the upload was in flight came after what was sent, so it merges with that change from what was
+    /// sent.
+    ///
+    /// An answer to an upload no longer in flight, such as the answer to a send repeated after a lost one, was
+    /// already received, and changes nothing.
     /// - Throws: A ``DatabaseError`` for a table name that is empty, holds a double quote, or begins with `sqlite_` or `_`.
     func insert(uploaded row: Database.Row, tag: Data, type: String) throws {
-        try requireOpen()
-        try validate(type)
-        // `base` holds the tag the upload was made from, so an answer that arrives after a newer version is not
-        // taken for the newest.
-        let draft: Database.Row = Database.Row(id: row.id, schema: nil, modified: Date(), ours: row.value ?? Database.Row.tombstone, base: row.tag, tag: tag)
-        try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in try drafts.insert(draft, into: type) }
+        try answer(row, tag: tag, type: type)
     }
 
-    /// Receives the server's refusal of `row`, as ``fetchPending(type:limit:)`` returned it, as `failure`, stamped on
-    /// any change to it already waiting. On save the stored row is stamped, so it stops uploading until the app
-    /// resolves it, unless the app changed it since it was sent: that change was not refused, and uploads next. A
-    /// missing row is left alone.
+    /// Receives the server's refusal of `row`'s upload, as ``fetchPending(type:limit:)`` handed it out, as `failure`.
+    /// On save the stored row is stamped, so it stops uploading until the app resolves it, unless the app changed it
+    /// since it was sent: that change was not refused, and uploads next. A missing row is left alone.
     /// - Throws: A ``DatabaseError`` for a table name that is empty, holds a double quote, or begins with `sqlite_` or `_`.
     func insert(failure: Database.Failure, uploaded row: Database.Row, type: String) throws {
+        try answer(row, failure: failure, type: type)
+    }
+
+    /// Receives the server's answer that it did not save `row`'s upload, as ``fetchPending(type:limit:)`` handed it
+    /// out, because the version the upload named is no longer its live one. On save the upload is no longer in
+    /// flight: a server version that arrived meanwhile merges with the change now, and otherwise the next pull
+    /// brings the version to merge with, before the change uploads again.
+    /// - Throws: A ``DatabaseError`` for a table name that is empty, holds a double quote, or begins with `sqlite_` or `_`.
+    func insert(conflicted row: Database.Row, type: String) throws {
+        try answer(row, type: type)
+    }
+
+    /// Keeps the server's answer to `row`'s upload as a draft holding the upload: saved under `tag`, refused with
+    /// `failure`, or neither for a conflict. It replaces any change to the record already waiting in this context,
+    /// so save a page of downloads before receiving answers in the same context.
+    private func answer(_ row: Database.Row, tag: Data? = nil, failure: Database.Failure? = nil, type: String) throws {
         try requireOpen()
         try validate(type)
-        try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in
-            var draft: Database.Row = try drafts.fetch(id: row.id, in: type) ?? Database.Row(id: row.id, schema: nil, modified: Date())
-            draft.failure = failure
-            draft.base = row.value ?? Database.Row.tombstone
-            try drafts.insert(draft, into: type)
+        guard let upload: Database.Row.Upload = row.upload else {
+            preconditionFailure("Answer an upload that fetchPending(type:limit:) handed out.")
         }
+        let draft: Database.Row = Database.Row(id: row.id, schema: nil, modified: Date(), failure: failure, tag: tag, upload: upload)
+        try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in try drafts.insert(draft, into: type) }
     }
 
     /// Receives `token`, the server's bookmark in its feed of changes for `zone`, or its loss when nil, as when

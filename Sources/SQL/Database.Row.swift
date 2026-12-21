@@ -54,6 +54,9 @@ extension Database {
         var base: Data?
         /// The server's metadata for `theirs`, such as an ETag or `CKRecord` system fields; nil means never synced.
         var tag: Data?
+        /// The upload sent and not yet answered; nil when none is in flight. While it is set, a server version that
+        /// arrives waits beside `ours`, unmerged, until the answer says whether the server took what was sent.
+        var upload: Upload?
 
         /// A new row holding `value`, as an app creates one: keyed by its `id`, modified now, and never synced.
         ///
@@ -70,7 +73,7 @@ extension Database {
         /// A row with every field given, as the database reads one or a sync download writes one.
         init(
             id: ID, schema: UUID?, modified: Date, failure: Failure? = nil,
-            ours: Data? = nil, theirs: Data? = nil, base: Data? = nil, tag: Data? = nil
+            ours: Data? = nil, theirs: Data? = nil, base: Data? = nil, tag: Data? = nil, upload: Upload? = nil
         ) {
             self.id = id
             self.schema = schema
@@ -80,6 +83,7 @@ extension Database {
             self.theirs = theirs
             self.base = base
             self.tag = tag
+            self.upload = upload
         }
 
         /// The document as JSONB: `ours` when this device has a change, otherwise `theirs`; nil when deleted.
@@ -96,7 +100,9 @@ extension Database {
 
         /// Whether the server moved on under this device's change, so `ours` must merge with `theirs` before it
         /// uploads. Registering the row's type makes the merge, as a save makes it for a type already registered.
-        var needsMerge: Bool { base != nil }
+        /// While an upload is in flight the merge waits for its answer: its ancestor is what was sent if the server
+        /// saved it, and `base` if not.
+        var needsMerge: Bool { base != nil && upload == nil }
 
         /// The document as compact JSON text, as a server stores it, or nil when deleted.
         ///
@@ -119,6 +125,77 @@ extension Database {
             }
             return try JSONBDecoder().decode(type, from: value)
         }
+    }
+}
+
+extension Database.Row {
+    /// One upload of a row, from when ``Database/Context/fetchPending(type:limit:)`` hands it out until the server's
+    /// answer is received: the same request every time it is handed out, so sending it again after an answer was
+    /// lost is answered as the first send was.
+    ///
+    /// The server keeps `key` with the version it saves and answers a save whose key it already took with that
+    /// version's tag, saving nothing again: an idempotency key, as HTTP services and payment APIs take one.
+    ///
+    /// A class, so a row holds one reference rather than its fields: every row is copied often while it merges, and
+    /// almost none has an upload in flight.
+    final class Upload: Sendable, Hashable {
+        /// The key the server keeps with the version this upload saves.
+        let key: UUID
+        /// The row's tag when the upload was made: the server version it was made from, if any.
+        let tag: Data?
+        /// Whether the server had no version, so the save makes a new record whatever `tag` names, such as a
+        /// deletion on the server.
+        let creates: Bool
+        /// What was sent: JSONB, or ``Database/Row/tombstone`` for a deletion.
+        let sent: Data
+
+        /// The tag the save must name as the server's live version, or nil to save a new record.
+        var expected: Data? { creates ? nil : tag }
+
+        /// What was sent as compact JSON text, as the server stores it, or nil for a deletion.
+        /// - Throws: `DecodingError` when the stored JSONB is not valid.
+        var json: String? {
+            get throws {
+                guard sent != Database.Row.tombstone else { return nil }
+                return try JSONBDecoder().decode(JSONRepresentation.self, from: sent).description
+            }
+        }
+
+        init(key: UUID, tag: Data?, creates: Bool, sent: Data) {
+            self.key = key
+            self.tag = tag
+            self.creates = creates
+            self.sent = sent
+        }
+
+        /// The upload as the `upload` column keeps it: the key's 16 bytes, one byte of flags (1: has a tag, 2:
+        /// creates), the tag's length as 4 big-endian bytes and the tag, then what was sent.
+        var data: Data {
+            var data: Data = withUnsafeBytes(of: key.uuid) { (bytes: UnsafeRawBufferPointer) -> Data in Data(bytes) }
+            data.append((tag == nil ? 0 : 1) | (creates ? 2 : 0))
+            let count: UInt32 = UInt32(tag?.count ?? 0)
+            withUnsafeBytes(of: count.bigEndian) { (bytes: UnsafeRawBufferPointer) -> Void in data.append(contentsOf: bytes) }
+            if let tag { data.append(tag) }
+            data.append(sent)
+            return data
+        }
+
+        /// The upload `data` holds, as ``data`` writes it; nil when it is too short to be one.
+        convenience init?(_ data: Data) {
+            let bytes: [UInt8] = [UInt8](data)
+            guard bytes.count >= 21 else { return nil }
+            let key: UUID = bytes.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> UUID in UUID(uuid: raw.loadUnaligned(as: uuid_t.self)) }
+            let flags: UInt8 = bytes[16]
+            let count: Int = bytes[17..<21].reduce(0) { (total: Int, byte: UInt8) -> Int in total << 8 | Int(byte) }
+            guard bytes.count >= 21 + count else { return nil }
+            self.init(key: key, tag: flags & 1 == 0 ? nil : Data(bytes[21..<(21 + count)]), creates: flags & 2 != 0, sent: Data(bytes[(21 + count)...]))
+        }
+
+        static func == (lhs: Upload, rhs: Upload) -> Bool {
+            lhs.key == rhs.key && lhs.tag == rhs.tag && lhs.creates == rhs.creates && lhs.sent == rhs.sent
+        }
+
+        func hash(into hasher: inout Hasher) { hasher.combine(key) }
     }
 }
 

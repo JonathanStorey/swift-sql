@@ -17,8 +17,8 @@ extension Scenarios {
                 #expect(try mac.note("n1") == note)
                 #expect(try server.note("n1") == note)
                 // Both in sync: nothing left to send.
-                #expect(try phone.pending().isEmpty)
-                #expect(try mac.pending().isEmpty)
+                #expect(try phone.waiting().isEmpty)
+                #expect(try mac.waiting().isEmpty)
             }
         }
 
@@ -51,7 +51,7 @@ extension Scenarios {
                 try mac.sync()
                 #expect(try mac.note("n42")?.title == "Note 42")
                 #expect(try mac.rows().count == 100)
-                #expect(try phone.pending().isEmpty)
+                #expect(try phone.waiting().isEmpty)
             }
         }
 
@@ -83,7 +83,7 @@ extension Scenarios {
                 // Registering the type, as the app's first save or its launch does, settles the row.
                 try phone.register()
                 #expect(try phone.row("n1")?.schema != nil)
-                #expect(try phone.pending().isEmpty)
+                #expect(try phone.waiting().isEmpty)
             }
         }
     }

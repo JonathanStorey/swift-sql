@@ -203,7 +203,7 @@ extension Scenarios {
                 if try device.notes() != served { problems.append("device \(index) lists \(try device.notes().map(\.id)), the server \(served.map(\.id))") }
                 if try device.database.mainContext.fetchCount(Note.self) != served.count { problems.append("device \(index) counts other than \(served.count)") }
                 if try !device.drafts().isEmpty { problems.append("device \(index) kept drafts") }
-                if try !device.pending().isEmpty { problems.append("device \(index) still has changes to send") }
+                if try !device.waiting().isEmpty { problems.append("device \(index) still has changes to send") }
                 for row: Database.Row in try device.rows() where row.failure != nil || row.base != nil {
                     problems.append("device \(index) left \(try TestDevice.describe(row))")
                 }
@@ -262,7 +262,7 @@ extension Scenarios {
             for device in devices {
                 try device.pull()
                 #expect(try device.note("n1") == intended)
-                #expect(try device.pending().isEmpty)
+                #expect(try device.waiting().isEmpty)
             }
         }
 
@@ -307,10 +307,9 @@ extension Scenarios {
         /// Every like is counted exactly once on the server, however the syncs, answers and relaunches fall: the
         /// expected total comes from the likes made, never from a device or the server.
         ///
-        /// One note, made once and never deleted, so every like has a known place to land. Equal likes on two devices
-        /// from the same version (SYNC-001) and a like after a lost or late answer (SYNC-002) still lose or double
-        /// some, so the final count is a known issue for the seeds that reach them. When both are fixed, every seed
-        /// passes and the wrapper reports it.
+        /// One note, made once and never deleted, so every like has a known place to land: equal likes on two devices
+        /// from the same version (SYNC-001), likes after lost or late answers (SYNC-002), and answers repeated when an
+        /// upload is sent again.
         @Test(arguments: [7, 19, 42, 77] as [UInt64])
         func likesAreNeverLostOrDoubled(seed: UInt64) throws {
             try Scenarios.play(variant: "seed \(seed)", iterations: 1) {
@@ -351,11 +350,9 @@ extension Scenarios {
                 let counted: Int? = try server.note("n1")?.likes.rawValue
                 for device: TestDevice in devices {
                     #expect(try device.note("n1")?.likes.rawValue == counted, "Seed \(seed): a device disagrees with the server")
-                    #expect(try device.pending().isEmpty)
+                    #expect(try device.waiting().isEmpty)
                 }
-                reviewIssue("SYNC-001, SYNC-002", intermittent: true) {
-                    #expect(counted == likes, "Seed \(seed): \(likes) likes made, \(lostAnswers) answers lost")
-                }
+                #expect(counted == likes, "Seed \(seed): \(likes) likes made, \(lostAnswers) answers lost")
             }
         }
 
@@ -429,9 +426,9 @@ extension Scenarios {
         }
 
         /// One device likes while the others only read and sync, with answers held, delivered late or in reverse, and
-        /// relaunches from its file between. Held answers always arrive before the liker's next pull or relaunch: an
-        /// answer that arrives after a pull, or never, is the lost answer of SYNC-002. No two likes start from the
-        /// same version either, so every like must count exactly once today.
+        /// relaunches from its file between. Held answers always arrive before the liker's next pull or relaunch: the
+        /// other likes test covers answers that arrive after a pull, or never. No two likes start from the same
+        /// version either.
         @Test(arguments: [5, 23, 61] as [UInt64])
         func likesFromOneDeviceAreCountedExactly(seed: UInt64) throws {
             try Scenarios.play(variant: "seed \(seed)", iterations: 1) {

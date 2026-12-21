@@ -51,7 +51,7 @@ extension Scenarios {
                 try phone.sync()
                 #expect(try phone.note("n1") == nil)
                 #expect(try phone.row("n1")?.failure == .schemaMismatch)
-                #expect(try phone.pending().isEmpty)
+                #expect(try phone.waiting().isEmpty)
                 #expect(server.saves == 0)
                 // The record is fixed elsewhere, and reads here once it arrives.
                 server.write(#"{"id":"n1","title":"Seven","body":"","likes":0}"#, id: "n1")
@@ -71,7 +71,7 @@ extension Scenarios {
                 try phone.sync()
                 #expect(try phone.row("n1")?.schema == (try Database.schema(for: Note.self).id))
                 #expect(try phone.note("n1")?.likes.rawValue == 2)
-                #expect(try phone.pending().isEmpty)
+                #expect(try phone.waiting().isEmpty)
             }
         }
 
@@ -83,7 +83,7 @@ extension Scenarios {
                 server.write(#"{"likes":0,"body":"","title":"Title","id":"n1"}"#, id: "n1")
                 try phone.pull()
                 try phone.insert(try #require(try phone.note("n1")))
-                #expect(try phone.pending().isEmpty)
+                #expect(try phone.waiting().isEmpty)
             }
         }
 
