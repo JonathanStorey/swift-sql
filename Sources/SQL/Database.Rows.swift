@@ -152,8 +152,9 @@ extension Database.Connection {
                     CREATE INDEX main."\#(table).sending" ON "\#(table)" (modified) WHERE upload IS NOT NULL;
                     """#
             }
-            // References are read by either end, never by scanning them all.
-            if !isDrafts, table == Database.tableName(for: Relationship.Reference.self) { create += Self.referenceIndexes }
+            // References are read by either end, never by scanning them all, drafts too: each link a context makes
+            // looks up the references at its ends, so a batch of links would otherwise read every drafted one for each.
+            if table == Database.tableName(for: Relationship.Reference.self) { create += Self.referenceIndexes }
             let created: Int32 = sqlite3_exec(handle, create, nil, nil, nil)
             guard created == SQLITE_OK else { throw DatabaseError(code: created, handle: handle) }
             compiled = try self.statement(sql)
@@ -489,12 +490,28 @@ extension Database.Connection {
             if let real: Double = Double(text) { return sqlite3_bind_double(statement, index, real) }
             return sqlite3_bind_text(statement, index, text, Int32(text.utf8.count), Self.transient)
         default:
-            var jsonb: Data = try JSONBEncoder().encode(id)
-            // 16 bytes is a UUID key's length. A container that encodes to exactly that takes a 9-byte header instead of
-            // 5, which JSONB allows, so a composite key and a UUID key never look alike.
-            if jsonb.count == 16, jsonb[0] & 0xF0 == 0xE0 { jsonb = Data([0xF0 | jsonb[0] & 0x0F, 0, 0, 0, 0]) + jsonb.dropFirst() }
-            return bind(jsonb, to: statement, at: index)
+            return bind(try compositeKey(id), to: statement, at: index)
         }
+    }
+
+    /// A composite id's key: its JSONB with every object's keys sorted, so the key is the same whichever order its
+    /// fields were written in, by the app's type, by a server, or by a reference's text, which sorts them too.
+    static func compositeKey(_ id: Database.Row.ID) throws -> Data {
+        func sorted(_ value: Database.Row.ID) -> Database.Row.ID {
+            switch value {
+            case .object(let fields):
+                return .object(fields.map { (key: $0.key, value: sorted($0.value)) }.sorted { $0.key < $1.key })
+            case .array(let elements):
+                return .array(elements.map(sorted))
+            default:
+                return value
+            }
+        }
+        var jsonb: Data = try JSONBEncoder().encode(sorted(id))
+        // 16 bytes is a UUID key's length. A container that encodes to exactly that takes a 9-byte header instead of
+        // 5, which JSONB allows, so a composite key and a UUID key never look alike.
+        if jsonb.count == 16, jsonb[0] & 0xF0 == 0xE0 { jsonb = Data([0xF0 | jsonb[0] & 0x0F, 0, 0, 0, 0]) + jsonb.dropFirst() }
+        return jsonb
     }
 
     /// Binds a blob, or NULL for nil.

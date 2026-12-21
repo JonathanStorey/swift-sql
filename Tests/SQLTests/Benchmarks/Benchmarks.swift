@@ -684,16 +684,20 @@ struct Benchmarks {
         #expect(sink > 0)
     }
 
-    /// Relationships on a file of shelves holding 10 books each, at 100 and 1,000 shelves, so a time that grows with
-    /// every link in the file shows as the larger size costing more per query:
+    /// Relationships on a file of shelves holding 10 books each, at 100, 1,000 and 10,000 shelves, so a time that
+    /// grows with every reference in the file shows as the larger size costing more per query:
     /// - linking one book to a shelf and saving;
-    /// - a shelf's 10 books, and their count;
-    /// - shelves whose books include one titled a value, and books on a given shelf, by predicate.
+    /// - a shelf's 10 books, and their count, and that count for each of up to 1,000 fetched shelves, which reads
+    ///   `$books` through the closure that captures its holder;
+    /// - shelves whose books include one titled a value, and books on a given shelf, by predicate;
+    /// - deleting a shelf whose 10 books cascade, and letting go of a book's only tag under `.deleteOrphans`, each
+    ///   saved.
     @Test func relationships() throws {
         typealias Shelf = ReferencesTests.Shelf
         typealias Book = ReferencesTests.Book
+        typealias Tag = ReferencesTests.Tag
         var lines: [String] = []
-        for shelves: Int in [100, 1_000] {
+        for shelves: Int in [100, 1_000, 10_000] {
             let folder: URL = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             defer { try? FileManager.default.removeItem(at: folder) }
@@ -706,6 +710,11 @@ struct Benchmarks {
                     try context.insert(value, into: Shelf(id: "s\(shelf)").books)
                 }
             }
+            // Shelves to delete and tagged books to untag, 5 rounds of 20 each, as `Benchmark.nanoseconds` runs.
+            for doomed: Int in 0..<100 {
+                for book: Int in 0..<10 { try context.insert(Book(id: "d\(doomed)-\(book)"), into: Shelf(id: "d\(doomed)").books) }
+                try context.insert(Tag(id: "t\(doomed)"), into: Book(id: "tagged\(doomed)").tags)
+            }
             try context.save()
             let shelf: Shelf = Shelf(id: "s7")
             var sink: Int = 0
@@ -717,6 +726,10 @@ struct Benchmarks {
             }
             let fetch: Double = try Benchmark.nanoseconds(200) { sink &+= try context.fetch(shelf.books).count }
             let count: Double = try Benchmark.nanoseconds(200) { sink &+= try context.fetchCount(shelf.books) }
+            let fetched: [Shelf] = try context.fetch(Shelf.self, where: #Predicate { $0.id.starts(with: "s") }, limit: 1_000)
+            let eachCount: Double = try Benchmark.nanoseconds(1) {
+                for shelf: Shelf in fetched { sink &+= try context.fetchCount(shelf.books) }
+            } / Double(fetched.count)
             let title: String = "Title 3-4"
             let byTitle: Double = try Benchmark.nanoseconds(20) {
                 sink &+= try context.fetch(Shelf.self, where: #Predicate { $0.books.contains { $0.title == title } }).count
@@ -724,15 +737,72 @@ struct Benchmarks {
             let onShelf: Double = try Benchmark.nanoseconds(20) {
                 sink &+= try context.fetchCount(Book.self, where: #Predicate { $0.shelf == shelf })
             }
+            next = 0
+            let cascade: Double = try Benchmark.nanoseconds(20) {
+                context.delete(Shelf.self, id: "d\(next)")
+                try context.save()
+                next += 1
+            }
+            next = 0
+            let orphan: Double = try Benchmark.nanoseconds(20) {
+                try context.remove(Tag(id: "t\(next)"), from: Book(id: "tagged\(next)").tags)
+                try context.save()
+                next += 1
+            }
+            #expect(try context.fetch(Book.self, id: "d99-9") == nil && context.fetch(Tag.self, id: "t99") == nil)
             #expect(sink > 0)
-            lines.append("  \(shelves) shelves: link \(Int((link / 1_000).rounded())) µs, fetch 10 \(Int((fetch / 1_000).rounded())) µs, count \(Int((count / 1_000).rounded())) µs, shelves by a book's title \(Int((byTitle / 1_000).rounded())) µs, books on a shelf \(Int((onShelf / 1_000).rounded())) µs")
+            let µs: (Double) -> Int = { (nanoseconds: Double) -> Int in Int((nanoseconds / 1_000).rounded()) }
+            lines.append("""
+                  \(shelves) shelves: link \(µs(link)) µs, fetch 10 \(µs(fetch)) µs, count \(µs(count)) µs, \
+                count per fetched shelf \(µs(eachCount)) µs, shelves by a book's title \(µs(byTitle)) µs, \
+                books on a shelf \(µs(onShelf)) µs, cascade 10 \(µs(cascade)) µs, orphan \(µs(orphan)) µs
+                """)
             Benchmark.check("Relationships \(shelves): link one and save", nanoseconds: link, tolerance: 0.8)
             Benchmark.check("Relationships \(shelves): fetch a shelf's books", nanoseconds: fetch)
             Benchmark.check("Relationships \(shelves): count a shelf's books", nanoseconds: count)
+            Benchmark.check("Relationships \(shelves): count per fetched shelf", nanoseconds: eachCount)
             Benchmark.check("Relationships \(shelves): shelves by a book's title", nanoseconds: byTitle)
             Benchmark.check("Relationships \(shelves): books on a shelf", nanoseconds: onShelf)
+            Benchmark.check("Relationships \(shelves): delete a shelf, cascading to 10 books", nanoseconds: cascade, tolerance: 0.8)
+            Benchmark.check("Relationships \(shelves): let go of an orphan", nanoseconds: orphan, tolerance: 0.8)
         }
         print("Relationships\n" + lines.joined(separator: "\n"))
+    }
+
+    /// Downloading 1,000 references, against 1,000 books of the same size on the wire, per row: a reference is a
+    /// synced row like any other, so it should cost about what a book does.
+    @Test func relationshipDownloads() throws {
+        typealias Book = ReferencesTests.Book
+        typealias Shelf = ReferencesTests.Shelf
+        let count: Int = 1_000
+        let encoder: JSONEncoder = JSONEncoder()
+        var times: [String: Double] = [:]
+        for kind: String in ["books", "references"] {
+            var best: Double = .infinity
+            for _ in 0..<3 {
+                let server: TestServer = TestServer()
+                for index: Int in 0..<count {
+                    let book: Book = Book(id: "b\(index)")
+                    if kind == "books" {
+                        server.write(String(decoding: try encoder.encode(book), as: UTF8.self), id: book.id, type: Database.tableName(for: Book.self))
+                    } else {
+                        let reference: Relationship.Reference = Relationship.Reference(
+                            source: Shelf(id: "s\(index / 10)").$books.address.source, target: book.$shelf.address.source
+                        )
+                        server.write(String(decoding: try encoder.encode(reference), as: UTF8.self), id: reference.id.uuidString,
+                                     type: Database.tableName(for: Relationship.Reference.self))
+                    }
+                }
+                let device: TestDevice = try TestDevice(server)
+                let elapsed: Duration = try ContinuousClock().measure { try device.pull() }
+                best = min(best, Benchmark.nanoseconds(elapsed) / Double(count))
+            }
+            times[kind] = best
+        }
+        let books: Double = times["books", default: 0], references: Double = times["references", default: 0]
+        print("Relationship downloads, per row: book \(Int(books.rounded())) ns, reference \(Int(references.rounded())) ns")
+        Benchmark.check("Relationship downloads: a book", nanoseconds: books)
+        Benchmark.check("Relationship downloads: a reference", nanoseconds: references)
     }
 
     /// Times what every operation pays around its own work:

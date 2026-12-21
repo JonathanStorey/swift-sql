@@ -338,13 +338,23 @@ extension PredicateSQL {
                     guard let key = self.read(operand), key.variable == variable,
                           try stored(key).path == [.key("id")],
                           let id = (other as? any SQLConstant)?.constant?.json else { continue }
-                    let from: String = try rows(address, joining: false)
-                    arguments.append(id.referenceText)
-                    return "EXISTS (SELECT 1 \(from) AND edge.farID = ?\(arguments.count))"
+                    return try holding(address, id)
                 }
             }
-            let from: String = try rows(address, joining: true)
+            let field: Relationship.Field = address.field
+            let first: Int = arguments.count + 1
+            arguments.append(contentsOf: [address.source.type, field.name, Database.tableName(for: field.target)] as [any Sendable])
             let met: String = try withoutUnwrapping { query in try query.condition(of: test) }
+            if !related.contains(where: { $0 == Relationship.Reference.self }) { related.append(Relationship.Reference.self) }
+            if !related.contains(where: { $0 == field.target }) { related.append(field.target) }
+            // A test reading only the values finds them once, then their holders through the values' end. One that
+            // also reads the holder runs for each holder, over its own references.
+            if !all, !met.contains(Database.Connection.document) {
+                let found: String = "IN (SELECT reference_id(related.id) FROM \(field.targets) AS related WHERE \(met))"
+                return "shown.id IN (\(try field.holders(matching: found, parameters: first, holder: address.source.type)))"
+            }
+            let from: String = "FROM " + field.references(of: "reference_id(shown.id)", parameters: first) + " AS edge JOIN "
+                + field.targets + " AS related ON related.id = reference_key(edge.farID) WHERE 1"
             return all ? "(NOT EXISTS (SELECT 1 \(from) AND NOT (\(met))))" : "EXISTS (SELECT 1 \(from) AND (\(met)))"
         }
         /// The key path to a collection's first element, which every placeholder holds, to find where elements are
@@ -1263,10 +1273,19 @@ extension PredicateSQL {
     }
 
     fileprivate mutating func membership(_ address: Relationship.Address, _ value: JSONRepresentation) throws -> String {
-        let from: String = try rows(address, joining: false)
-        if value == .null { return "(NOT EXISTS (SELECT 1 \(from)))" }
+        if value == .null { return "(NOT EXISTS (SELECT 1 \(try rows(address, joining: false))))" }
         guard let id: JSONRepresentation = value["id"] else { throw unsupported(because: "compares a relationship with a value without an id") }
-        arguments.append(id.referenceText)
-        return "EXISTS (SELECT 1 \(from) AND edge.farID = ?\(arguments.count))"
+        return try holding(address, id)
+    }
+
+    /// Whether the row the query reads, `shown`, holds the value with `id` through `address`'s property: its key
+    /// among the holders the value's references name, read once through the index on the value's end, so a test
+    /// costs that value's references, never one lookup per row.
+    fileprivate mutating func holding(_ address: Relationship.Address, _ id: JSONRepresentation) throws -> String {
+        let field: Relationship.Field = address.field
+        if !related.contains(where: { $0 == Relationship.Reference.self }) { related.append(Relationship.Reference.self) }
+        let first: Int = arguments.count + 1
+        arguments.append(contentsOf: [address.source.type, field.name, Database.tableName(for: field.target), id.referenceText] as [any Sendable])
+        return "shown.id IN (\(try field.holders(matching: "= ?\(first + 3)", parameters: first, holder: address.source.type)))"
     }
 }

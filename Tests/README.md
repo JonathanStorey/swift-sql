@@ -74,7 +74,8 @@ BENCHMARK=1 BENCHMARK_BASELINE=/tmp/base.json swift test -c release -Xswiftc -en
 - `listPerson`: On a 10,000-row file: translating a predicate, filtering and sorting per row (with and without 50 drafts), the first page of 50 (also after a commit and with drafts), a page by name scanning and through its index, its second fetch and the commit that builds its index, a lookup by name, an indexed count, and a single-row save with and without the page's index.
 - `assetPages`: `@Asset` on a 1,000-row file, a 1 KiB file per row: opening, which finds the files no row names, per row and beside a file with no assets; saving one new file; the first page of 50.
 - `overheads`: An empty transaction, and making a key from a String, Int or UUID id.
-- `relationships`: Shelves of 10 books at 1,000 and 10,000 references: linking one and saving, a shelf's books and their count, shelves by a book's title and books on a shelf by predicate. The larger size costing more per query than its holders explain means a query reads every reference.
+- `relationships`: Shelves of 10 books at 1,000, 10,000 and 100,000 references: linking one and saving, a shelf's books and their count, that count for each of up to 1,000 fetched shelves, shelves by a book's title and books on a shelf by predicate, deleting a shelf that cascades to 10 books, and letting go of an orphan under `.deleteOrphans`. The larger size costing more per query than its holders explain means a query reads every reference.
+- `relationshipDownloads`: Downloading 1,000 references against 1,000 books, per row.
 - `uuidKeys`: SQLite alone, UUID keys as text against 16 bytes. Printed for reference, not guarded.
 
 ### Other benchmark files
@@ -199,6 +200,11 @@ base branch as `Scenario <name>`. A test with arguments keeps one entry per argu
 - `theSameReferenceMadeOnTwoDevicesIsOneReference`
 - `anOrphanIsDeletedOnlyOnceNoDeviceHoldsIt`: `.deleteOrphans` across devices.
 - `aRelationshipPredicateSeesDraftsOverTheDatabase`
+- `twoDevicesGivingOneBookDifferentShelvesAgreeOnOne`: the newer reference wins on every device.
+- `anEditRacingACascadeWaitsForTheAppToRestoreTheBook`
+- `aLinkToABookDeletedElsewhereHoldsNothing`
+- `aThousandReferencesReachASecondDeviceOnFiles`
+- `randomTaggingOnThreeDevicesConverges(seed:)`: `.deleteOrphans` many-to-many in seeded random play.
 
 ### Sharing a file (an app and its extension, two `Database`s on one file)
 - `anExtensionsSaveAndTheAppsSaveBothLand`
@@ -248,7 +254,7 @@ later or in reverse, relaunch, a newer app saving a field this one lacks), then 
 - `MergingTests`: `Row.status` and `Row.merging(_:using:)` on hand-built rows.
 - `PredicateTests`, `PredicateParityTests`, `ValueTypePredicateTests`: Predicates and sorts run by SQLite, each checked against Swift.
 - `PreservationOptimizationTests`: Reordered keys and identities do not count as edits.
-- `ReferencesTests`, `RelationshipReferenceTests`: Relationship properties, their references, context edits, delete rules and predicates.
+- `ReferencesTests`, `RelationshipReferenceTests`: Relationship properties, their references, context edits, delete rules and predicates. Edge cases: every kind of id (UUID, negative and unsigned integers, `Double`, quoted and non-ASCII text, composite ids declared out of sorted order), a missing, deleted or never-registered target, a link undone or rolled back before a save, a cascade around a cycle, a reference made through a property this version lacks, and misuse throwing code 20.
 - `ReadingTests`: A context's read-only view of the last commit.
 - `RegistrationTests`: Registering a type, and its recovery after a failed commit.
 - `RowTests`: `Row` built from a value, its id, and its sync states.
@@ -258,29 +264,3 @@ later or in reverse, relaunch, a newer app saving a field this one lacks), then 
 - `StreamingSaveTests`: A save streamed in pages: rollback and retry, concurrent contexts, tokens.
 - `SyncTests`: Downloads, merges waiting on a type, uploads and confirmations through a context.
 
-## Plans
-
-Benchmarks, edge-case tests and scenarios for relationships that are not written yet.
-
-### Benchmarks
-- `relationships` at 10,000 shelves (100,000 references), so a query that reads every reference or every holder shows its growth.
-  On the Mac today, both predicate queries grow about tenfold from 100 to 1,000 shelves.
-- Deleting a shelf that cascades to 10 and to 1,000 books, and a save that removes a book from a `.deleteOrphans` property.
-- Downloading 1,000 references from the server, per reference, against downloading 1,000 notes.
-- Reading `$books` on 1,000 fetched shelves, to price the closure that each read captures.
-
-### Edge-case tests
-- Every kind of id through `reference_id` and back through `reference_key`: UUID, `Int`, `UInt64` above `Int64.max`, `Double`, `String` with quotes and non-ASCII characters, and composite ids.
-- A reference whose target row is missing or deleted: `fetch`, `fetchCount` and a predicate all leave it out.
-- A reference whose target type was never registered on this device.
-- Link and unlink in one context before a save, and a link followed by a rollback.
-- A cycle of friends with `.cascade`, so a cascade stops after visiting each row once.
-- A reference read by an app version that no longer has the property, and by one whose property was renamed.
-- Every misuse that throws `DatabaseError(code: 20)`, such as reading `$books` outside a context.
-
-### Scenarios
-- Two devices give one book different shelves at the same time, so the to-one side ends with a single shelf on both devices.
-- A book edited on one device while its shelf cascades on the other.
-- A link made offline to a book that another device deleted.
-- 1,000 references reaching a second device on files.
-- Many-to-many with `.deleteOrphans` on both sides, across three devices in random play.

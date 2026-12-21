@@ -382,3 +382,204 @@ import Versioning
         #expect(try context.fetch(Cover.self, id: "c2") == nil)
     }
 }
+
+/// Edge cases: every kind of id through the SQL functions, references whose other end is missing, deleted or of a type
+/// this device never registered, drafts undone before a save, cascades around a cycle, a property this app version
+/// lacks, and misuse.
+extension ReferencesTests {
+    struct UUIDNode: Codable, Hashable, Identifiable {
+        var id: UUID
+        var name: String
+        @References var next: [UUIDNode]
+        init(_ id: UUID, _ name: String) { self.id = id; self.name = name }
+    }
+
+    struct IntNode: Codable, Hashable, Identifiable {
+        var id: Int
+        var name: String
+        @References var next: [IntNode]
+        init(_ id: Int, _ name: String) { self.id = id; self.name = name }
+    }
+
+    struct UnsignedNode: Codable, Hashable, Identifiable {
+        var id: UInt64
+        var name: String
+        @References var next: [UnsignedNode]
+        init(_ id: UInt64, _ name: String) { self.id = id; self.name = name }
+    }
+
+    struct DoubleNode: Codable, Hashable, Identifiable {
+        var id: Double
+        var name: String
+        @References var next: [DoubleNode]
+        init(_ id: Double, _ name: String) { self.id = id; self.name = name }
+    }
+
+    struct TextNode: Codable, Hashable, Identifiable {
+        var id: String
+        var name: String
+        @References var next: [TextNode]
+        init(_ id: String, _ name: String) { self.id = id; self.name = name }
+    }
+
+    /// Declared out of sorted order, as a composite key is stored with its keys sorted.
+    struct Pair: Codable, Hashable { var b: String; var a: Int }
+
+    struct PairNode: Codable, Hashable, Identifiable {
+        var id: Pair
+        var name: String
+        @References var next: [PairNode]
+        init(_ id: Pair, _ name: String) { self.id = id; self.name = name }
+    }
+
+    /// `from` holds `to` through `next`: the fetch, the count, and predicates on the holder find each other by the
+    /// text a reference keeps for each id, `reference_id`, and by the key it turns back into, `reference_key`, in
+    /// drafts, in the database, and in both.
+    func findsItsReferences<N: Codable & Hashable & Identifiable & SendableMetatype>(
+        _ from: N, _ to: N, next: (N) -> [N], holdsTo: Predicate<N>, holdsNone: Predicate<N>
+    ) throws where N.ID: Codable {
+        let context: Database.Context = try context()
+        #expect(try context.insert(to, into: next(from)))
+        for reader: Database.Context in [context, Database.Context(context.container)] {
+            if reader !== context { try context.save() }
+            #expect(try reader.fetch(next(from)) == [to], "\(N.self)")
+            #expect(try reader.fetchCount(next(from)) == 1, "\(N.self)")
+            #expect(try reader.fetch(N.self, where: holdsTo) == [from], "\(N.self)")
+            #expect(try reader.fetch(N.self, where: holdsNone) == [to], "\(N.self)")
+        }
+        #expect(try context.remove(to, from: next(from)))
+        #expect(try context.fetch(N.self, where: holdsTo).isEmpty, "A drafted removal over a saved reference: \(N.self)")
+    }
+
+    @Test func everyKindOfIDFindsItsReferences() throws {
+        try findsItsReferences(UUIDNode(UUID(), "a"), UUIDNode(UUID(), "b"), next: { $0.next },
+                               holdsTo: #Predicate { $0.next.contains { $0.name == "b" } }, holdsNone: #Predicate { $0.next.isEmpty })
+        try findsItsReferences(IntNode(-7, "a"), IntNode(Int.max, "b"), next: { $0.next },
+                               holdsTo: #Predicate { $0.next.contains { $0.name == "b" } }, holdsNone: #Predicate { $0.next.isEmpty })
+        try findsItsReferences(UnsignedNode(UInt64(Int64.max) + 1, "a"), UnsignedNode(.max, "b"), next: { $0.next },
+                               holdsTo: #Predicate { $0.next.contains { $0.name == "b" } }, holdsNone: #Predicate { $0.next.isEmpty })
+        try findsItsReferences(DoubleNode(1.5, "a"), DoubleNode(-0.25, "b"), next: { $0.next },
+                               holdsTo: #Predicate { $0.next.contains { $0.name == "b" } }, holdsNone: #Predicate { $0.next.isEmpty })
+        try findsItsReferences(TextNode(#"say "hi" \ back"#, "a"), TextNode("日本 café", "b"), next: { $0.next },
+                               holdsTo: #Predicate { $0.next.contains { $0.name == "b" } }, holdsNone: #Predicate { $0.next.isEmpty })
+        try findsItsReferences(TextNode("42", "a"), TextNode(UUID().uuidString.lowercased(), "b"), next: { $0.next },
+                               holdsTo: #Predicate { $0.next.contains { $0.name == "b" } }, holdsNone: #Predicate { $0.next.isEmpty })
+        try findsItsReferences(PairNode(Pair(b: "x", a: 1), "a"), PairNode(Pair(b: "y \"z\"", a: 2), "b"), next: { $0.next },
+                               holdsTo: #Predicate { $0.next.contains { $0.name == "b" } }, holdsNone: #Predicate { $0.next.isEmpty })
+    }
+
+    /// A reference whose target never arrived, or is deleted in a draft, is left out of a fetch, of `fetchCount`, and
+    /// of a predicate on the target's fields alike.
+    @Test func aReferenceToAMissingOrDeletedValueIsLeftOut() throws {
+        let context: Database.Context = try context()
+        let shelf: Shelf = Shelf(id: "s1")
+        var dune: Book = Book(id: "b1")
+        dune.title = "Dune"
+        try context.insert(dune, into: shelf.books)
+        context.insert(Relationship.Reference(source: shelf.$books.address.source, target: Book(id: "missing").$shelf.address.source))
+        try context.save()
+        #expect(try context.fetch(shelf.books).map(\.id) == ["b1"])
+        #expect(try context.fetchCount(shelf.books) == 1, "As the fetch reads them.")
+        context.delete(Book.self, id: "b1")
+        #expect(try context.fetch(shelf.books).isEmpty)
+        #expect(try context.fetchCount(shelf.books) == 0)
+        #expect(try context.fetch(Shelf.self, where: #Predicate { $0.books.contains { $0.title == "Dune" } }).isEmpty)
+        #expect(try Database.Context(context.container).fetch(Shelf.self, where: #Predicate { $0.books.contains { $0.title == "Dune" } }).map(\.id) == ["s1"],
+                "Nothing saved.")
+    }
+
+    /// A reference that arrived before this device ever stored a value of its target's type: no table to read, and
+    /// no error.
+    @Test func aReferenceToATypeNeverRegisteredHereReadsAsNone() throws {
+        let context: Database.Context = try context()
+        let shelf: Shelf = Shelf(id: "s1")
+        context.insert(shelf)
+        context.insert(Relationship.Reference(source: shelf.$books.address.source, target: Book(id: "b1").$shelf.address.source))
+        try context.save()
+        let reader: Database.Context = Database.Context(context.container)
+        #expect(try reader.fetch(shelf.books).isEmpty)
+        #expect(try reader.fetchCount(shelf.books) == 0)
+        #expect(try reader.fetch(Shelf.self, where: #Predicate { $0.books.contains { $0.title == "Dune" } }).isEmpty)
+        #expect(try reader.fetch(Book.self, where: #Predicate { $0.shelf == shelf }).isEmpty)
+    }
+
+    /// A link undone in the same context before a save, or rolled back, leaves no reference to upload.
+    @Test func aLinkUndoneBeforeASaveLeavesNoReference() throws {
+        let context: Database.Context = try context()
+        let shelf: Shelf = Shelf(id: "s1")
+        context.insert(shelf)
+        try context.save()
+        try context.insert(Book(id: "b1"), into: shelf.books)
+        try context.remove(Book(id: "b1"), from: shelf.books)
+        try context.save()
+        #expect(try context.fetch(Relationship.Reference.self).isEmpty)
+        #expect(try context.fetch(shelf.books).isEmpty)
+
+        try context.insert(Book(id: "b2"), into: shelf.books)
+        context.rollback()
+        #expect(try context.fetch(shelf.books).isEmpty)
+        #expect(try context.fetch(Book.self).map(\.id) == ["b1"], "b1 was saved with the link undone.")
+        try context.save()
+        #expect(try Database.Context(context.container).fetch(Relationship.Reference.self).isEmpty)
+    }
+
+    struct Node: Codable, Hashable, Identifiable {
+        var id: String
+        @References(deleteRule: .cascade) var children: [Node]
+        @Reference(from: \Node.children) var parent: Node?
+        init(id: String) { self.id = id }
+    }
+
+    /// a → b → c → a, with d hanging from b: deleting a cascades around the cycle once and stops.
+    @Test func aCascadeAroundACycleVisitsEachValueOnce() throws {
+        let context: Database.Context = try context()
+        let (a, b, c, d) = (Node(id: "a"), Node(id: "b"), Node(id: "c"), Node(id: "d"))
+        try context.insert(b, into: a.children)
+        try context.insert(c, into: b.children)
+        try context.insert(a, into: c.children)
+        try context.insert(d, into: b.children)
+        context.insert(Node(id: "e"))
+        try context.save()
+        context.delete(Node.self, id: "a")
+        try context.save()
+        #expect(try context.fetch(Node.self).map(\.id) == ["e"])
+        #expect(try context.fetch(Relationship.Reference.self).isEmpty)
+    }
+
+    /// A reference made through a property this app version doesn't have, such as one an older version named
+    /// differently, is never read through another property, and stays for the version that has it.
+    @Test func aPropertyThisVersionLacksIsLeftAlone() throws {
+        let context: Database.Context = try context()
+        let shelf: Shelf = Shelf(id: "s1")
+        context.insert(shelf)
+        context.insert(Book(id: "b1"))
+        let source: Relationship.Reference.Path = shelf.$books.address.source
+        let renamed: Relationship.Reference.Path = Relationship.Reference.Path(type: source.type, path: "oldBooks", id: .string("s1"))
+        context.insert(Relationship.Reference(source: renamed, target: Book(id: "b1").$shelf.address.source))
+        try context.save()
+        #expect(try context.fetch(shelf.books).isEmpty)
+        #expect(try context.fetch(Book(id: "b1").shelf) == nil)
+        #expect(try context.fetch(Shelf.self, where: #Predicate { $0.books.isEmpty }).map(\.id) == ["s1"])
+        #expect(try context.fetch(Relationship.Reference.self).count == 1)
+    }
+
+    /// Every misuse throws `DatabaseError` with code 20, `SQLITE_MISMATCH`, and never traps: a copy of the property,
+    /// two properties at once, and a value read past the property.
+    @Test func misuseThrowsCode20() throws {
+        let context: Database.Context = try context()
+        let shelf: Shelf = Shelf(id: "s1")
+        let copy: [Book] = shelf.books
+        func code(_ body: () throws -> Any) -> Int32 {
+            do { _ = try body(); return 0 } catch let error as DatabaseError { return error.code } catch { return -1 }
+        }
+        let codes: [Int32] = [
+            code { try context.fetch(copy) },
+            code { try context.fetchCount(copy) },
+            code { try context.insert(Book(id: "b"), into: copy) },
+            code { try context.remove(Book(id: "b"), from: copy) },
+            code { try context.fetch(shelf.books + Shelf(id: "s2").books) },
+            code { try context.fetch(shelf.books.first) },
+        ]
+        #expect(codes == [20, 20, 20, 20, 20, 20])
+    }
+}

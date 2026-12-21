@@ -78,8 +78,7 @@ extension Database.Connection {
                     sqlite3_result_text(context, number, -1, Self.transient)
                 }
             default:
-                guard var jsonb: Data = try? JSONBEncoder().encode(key) else { return }
-                if jsonb.count == 16, jsonb[0] & 0xF0 == 0xE0 { jsonb = Data([0xF0 | jsonb[0] & 0x0F, 0, 0, 0, 0]) + jsonb.dropFirst() }
+                guard let jsonb: Data = try? Self.compositeKey(key) else { return }
                 jsonb.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> Void in sqlite3_result_blob(context, raw.baseAddress, Int32(raw.count), Self.transient) }
             }
         }, nil, nil, nil)
@@ -158,15 +157,49 @@ extension Relationship.Field {
         case "self":
             farID = "CASE WHEN (\(document) ->> '$.source.id') = \(key) THEN \(document) ->> '$.target.id' ELSE \(document) ->> '$.source.id' END"
             condition = "(\(end("source", "target"))) OR (\(end("target", "source")))"
-        default:
+        case let source?:
+            // The source's property names the relationship, so a reference made through another property, such as one
+            // an older version named differently, is never read as this one.
             farID = "\(document) ->> '$.source.id'"
-            condition = end("target", "source")
+            condition = end("target", "source") + " AND (\(document) ->> '$.source.path') = '\(source)'"
         }
         return Database.Connection.sources(
             of: Database.tableName(for: Relationship.Reference.self), as: "link",
             selecting: "link.id AS id, \(farID) AS farID, \(document) ->> '$.timestamp' AS stamp",
             where: "\(document) IS NOT NULL AND \(document) != x'00' AND (\(condition))"
         )
+    }
+
+    /// The SQL text of a `SELECT` of the keys of the holders of type `holder` whose property references a value whose
+    /// id text meets `match`, such as `= ?4` for one value or `IN (SELECT …)` for those a test finds, read through
+    /// the index on the values' end. A predicate testing for one value, such as `$0.shelf == shelf`, or for values
+    /// meeting a test, such as `$0.books.contains { $0.title == title }`, reads the values' references once, rather
+    /// than each holder's references in turn. `parameters` numbers the holder's type, the property, and the value's
+    /// type, as ``references(of:parameters:)`` does.
+    func holders(matching match: String, parameters first: Int, holder: String) throws -> String {
+        let document: String = "coalesce(link.ours, link.theirs)"
+        func select(near: String, far: String, farPath: String?) -> String {
+            let condition: String = """
+                (\(document) ->> '$.\(far).type') = ?\(first + 2) AND (\(document) ->> '$.\(far).path') IS \(farPath.map { "'\($0)'" } ?? "NULL") \
+                AND (\(document) ->> '$.\(far).id') \(match) AND (\(document) ->> '$.\(near).type') = ?\(first) \
+                AND (\(document) ->> '$.\(near).path') = ?\(first + 1)
+                """
+            let marker: String = Database.Connection.sources(
+                of: Database.tableName(for: Relationship.Reference.self), as: "link",
+                selecting: "link.id AS id, \(document) ->> '$.\(near).id' AS nearID",
+                where: "\(document) IS NOT NULL AND \(document) != x'00' AND (\(condition))"
+            )
+            return "SELECT reference_key(edge.nearID) FROM \(marker) AS edge"
+        }
+        switch source {
+        case nil:
+            return select(near: "source", far: "target", farPath: try inverse(on: holder)?.name)
+        case "self":
+            // Either end can be the holder, and with a test, both can.
+            return select(near: "source", far: "target", farPath: name) + " UNION ALL " + select(near: "target", far: "source", farPath: name)
+        case let source?:
+            return select(near: "target", far: "source", farPath: source)
+        }
     }
 
     /// The SQL text of the rows of this property's target type a context shows, as `id` and `body`, its document,
