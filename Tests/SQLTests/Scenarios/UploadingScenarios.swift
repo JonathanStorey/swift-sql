@@ -451,5 +451,26 @@ extension Scenarios {
                 #expect(try phone.note("n1") == merged)
             }
         }
+
+        /// An upload's answer arrives after a pull brought a newer version, written by a newer app with a field this
+        /// one lacks, over what was sent. The row takes that version whole, unstamped, so the next edit here keeps
+        /// the field rather than writing the app's type over it.
+        @Test func aNewerVersionTakenAtAnAnswerKeepsAFieldThisAppLacks() throws {
+            try Scenarios.play {
+                let (server, phone, _): (TestServer, TestDevice, TestDevice) = try Editing.synced()
+                try phone.register()
+                try phone.edit(note: "n1") { $0.title = "Sent" }
+                let inFlight: [TestDevice.Upload] = try phone.upload()
+                server.write(#"{"id":"n1","title":"Sent","body":"Body","likes":0,"color":"red"}"#, id: "n1")
+                try phone.pull()
+                try phone.confirm(inFlight)
+                #expect(try phone.row("n1")?.schema == nil)
+                try phone.edit(note: "n1") { $0.body = "Edited" }
+                try phone.sync()
+                let json: String = try #require(server.json("n1"))
+                #expect(json.contains(#""color":"red""#))
+                #expect(try server.note("n1")?.body == "Edited")
+            }
+        }
     }
 }
