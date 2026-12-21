@@ -572,12 +572,17 @@ struct Benchmarks {
             indexedDrafts.insert(edited)
         }
         let indexedPageDrafts: Double = try nanoseconds(200) { sink &+= try indexedDrafts.fetch(Person.self, where: older, sortedBy: [byName], limit: 50).count } / 1_000
-        // The page's index begins with the name, so it serves the lookup from its first fetch, and none is built.
+        // Where the page sorts with Swift's own order, as on Linux, its index begins with the name and serves the
+        // lookup. On Apple platforms it sorts localized, and the lookup, which compares as Swift does, wants its own,
+        // which the next commit builds.
         let firstLookup: Double = try once { sink &+= try indexing.fetch(Person.self, where: named).count }
         let secondLookup: Double = try once { sink &+= try indexing.fetch(Person.self, where: named).count }
+        try relaunched.commit()
         let indexedLookup: Double = try nanoseconds(200) { sink &+= try indexing.fetch(Person.self, where: named).count } / 1_000
-        // A count of the older people, against listing them all to count them. Its second run builds an index on age,
-        // which SQLite then counts in alone, without reading a row.
+        // A count of the older people, against listing them all to count them. Its second run asks for an index on age,
+        // which the next commit builds, and SQLite then counts in alone, without reading a row.
+        for _ in 0..<2 { sink &+= try indexing.fetchCount(Person.self, where: older) }
+        try relaunched.commit()
         let counted: Double = try nanoseconds(20) { sink &+= try indexing.fetchCount(Person.self, where: older) } / 1_000
         let countByListing: Double = try nanoseconds(5) { sink &+= try indexing.fetch(Person.self, where: older).count } / 1_000
         // What the index costs a write: the same commit of one row as above, now with the page's index to keep.
