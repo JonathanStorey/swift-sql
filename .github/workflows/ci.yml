@@ -6,6 +6,8 @@ on:
   pull_request:
     # `labeled` reruns the checks when the `slower` label accepts an intended cost.
     types: [opened, synchronize, reopened, labeled]
+  # By hand from the Actions tab, such as for one Linux run of main: with no base to compare, benchmarks only print.
+  workflow_dispatch:
 
 jobs:
   linux:
