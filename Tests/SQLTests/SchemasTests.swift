@@ -116,19 +116,19 @@ struct Counter: Codable, Equatable, Identifiable {
         let database: Database = try Database()
         let table: String = Database.tableName(for: Counter.self)
         let schema: UUID = try Database.schema(for: Counter.self).id
-        func encoded(_ views: Int) throws -> Data { try JSONBEncoder().encode(Counter(id: 1, views: Counter.Views(rawValue: views))) }
+        func encoded(_ id: Int, _ views: Int) throws -> Data { try JSONBEncoder().encode(Counter(id: id, views: Counter.Views(rawValue: views))) }
 
         // Written before the type was registered, as a download or another version of the app leaves them.
-        let unstamped: Database.Row = Database.Row(id: .number("1"), schema: nil, modified: Date(), theirs: try encoded(3), tag: Data([1]))
+        let unstamped: Database.Row = Database.Row(id: .number("1"), schema: nil, modified: Date(), theirs: try encoded(1, 3), tag: Data([1]))
         let waiting: Database.Row = Database.Row(
             id: .number("2"), schema: nil, modified: Date(),
-            ours: try encoded(5), theirs: try encoded(4), base: try encoded(3), tag: Data([2])
+            ours: try encoded(2, 5), theirs: try encoded(2, 4), base: try encoded(2, 3), tag: Data([2])
         )
         let unreadable: Database.Row = Database.Row(
             id: .number("3"), schema: nil, modified: Date(),
             theirs: try JSONBEncoder().encode(try JSONRepresentation(parsing: #"{"id":3,"views":"many"}"#)), tag: Data([1])
         )
-        let settled: Database.Row = Database.Row(id: .number("4"), schema: schema, modified: Date(timeIntervalSince1970: 1), theirs: try encoded(7), tag: Data([1]))
+        let settled: Database.Row = Database.Row(id: .number("4"), schema: schema, modified: Date(timeIntervalSince1970: 1), theirs: try encoded(4, 7), tag: Data([1]))
         for row: Database.Row in [unstamped, waiting, unreadable, settled] { try database.insert(row, into: table) }
 
         try database.register(Counter.self)

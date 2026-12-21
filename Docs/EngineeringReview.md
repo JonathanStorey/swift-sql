@@ -34,7 +34,7 @@ SQL_REVIEW_STRICT=1 swift test --filter adjacentUnsignedIDsRemainDistinct
 
 ### Row identity · [#38](https://github.com/JonathanStorey/swift-sql/pull/38)
 
-SQL-001 and SQL-002 now pass. Unsigned IDs above `Int64.max` use a tag and eight big-endian bytes. Text IDs and zone names preserve embedded zeros. SQL-003 passes for direct lookups, which reject a decoded ID different from the requested one. Validation at ingestion, list handling and quarantine remain open.
+SQL-001 and SQL-002 now pass. Unsigned IDs above `Int64.max` use a tag and eight big-endian bytes. Text IDs and zone names preserve embedded zeros. SQL-003 passes for direct lookups, which reject a decoded ID different from the requested one. See #47 for download, registration, merge and list validation.
 
 Five assertions across three review cases now run without wrappers. This left 25 known assertions after #38. Added coverage checks file reopen, key ordering, pending uploads, edits, deletes and zone isolation. This pre-production change assumes fresh stores.
 
@@ -191,6 +191,14 @@ Full debug suites passed on SQLite 3.45.3 and 3.51.3. Strict release verificatio
 
 [Reading tests](../Tests/SQLTests/ReadingTests.swift) cover tied sort keys, drafts, deletions, unreadable rows, counts and closure with pending edits. Both regressions now run without expected-failure wrappers. Full debug runs on SQLite 3.45.3 and 3.51.3 passed 338 tests with 10 known issues each. All 29 focused tests passed in strict mode.
 
+### Record identity · [#47](https://github.com/JonathanStorey/swift-sql/pull/47)
+
+SQL-003 now checks the decoded model’s ID against the stored key. Registered downloads and later registration of unknown types preserve mismatched documents in `theirs` with `schemaMismatch`. Local saves over a mismatched download throw and retain the draft. A corrected download can clear the failure. Merge inputs are checked before combining fields, at the cost of additional decoding during conflicts.
+
+Lists read the key alongside each document and skip mismatches without consuming the page limit. SQL counts still include matching unreadable rows. Models without Identifiable have no ID to compare.
+
+[Regression tests](../Tests/SQLTests/ReviewRegressions.swift) cover registration timing, recovery, local edits, computed IDs and custom coding keys. Both SQLite 3.45.3 and 3.51.3 passed the 341-test debug suite with 10 known issues. All 35 focused tests passed in strict mode.
+
 ### Reproduced failures
 
 | ID | Observation | Test | Status | Resolution PR |
@@ -205,7 +213,7 @@ Full debug suites passed on SQLite 3.45.3 and 3.51.3. Strict release verificatio
 | REG-002 | Another writer can strand a pending merge | `anotherConnectionCannotStrandAMerge` | Fixed | [#40](https://github.com/JonathanStorey/swift-sql/pull/40) |
 | SQL-001 | Adjacent unsigned IDs collide | `adjacentUnsignedIDsRemainDistinct` | Fixed | [#38](https://github.com/JonathanStorey/swift-sql/pull/38) |
 | SQL-002 | Embedded zero truncates a key | `embeddedZeroDoesNotChangeID` | Fixed | [#38](https://github.com/JonathanStorey/swift-sql/pull/38) |
-| SQL-003 | Envelope and document IDs disagree | `remoteEnvelopeAndDecodedIDAgree` | Point lookup fixed | [#38](https://github.com/JonathanStorey/swift-sql/pull/38) |
+| SQL-003 | Envelope and document IDs disagree | `remoteEnvelopeAndDecodedIDAgree` | Fixed | [#47](https://github.com/JonathanStorey/swift-sql/pull/47), [#38](https://github.com/JonathanStorey/swift-sql/pull/38) |
 | SQL-004 | Decimal field equality rounds distinct numbers | `decimalColumnsCompareExactly` | Fixed | [#45](https://github.com/JonathanStorey/swift-sql/pull/45) |
 | SQL-005 | Two failed unwraps compare equal | `twoMissingUnwrapsDoNotCompareEqual` | Fixed | [#45](https://github.com/JonathanStorey/swift-sql/pull/45) |
 | SQL-006 | Array equality ignores Swift string equivalence | `arrayEqualityUsesSwiftStringSemantics` | Fixed | [#45](https://github.com/JonathanStorey/swift-sql/pull/45) |

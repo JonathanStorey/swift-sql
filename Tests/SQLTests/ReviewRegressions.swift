@@ -226,6 +226,50 @@ func reviewIssue(
         #expect(waiting == false)
     }
 
+    @Test(arguments: [true, false])
+    func identityMismatchIsPreservedUntilCorrected(registered: Bool) throws {
+        let server = TestServer()
+        let phone = try TestDevice(server)
+        if registered { try phone.register() }
+        server.write(#"{"id":"other","title":"A","body":"","likes":0}"#, id: "n1")
+        server.write(#"{"id":"n2","title":"B","body":"","likes":0}"#, id: "n2")
+        try phone.pull()
+        let raw = try #require(try phone.row("n1")?.theirs)
+        #expect(try phone.notes(limit: 1).map(\.id) == ["n2"])
+        if !registered { try phone.register() }
+        let rejected = try #require(try phone.row("n1"))
+        #expect(rejected.failure == .schemaMismatch)
+        #expect(rejected.schema == nil)
+        #expect(rejected.theirs == raw)
+        phone.draft(Note(id: "n1", title: "Replacement"))
+        #expect(throws: Database.Failure.schemaMismatch) { try phone.save() }
+        phone.database.mainContext.rollback()
+        #expect(try phone.notes().map(\.id) == ["n2"])
+        server.write(#"{"id":"n1","title":"A","body":"","likes":0}"#, id: "n1")
+        try phone.pull()
+        #expect(try phone.row("n1")?.failure == nil)
+        #expect(try phone.note("n1")?.title == "A")
+    }
+
+    @Test func identityMismatchCannotMergeIntoLocalEdit() throws {
+        let server = TestServer()
+        let phone = try TestDevice(server)
+        try phone.register()
+        server.write(#"{"id":"n1","title":"A","body":"","likes":0}"#, id: "n1")
+        try phone.pull()
+        try phone.edit(note: "n1") { $0.title = "Local" }
+        let before = try #require(try phone.row("n1"))
+        server.write(#"{"id":"other","title":"A","body":"wrong","likes":0}"#, id: "n1")
+        try phone.pull()
+        let after = try #require(try phone.row("n1"))
+        #expect(after.failure == .schemaMismatch)
+        #expect(after.ours == before.ours)
+        #expect(after.base == before.theirs)
+        #expect(try phone.note("n1")?.title == "Local")
+        #expect(try phone.notes().first?.body == "")
+        #expect(try phone.pending().isEmpty)
+    }
+
     @Test func remoteEnvelopeAndDecodedIDAgree() throws {
         let server = TestServer()
         let phone = try TestDevice(server)
@@ -473,5 +517,26 @@ extension ReviewRegressions {
         reviewIssue("SYNC-008") {
             #expect(bytes == [2])
         }
+    }
+}
+
+extension ReviewRegressions {
+    private struct ComputedRecord: Codable, Identifiable {
+        enum CodingKeys: String, CodingKey { case key = "remote_key" }
+        let key: String
+        var id: String { "record-" + key }
+    }
+
+    @Test func identityUsesDecodedProperty() throws {
+        let database = try Database()
+        let context = database.mainContext
+        let table = Database.tableName(for: ComputedRecord.self)
+        try database.register(ComputedRecord.self)
+        for key in ["record-a", "record-b"] {
+            try context.insert(json: #"{"remote_key":"a"}"#, id: .string(key), tag: Data([1]), type: table)
+        }
+        try context.save()
+        #expect(try context.fetch(ComputedRecord.self).map(\.id) == ["record-a"])
+        #expect(try database.fetch(id: .string("record-b"), in: table)?.failure == .schemaMismatch)
     }
 }
