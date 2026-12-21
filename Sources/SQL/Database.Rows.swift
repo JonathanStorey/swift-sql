@@ -152,6 +152,8 @@ extension Database.Connection {
                     CREATE INDEX main."\#(table).sending" ON "\#(table)" (modified) WHERE upload IS NOT NULL;
                     """#
             }
+            // References are read by either end, never by scanning them all.
+            if !isDrafts, table == Database.tableName(for: Relationship.Reference.self) { create += Self.referenceIndexes }
             let created: Int32 = sqlite3_exec(handle, create, nil, nil, nil)
             guard created == SQLITE_OK else { throw DatabaseError(code: created, handle: handle) }
             compiled = try self.statement(sql)
@@ -468,32 +470,7 @@ extension Database.Connection {
     static func bind(_ id: Database.Row.ID, to statement: OpaquePointer?, at index: Int32) throws -> Int32 {
         switch id {
         case .string(let text):
-            // Only the uppercase spelling, so reading the key back gives exactly the same string.
-            var uuid: uuid_t = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
-            let isUUID: Bool = text.utf8.count == 36 && text.utf8.withContiguousStorageIfAvailable { (utf8: UnsafeBufferPointer<UInt8>) -> Bool in
-                withUnsafeMutableBytes(of: &uuid) { (bytes: UnsafeMutableRawBufferPointer) -> Bool in
-                    var position: Int = 0
-                    for offset: Int in 0..<16 {
-                        // 8-4-4-4-12: a hyphen before bytes 4, 6, 8 and 10.
-                        if offset == 4 || offset == 6 || offset == 8 || offset == 10 {
-                            guard utf8[position] == UInt8(ascii: "-") else { return false }
-                            position += 1
-                        }
-                        var byte: UInt8 = 0
-                        for unit: UInt8 in utf8[position..<position + 2] {
-                            switch unit {
-                            case UInt8(ascii: "0")...UInt8(ascii: "9"): byte = byte << 4 | (unit - UInt8(ascii: "0"))
-                            case UInt8(ascii: "A")...UInt8(ascii: "F"): byte = byte << 4 | (unit - UInt8(ascii: "A") + 10)
-                            default: return false
-                            }
-                        }
-                        bytes[offset] = byte
-                        position += 2
-                    }
-                    return true
-                }
-            } ?? false
-            if isUUID {
+            if let uuid: uuid_t = text.uppercaseUUID {
                 return withUnsafeBytes(of: uuid) { (bytes: UnsafeRawBufferPointer) -> Int32 in
                     sqlite3_bind_blob(statement, index, bytes.baseAddress, 16, Self.transient)
                 }
@@ -589,5 +566,39 @@ extension Database.Connection {
             tag: blob(statement, 6),
             upload: blob(statement, 7).flatMap(Database.Row.Upload.init(_:))
         )
+    }
+}
+
+extension String {
+    /// The 16 bytes of the UUID this spells as `uuidString` does, uppercase, or nil for any other text: read by hand,
+    /// as `UUID(uuidString:)` costs more than the bind it serves. Only the uppercase spelling, so reading a key back
+    /// gives exactly the same string.
+    var uppercaseUUID: uuid_t? {
+        guard utf8.count == 36 else { return nil }
+        var uuid: uuid_t = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        let parsed: Bool = utf8.withContiguousStorageIfAvailable { (utf8: UnsafeBufferPointer<UInt8>) -> Bool in
+            withUnsafeMutableBytes(of: &uuid) { (bytes: UnsafeMutableRawBufferPointer) -> Bool in
+                var position: Int = 0
+                for offset: Int in 0..<16 {
+                    // 8-4-4-4-12: a hyphen before bytes 4, 6, 8 and 10.
+                    if offset == 4 || offset == 6 || offset == 8 || offset == 10 {
+                        guard utf8[position] == UInt8(ascii: "-") else { return false }
+                        position += 1
+                    }
+                    var byte: UInt8 = 0
+                    for unit: UInt8 in utf8[position..<position + 2] {
+                        switch unit {
+                        case UInt8(ascii: "0")...UInt8(ascii: "9"): byte = byte << 4 | (unit - UInt8(ascii: "0"))
+                        case UInt8(ascii: "A")...UInt8(ascii: "F"): byte = byte << 4 | (unit - UInt8(ascii: "A") + 10)
+                        default: return false
+                        }
+                    }
+                    bytes[offset] = byte
+                    position += 2
+                }
+                return true
+            }
+        } ?? false
+        return parsed ? uuid : nil
     }
 }

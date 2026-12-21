@@ -684,6 +684,57 @@ struct Benchmarks {
         #expect(sink > 0)
     }
 
+    /// Relationships on a file of shelves holding 10 books each, at 100 and 1,000 shelves, so a time that grows with
+    /// every link in the file shows as the larger size costing more per query:
+    /// - linking one book to a shelf and saving;
+    /// - a shelf's 10 books, and their count;
+    /// - shelves whose books include one titled a value, and books on a given shelf, by predicate.
+    @Test func relationships() throws {
+        typealias Shelf = ReferencesTests.Shelf
+        typealias Book = ReferencesTests.Book
+        var lines: [String] = []
+        for shelves: Int in [100, 1_000] {
+            let folder: URL = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let database: Database = try Database(at: folder.appending(path: "Shelves.sqlite"))
+            let context: Database.Context = database.mainContext
+            for shelf: Int in 0..<shelves {
+                for book: Int in 0..<10 {
+                    var value: Book = Book(id: "b\(shelf)-\(book)")
+                    value.title = "Title \(shelf)-\(book)"
+                    try context.insert(value, into: Shelf(id: "s\(shelf)").books)
+                }
+            }
+            try context.save()
+            let shelf: Shelf = Shelf(id: "s7")
+            var sink: Int = 0
+            var next: Int = 0
+            let link: Double = try Benchmark.nanoseconds(20) {
+                next += 1
+                try context.insert(Book(id: "new\(next)"), into: shelf.books)
+                try context.save()
+            }
+            let fetch: Double = try Benchmark.nanoseconds(200) { sink &+= try context.fetch(shelf.books).count }
+            let count: Double = try Benchmark.nanoseconds(200) { sink &+= try context.fetchCount(shelf.books) }
+            let title: String = "Title 3-4"
+            let byTitle: Double = try Benchmark.nanoseconds(20) {
+                sink &+= try context.fetch(Shelf.self, where: #Predicate { $0.books.contains { $0.title == title } }).count
+            }
+            let onShelf: Double = try Benchmark.nanoseconds(20) {
+                sink &+= try context.fetchCount(Book.self, where: #Predicate { $0.shelf == shelf })
+            }
+            #expect(sink > 0)
+            lines.append("  \(shelves) shelves: link \(Int((link / 1_000).rounded())) µs, fetch 10 \(Int((fetch / 1_000).rounded())) µs, count \(Int((count / 1_000).rounded())) µs, shelves by a book's title \(Int((byTitle / 1_000).rounded())) µs, books on a shelf \(Int((onShelf / 1_000).rounded())) µs")
+            Benchmark.check("Relationships \(shelves): link one and save", nanoseconds: link, tolerance: 0.8)
+            Benchmark.check("Relationships \(shelves): fetch a shelf's books", nanoseconds: fetch)
+            Benchmark.check("Relationships \(shelves): count a shelf's books", nanoseconds: count)
+            Benchmark.check("Relationships \(shelves): shelves by a book's title", nanoseconds: byTitle)
+            Benchmark.check("Relationships \(shelves): books on a shelf", nanoseconds: onShelf)
+        }
+        print("Relationships\n" + lines.joined(separator: "\n"))
+    }
+
     /// Times what every operation pays around its own work:
     /// - an empty `transaction(_:)`, its BEGIN IMMEDIATE and COMMIT;
     /// - turning a value's id into the row's key, `JSONRepresentation(id)`, for the common id types.

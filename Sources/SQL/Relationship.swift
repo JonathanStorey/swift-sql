@@ -122,7 +122,7 @@ extension Relationship {
                 }
                 return self
             }
-            let matches: [Field] = try Relationship.fields(target).filter { (field: Field) -> Bool in
+            let matches: [Field] = Relationship.fields(target).filter { (field: Field) -> Bool in
                 Database.tableName(for: field.target) == holder && (source.map { field.name == $0 } ?? (field.source == name))
             }
             guard matches.count <= 1, source == nil || (!matches.isEmpty && matches.first?.source == nil),
@@ -134,10 +134,20 @@ extension Relationship {
         }
     }
 
-    static func fields<T: Decodable>(_ type: T.Type) throws -> [Field] {
-        let value: T = try JSONSchema.placeholder(for: type).value
-        return Mirror(reflecting: value).children.compactMap { ($0.value as? any RelationshipMarker)?.field }
+    /// The `@Reference` and `@References` properties of `type`, read once per type from a placeholder value's
+    /// markers and kept: every link, unlink and predicate over the type asks. A type with none has an empty list.
+    static func fields<T: Decodable>(_ type: T.Type) -> [Field] {
+        let key: ObjectIdentifier = ObjectIdentifier(type)
+        if let kept: [Field] = knownFields.withLock({ (known: inout [ObjectIdentifier: [Field]]) -> [Field]? in known[key] }) { return kept }
+        let found: [Field] = (try? JSONSchema.placeholder(for: type).value).map { (value: T) -> [Field] in
+            Mirror(reflecting: value).children.compactMap { ($0.value as? any RelationshipMarker)?.field }
+        } ?? []
+        knownFields.withLock { (known: inout [ObjectIdentifier: [Field]]) -> Void in known[key] = found }
+        return found
     }
+
+    /// What ``fields(_:)`` found, by type.
+    private static let knownFields: Mutex<[ObjectIdentifier: [Field]]> = Mutex([:])
 
     /// Reading the generated getter names one property without putting its values in the holder.
     struct Address: Hashable, Sendable {

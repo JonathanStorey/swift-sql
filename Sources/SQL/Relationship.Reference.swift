@@ -119,11 +119,19 @@ extension Relationship.Reference: Mergeable {
 }
 
 extension JSONRepresentation {
-    /// Stable across different keyed encoding orders, including composite identifiers.
+    /// The id as a reference keeps it: compact JSON with sorted keys, so a composite id reads the same whatever order
+    /// its type encodes its keys in, and SQL compares it as text, through an index on a reference's ends.
+    ///
+    /// A string of plain ASCII and an integer, nearly every id, are written directly. SQLite asks for this once per row
+    /// a relationship test reads, through `reference_id`, where a `JSONEncoder` costs more than the rest of the test.
     var referenceText: String {
+        if case .string(let text) = self, text.utf8.allSatisfy({ (byte: UInt8) -> Bool in byte >= 0x20 && byte < 0x7F && byte != UInt8(ascii: "\"") && byte != UInt8(ascii: "\\") }) {
+            return "\"" + text + "\""
+        }
+        if case .number(let text) = self, let integer: Int64 = Int64(text) { return String(integer) }
         let encoder: JSONEncoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        guard let data: Data = try? encoder.encode(self) else { preconditionFailure("Invalid reference identifier.") }
+        guard let data: Data = try? encoder.encode(self) else { preconditionFailure("An id \(self) that is not JSON.") }
         return String(decoding: data, as: UTF8.self)
     }
 }

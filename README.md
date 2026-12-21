@@ -119,8 +119,9 @@ indexes, and one no fetch has asked for in a launch gives way to a new one.
 
 Declare a to-many property with `@References` and a to-one property with `@Reference`. The macros generate a
 getter and private storage, so give the model an initializer. Holders must be `Sendable` and both IDs must be
-`Codable`. Each link has its own row, identified by the two endpoints and their property names. Fetching a holder
-doesn't load the related values or put them in its JSON.
+`Codable`. Each link is a `Relationship.Reference`, its own row, synced like any other value and identified by the
+two endpoints and their property names, so two devices making the same link make one row. Fetching a holder doesn't
+load the related values or put them in its JSON.
 
 ```swift
 struct Shelf: Codable, Identifiable, Sendable {
@@ -168,6 +169,8 @@ Predicates can test one relationship hop. Compare a to-one property to nil or a 
 through optional chaining. Use `contains`, `allSatisfy`, `count` and `isEmpty` on a to-many property. Membership
 compares IDs. In a predicate, counts and ID lookups can see links before the target arrives during sync. A fetch
 of the related values or a test of their fields skips missing targets. All reads include the context's drafts.
+Each read goes through an index on the holder's end of its links and the target's primary key, so it costs the
+holder's own links, never every link in the file.
 
 ## Contexts
 

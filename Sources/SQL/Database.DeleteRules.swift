@@ -36,7 +36,7 @@ extension Database.Connection {
         let table: String = Database.tableName(for: Link.self)
         guard try statement(ifTablesExist: "SELECT 1 FROM main.\"\(table)\" LIMIT 0") != nil else { return }
         for (end, expected) in exclusive {
-            for link: Link in try references(touching: Endpoint(end)) where link.source == end || link.target == end {
+            for link: Link in try references(touching: Endpoint(end), at: [end.path]) where link.source == end || link.target == end {
                 guard expected == link.id else { throw Database.Failure.localMergeConflict }
             }
         }
@@ -46,7 +46,7 @@ extension Database.Connection {
         var visited: Set<Endpoint> = []
         while !pending.isEmpty || !orphans.isEmpty {
             if pending.isEmpty, let (end, type) = orphans.popFirst() {
-                let held: Bool = try references(touching: end).contains { (link: Link) -> Bool in
+                let held: Bool = try references(touching: end, at: Self.paths(of: type)).contains { (link: Link) -> Bool in
                     return Endpoint(link.target) == end || link.target.path != nil
                 }
                 if held { continue }
@@ -57,9 +57,9 @@ extension Database.Connection {
                 let key: Database.Row.ID = try JSONDecoder().decode(Database.Row.ID.self, from: Data(end.id.utf8))
                 try deleteRelated(key, using: schema(for: type))
             }
-            let links: [Link] = try references(touching: end)
+            let links: [Link] = try references(touching: end, at: Self.paths(of: type))
             guard !links.isEmpty else { continue }
-            let fields: [Relationship.Field] = try Relationship.fields(type)
+            let fields: [Relationship.Field] = Relationship.fields(type)
             for link: Link in links {
                 try deleteRelated(try Database.Row.ID(id: link.id), using: schema(for: Link.self))
                 guard Endpoint(link.source) == end,
@@ -75,16 +75,18 @@ extension Database.Connection {
         }
     }
 
-    /// Only decode links touching this value. Finish the cursor before any cascading write changes the table.
-    private mutating func references(touching end: Relationship.Endpoint) throws -> [Relationship.Reference] {
+    /// The references touching `end` through one of `paths`, at either end, decoded before any cascading write
+    /// changes the table. Read through the index on each end, one exact lookup per path.
+    private mutating func references(touching end: Relationship.Endpoint, at paths: [String?]) throws -> [Relationship.Reference] {
         guard let handle else { throw DatabaseError.closed }
         let table: String = Database.tableName(for: Relationship.Reference.self)
-        let document: String = Self.document
-        let sql: String = """
-            SELECT id, \(document) FROM main."\(table)"
-            WHERE ((\(document) ->> '$.source.type') COLLATE SWIFT = ?1 AND (\(document) ->> '$.source.id') COLLATE SWIFT = ?2)
-               OR ((\(document) ->> '$.target.type') COLLATE SWIFT = ?1 AND (\(document) ->> '$.target.id') COLLATE SWIFT = ?2)
-            """
+        let document: String = "coalesce(ours, theirs)"
+        let ends: [String] = ["source", "target"].flatMap { (side: String) -> [String] in
+            paths.map { (path: String?) -> String in
+                "((\(document) ->> '$.\(side).type') = ?1 AND (\(document) ->> '$.\(side).path') IS \(path.map { "'\($0)'" } ?? "NULL") AND (\(document) ->> '$.\(side).id') = ?2)"
+            }
+        }
+        let sql: String = #"SELECT id, \#(document) FROM main."\#(table)" WHERE "# + ends.joined(separator: " OR ")
         let cursor: OpaquePointer = try statement(sql)
         defer { sqlite3_reset(cursor); sqlite3_clear_bindings(cursor) }
         var code: Int32 = sqlite3_bind_text(cursor, 1, end.table, -1, Self.transient)
@@ -93,14 +95,22 @@ extension Database.Connection {
         var links: [Relationship.Reference] = []
         code = sqlite3_step(cursor)
         while code == SQLITE_ROW {
-            guard let bytes: Data = Self.blob(cursor, 1),
-                  let link = try? JSONBDecoder().decode(Relationship.Reference.self, from: bytes),
-                  try Self.rowID(cursor, 0) == .string(link.id.uuidString) else { throw Database.Failure.invalidData }
-            links.append(link)
+            // A deletion waiting to upload holds no reference.
+            if let bytes: Data = Self.blob(cursor, 1), bytes != Database.Row.tombstone {
+                guard let link: Relationship.Reference = try? JSONBDecoder().decode(Relationship.Reference.self, from: bytes),
+                      try Self.rowID(cursor, 0) == .string(link.id.uuidString) else { throw Database.Failure.invalidData }
+                links.append(link)
+            }
             code = sqlite3_step(cursor)
         }
         guard code == SQLITE_DONE else { throw DatabaseError(code: code, handle: handle) }
         return links
+    }
+
+    /// The properties a value of `type` can be an end through: its own relationship properties, and none, as the
+    /// target of a one-sided reference.
+    private static func paths(of type: any Relationship.Model.Type) -> [String?] {
+        Relationship.fields(type).map { (field: Relationship.Field) -> String? in field.name } + [nil]
     }
 
     /// Use the normal deletion path so a synced value retains its tombstone and any unanswered upload.

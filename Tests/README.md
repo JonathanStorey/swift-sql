@@ -1,6 +1,7 @@
 # swift-sql tests
 
-Every test is in the `SQLTests` target, in four folders:
+The `SQLMacrosTests` target checks what `@Reference` and `@References` expand to and the errors they give. Every other
+test is in the `SQLTests` target, in four folders:
 
 - `SQLTests/Units`: Unit suites, one subject each, on hand-built rows and single databases. They run on every `swift test`.
 - `SQLTests/Scenarios`: Stories of devices syncing through a test server, each named as a sentence. They run on every `swift test`, and are timed with `BENCHMARK=1`.
@@ -73,6 +74,7 @@ BENCHMARK=1 BENCHMARK_BASELINE=/tmp/base.json swift test -c release -Xswiftc -en
 - `listPerson`: On a 10,000-row file: translating a predicate, filtering and sorting per row (with and without 50 drafts), the first page of 50 (also after a commit and with drafts), a page by name scanning and through its index, its second fetch and the commit that builds its index, a lookup by name, an indexed count, and a single-row save with and without the page's index.
 - `assetPages`: `@Asset` on a 1,000-row file, a 1 KiB file per row: opening, which finds the files no row names, per row and beside a file with no assets; saving one new file; the first page of 50.
 - `overheads`: An empty transaction, and making a key from a String, Int or UUID id.
+- `relationships`: Shelves of 10 books at 1,000 and 10,000 references: linking one and saving, a shelf's books and their count, shelves by a book's title and books on a shelf by predicate. The larger size costing more per query than its holders explain means a query reads every reference.
 - `uuidKeys`: SQLite alone, UUID keys as text against 16 bytes. Printed for reference, not guarded.
 
 ### Other benchmark files
@@ -189,6 +191,15 @@ base branch as `Scenario <name>`. A test with arguments keeps one entry per argu
 - `aRecordNamingAnotherIDIsNeverReadUnderTheWrongID`
 - `anUnreadableRecordDoesNotStarveAPage`
 
+### Relationships (`@Reference` and `@References`, each reference a synced row)
+- `friendsSyncFromEitherDirectionAndSurviveRelaunch`: a property that answers itself, on a file.
+- `anIDCanMatchBeforeItsTargetArrives`
+- `twoContextsCannotGiveOneBookTwoShelves`: a to-one side claimed by two contexts.
+- `aCascadeOnOneDeviceDeletesTheBooksOnTheOther`
+- `theSameReferenceMadeOnTwoDevicesIsOneReference`
+- `anOrphanIsDeletedOnlyOnceNoDeviceHoldsIt`: `.deleteOrphans` across devices.
+- `aRelationshipPredicateSeesDraftsOverTheDatabase`
+
 ### Sharing a file (an app and its extension, two `Database`s on one file)
 - `anExtensionsSaveAndTheAppsSaveBothLand`
 - `aDownloadByTheExtensionCannotStrandTheAppsMerge`
@@ -237,6 +248,7 @@ later or in reverse, relaunch, a newer app saving a field this one lacks), then 
 - `MergingTests`: `Row.status` and `Row.merging(_:using:)` on hand-built rows.
 - `PredicateTests`, `PredicateParityTests`, `ValueTypePredicateTests`: Predicates and sorts run by SQLite, each checked against Swift.
 - `PreservationOptimizationTests`: Reordered keys and identities do not count as edits.
+- `ReferencesTests`, `RelationshipReferenceTests`: Relationship properties, their references, context edits, delete rules and predicates.
 - `ReadingTests`: A context's read-only view of the last commit.
 - `RegistrationTests`: Registering a type, and its recovery after a failed commit.
 - `RowTests`: `Row` built from a value, its id, and its sync states.

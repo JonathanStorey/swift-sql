@@ -70,28 +70,16 @@ struct PredicateSQL {
     /// in the JSON costs microseconds, and an index column reads the same value its test does.
     private var values: [AnyKeyPath: String] = [:]
 
-    /// The rows held by a concrete relationship, for counting live targets without decoding them.
-    init<T>(targetsOf address: Relationship.Address, as type: T.Type) {
-        input = type
-        variable = PredicateExpressions.Variable<T>().key
-        relationship = { _ in nil }
-        related = [Relationship.Reference.self]
-        arguments = [address.source.type, address.field.name, address.source.id, Database.tableName(for: type)]
-        condition = """
-            EXISTS (SELECT 1 FROM edges AS edge WHERE edge.holder = ?1 AND edge.property = ?2
-                AND edge.nearID = ?3 AND edge.farType = ?4 AND edge.farID = reference_id(shown.id))
-            """
-    }
-
     /// `predicate` as a condition on the JSONB that the SQL `document` holds, such as a column of each row. Its name
     /// must not be one of `json_each`'s columns, such as `value`, which a list's subquery would read instead.
     ///
     /// - Throws: A ``DatabaseError`` naming the first part SQLite cannot run as Swift does.
     init<Input: Decodable>(_ predicate: Predicate<Input>, on document: String) throws {
         input = Input.self
-        relationship = { path in
-            guard let key = path as? PartialKeyPath<Input>,
-                  let holder = try? JSONSchema.placeholder(for: Input.self).value else { return nil }
+        // Only a type with relationships builds a placeholder to read one through: an optional's comparison asks.
+        relationship = { (path: AnyKeyPath) -> Relationship.Address? in
+            guard !Relationship.fields(Input.self).isEmpty, let key: PartialKeyPath<Input> = path as? PartialKeyPath<Input>,
+                  let holder: Input = try? JSONSchema.placeholder(for: Input.self).value else { return nil }
             return try? Relationship.Address.capture(as: type(of: path).valueType) { holder[keyPath: key] }
         }
         variable = predicate.variable.key
@@ -547,7 +535,7 @@ extension PredicateSQL {
     /// ASCII text skips making `String`s: `String`'s `<` compares Unicode scalars, which ASCII bytes are, and text
     /// without a carriage return, which `"\r\n"` joins into one character, holds one character per byte.
     static func register(on handle: OpaquePointer?) -> Int32 {
-        let reference: Int32 = Database.Connection.registerReferenceID(on: handle)
+        let reference: Int32 = Database.Connection.registerReferenceFunctions(on: handle)
         guard reference == SQLITE_OK else { return reference }
         // The context pointer numbers each collation from 1, since a C callback captures nothing.
         #if canImport(Darwin)
@@ -1254,20 +1242,24 @@ extension PredicateSQL {
         }, prefix: [], document: "related.body")
     }
 
-    /// One direction per end, so inverse and self references share the same predicate.
+    /// `FROM` and `WHERE` of the references `address`'s property holds for the row the query reads, `shown`, as
+    /// `edge`, each with its other end's id, `edge.farID`, and when it was made, `edge.stamp`, and when `joining`, the
+    /// value it points at as `related`, `related.body` its document, found by its key. A caller adds its own tests
+    /// with `AND`.
+    ///
+    /// Read through the index on the holder's end of each reference, and the target's primary key, so a test costs
+    /// the references of the row it tests, never every reference in the file.
     fileprivate mutating func rows(_ address: Relationship.Address, joining: Bool) throws -> String {
-        if related.isEmpty { related.append(Relationship.Reference.self) }
-        let target: any Relationship.Model.Type = address.field.target
-        let table: String = Database.tableName(for: target)
-        var from: String = "FROM edges AS edge"
+        let field: Relationship.Field = address.field
+        if !related.contains(where: { $0 == Relationship.Reference.self }) { related.append(Relationship.Reference.self) }
+        let first: Int = arguments.count + 1
+        arguments.append(contentsOf: [address.source.type, field.name, Database.tableName(for: field.target)] as [any Sendable])
+        var from: String = "FROM " + field.references(of: "reference_id(shown.id)", parameters: first) + " AS edge"
         if joining {
-            if !related.contains(where: { $0 == target }) { related.append(target) }
-            guard let index: Int = related.firstIndex(where: { $0 == target }) else { throw unsupported(target) }
-            from += " JOIN related\(index) AS related ON related.key = edge.farID"
+            if !related.contains(where: { $0 == field.target }) { related.append(field.target) }
+            from += " JOIN " + field.targets + " AS related ON related.id = reference_key(edge.farID)"
         }
-        let start: Int = arguments.count + 1
-        arguments.append(contentsOf: [address.source.type, address.field.name, table])
-        return from + " WHERE edge.holder = ?\(start) AND edge.property = ?\(start + 1) AND edge.farType = ?\(start + 2) AND edge.nearID = reference_id(shown.id)"
+        return from + " WHERE 1"
     }
 
     fileprivate mutating func membership(_ address: Relationship.Address, _ value: JSONRepresentation) throws -> String {
