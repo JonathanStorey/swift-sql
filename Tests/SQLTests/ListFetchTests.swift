@@ -501,3 +501,32 @@ import Versioning
         #expect(try Database.Context(database).fetch(Pair.self, sortedBy: byName) == [pairs[0], renamed])
     }
 }
+
+extension ListFetchTests {
+    @Test func syncIndexesOnlyOnContainer() throws {
+        let db = try Database()
+        let context = db.mainContext
+        context.insert(Note(id: "n1", title: "First"))
+        try context.save()
+        func strings(_ sql: String, column: Int32 = 0) throws -> [String] {
+            try context.drafts.connection.withLock { connection in
+                let statement = try connection.statement(sql)
+                defer { sqlite3_reset(statement) }
+                var result: [String] = []
+                while sqlite3_step(statement) == SQLITE_ROW {
+                    result.append(String(cString: sqlite3_column_text(statement, column)))
+                }
+                return result
+            }
+        }
+        let filter = " WHERE type='index' AND tbl_name='Note' AND sql IS NOT NULL ORDER BY name"
+        #expect(try strings("SELECT name FROM main.sqlite_schema" + filter).isEmpty)
+        #expect(try strings("SELECT name FROM container.sqlite_schema" + filter) == ["Note.ready", "Note.waiting"])
+        let plan = "EXPLAIN QUERY PLAN SELECT * FROM container.Note WHERE ours IS NOT NULL AND failure IS NULL AND "
+        let ready = try strings(plan + "base IS NULL ORDER BY modified LIMIT 400", column: 3).joined()
+        let waiting = try strings(plan + "base IS NOT NULL", column: 3).joined()
+        #expect(ready.contains("Note.ready"))
+        #expect(!ready.contains("TEMP B-TREE"))
+        #expect(waiting.contains("Note.waiting"))
+    }
+}

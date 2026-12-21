@@ -226,6 +226,10 @@ Separate readers fetch a 50-note page sorted by ID and count after each unrelate
 
 **Recommendation.** Try split indexes on container tables in a separate implementation PR. At 20,000 edits with half blocked, page p95 fell from 4.25 to 0.49 ms and upload retrieval improved 7.4×. WAL sizes matched. Small queues showed lower upload throughput and one save regression from 0.46 to 0.60 ms. The baseline always ran first. Repeat on target devices and check actual merges, scattered failures and changes in index membership before generalizing to other workloads.
 
+### Container sync indexes · [#50](https://github.com/JonathanStorey/swift-sql/pull/50)
+
+New container tables index eligible uploads by modification time (`ready`) and unresolved merges by ID (`waiting`). Failures belong to neither index. Drafts retain only their primary key. SQLite updates membership on each write. The [plan test](../Tests/SQLTests/ListFetchTests.swift) checks both attached queries, upload ordering without a temporary sort, and draft isolation. The benchmark now recreates the original index only for comparison.
+
 ### Reproduced failures
 
 | ID | Observation | Test | Status | Resolution PR |
@@ -273,7 +277,7 @@ These cases separate agreed behavior from proposals.
 | TEST-001 | Make random full sync reachable and check preservation of intent | Fixed | [#48](https://github.com/JonathanStorey/swift-sql/pull/48) |
 | PERF-001 | Compare separate merge and upload indexes on real file workloads | File trial complete | [#49](https://github.com/JonathanStorey/swift-sql/pull/49) |
 | PERF-002 | Measure writer lock duration and peak memory with bounded batches | Proposed | — |
-| PERF-003 | Evaluate smaller draft tables and avoid unnecessary indexes | Proposed | — |
+| PERF-003 | Evaluate smaller draft tables and avoid unnecessary indexes | Draft sync index removed, narrower rows still open | [#50](https://github.com/JonathanStorey/swift-sql/pull/50) |
 | PERF-004 | Bound statement caches and measure query and index pressure | Proposed | — |
 | PERF-005 | Compare physical layouts for different key widths | Proposed | — |
 | DESIGN-001 | Define stable type names and enforce row invariants | Proposed | — |
@@ -445,7 +449,7 @@ In the isolated page run, the extra cost of building the index was about 12.2 ms
 
 ### Measured trial — separate merge work from upload work
 
-The current partial index covers all rows with `ours`. Each new container data version can trigger a scan of those rows to discover whether any need merging. A large backlog of ordinary offline edits makes even a zero-result scan expensive. See [Database.Rows L131–139](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Rows.swift#L131-L139), [Database.Context L337–354](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Context.swift#L337-L354), [Database.Listing L70–86](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Listing.swift#L70-L86) and [Database.Listing L306–319](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Listing.swift#L306-L319).
+Before #50 the partial index covered all rows with `ours`. Each new container data version can trigger a scan of those rows to discover whether any need merging. A large backlog of ordinary offline edits makes even a zero-result scan expensive. See [Database.Rows L131–139](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Rows.swift#L131-L139), [Database.Context L337–354](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Context.swift#L337-L354), [Database.Listing L70–86](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Listing.swift#L70-L86) and [Database.Listing L306–319](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Sources/SQL/Database.Listing.swift#L306-L319).
 
 The experiment replaced the existing pending index in a synthetic table with the following pair, keeping both SELECT statements unchanged.
 

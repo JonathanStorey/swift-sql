@@ -43,11 +43,11 @@ private func measureBacklog(edits: Int, blocked: Int, split: Bool) throws {
     let writer = db.mainContext
     writer.insert(Note(id: "seed", title: "seed"))
     try writer.save()
-    if split {
+    if !split {
         try execute("""
-            DROP INDEX "Note.pending";
-            CREATE INDEX ready ON Note(modified) WHERE ours IS NOT NULL AND base IS NULL AND failure IS NULL;
-            CREATE INDEX waiting ON Note(id) WHERE ours IS NOT NULL AND base IS NOT NULL AND failure IS NULL;
+            DROP INDEX "Note.ready";
+            DROP INDEX "Note.waiting";
+            CREATE INDEX "Note.pending" ON Note(modified) WHERE ours IS NOT NULL;
             """)
     }
     try execute("""
