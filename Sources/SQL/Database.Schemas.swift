@@ -84,6 +84,7 @@ extension Database.Connection {
         let version: Int64 = try dataVersion(of: "main")
         if schemas[key] != nil, reconciledVersions[key] == version { return }
         try reconcile(entry)
+        if entry.assets != nil { try countAssets(in: entry.table) }
         schemas[key] = entry
         reconciledVersions[key] = version
     }

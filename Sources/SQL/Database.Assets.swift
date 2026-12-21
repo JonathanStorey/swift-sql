@@ -49,8 +49,8 @@ extension Database {
         let directory: URL
         /// The keys of the top-level fields marked `x-asset`.
         let keys: Set<String>
-        /// The folder inside ``directory`` naming each file a save copied since the last open, and holding the copies
-        /// being written.
+        /// The folder inside ``directory`` naming each file a save copied since the last open, by a second link to it,
+        /// and holding the copies being written.
         static let copies: String = ".copies"
 
         /// The asset fields of `schema`, or nil when it has none or there is no `directory`.
@@ -91,8 +91,8 @@ extension Database {
         /// already in this folder keeps its name, and a name stays as it is. A file that cannot be read keeps its
         /// URL, and reads as `nil`.
         ///
-        /// Before copying, an empty file of the copy's name is left in the `.copies` folder, so the next open checks
-        /// the copy, whether its save committed, rolled back, or never finished, and removes it if no row names it.
+        /// The copy keeps a second name in the `.copies` folder, so the next open checks it, whether its save
+        /// committed, rolled back, or never finished, and removes it if no row names it.
         /// - Throws: An error reading `document`, or creating the folder or writing a copy into it.
         func adopting(_ document: Data) throws -> Data {
             let manager: FileManager = FileManager.default
@@ -106,14 +106,14 @@ extension Database {
                 let name: String = data.assetName
                 let file: URL = directory.appending(path: name)
                 if manager.fileExists(atPath: file.path(percentEncoded: false)) { return name }
+                // The copy is written whole under `.copies`, which names it for the next open to check, then
+                // linked into place: one file, two names, so the folder's name appears only once complete.
                 let copies: URL = directory.appending(path: Database.Assets.copies, directoryHint: .isDirectory)
                 try manager.createDirectory(at: copies, withIntermediateDirectories: true)
-                try Data().write(to: copies.appending(path: name))
-                let partial: URL = copies.appending(path: "." + UUID().uuidString)
-                defer { try? manager.removeItem(at: partial) }
-                try data.write(to: partial, options: .withoutOverwriting)
+                let copy: URL = copies.appending(path: name)
+                try data.write(to: copy, options: .atomic)
                 // Another save may have published the same bytes first.
-                do { try manager.moveItem(at: partial, to: file) }
+                do { try manager.linkItem(at: copy, to: file) }
                 catch { if !manager.fileExists(atPath: file.path(percentEncoded: false)) { throw error } }
                 return name
             }
@@ -152,6 +152,9 @@ extension Database.Connection {
     ///
     /// A count reaching 0 is a file every version has moved past, which the next open removes: an open reads only
     /// those, never every row.
+    ///
+    /// Only a table of a type with an `@Asset` field has them, made by ``countAssets(in:)`` as the type registers or
+    /// its table is made, so a type without one pays nothing for them.
     static func assetTriggers(on table: String) -> String {
         let suffix: String = "X'2E6173736574'"
         func names(_ row: String) -> String {
@@ -172,6 +175,28 @@ extension Database.Connection {
                 WHEN \#(holds("OLD")) OR \#(holds("NEW")) BEGIN \#(drop) \#(add) END;
             CREATE TRIGGER main."\#(table).assets.delete" AFTER DELETE ON "\#(table)" WHEN \#(holds("OLD")) BEGIN \#(drop) END;
             """#
+    }
+
+    /// Counts the asset files `table`'s rows name from now on, by its triggers, and the ones its rows name already,
+    /// once, as the table's type registers or its table is made: rows downloaded before the type registered are
+    /// counted then. Nothing when the triggers exist, or the table does not.
+    mutating func countAssets(in table: String) throws {
+        guard !isDrafts, let handle else { return }
+        let exists: OpaquePointer = try statement(#"SELECT (SELECT 1 FROM main.sqlite_schema WHERE type = 'table' AND name = ?1), (SELECT 1 FROM main.sqlite_schema WHERE type = 'trigger' AND name = ?1 || '.assets.insert')"#)
+        defer { sqlite3_reset(exists); sqlite3_clear_bindings(exists) }
+        var code: Int32 = sqlite3_bind_text(exists, 1, table, -1, Self.transient)
+        if code == SQLITE_OK { code = sqlite3_step(exists) }
+        guard code == SQLITE_ROW else { throw DatabaseError(code: code, handle: handle) }
+        guard sqlite3_column_type(exists, 0) != SQLITE_NULL, sqlite3_column_type(exists, 1) == SQLITE_NULL else { return }
+        let names: String = ["ours", "theirs", "base", "upload_sent(upload)"].map { (column: String) -> String in
+            #"SELECT j.value FROM main."\#(table)", json_each(\#(column)) AS j WHERE j.type = 'text' AND j.value LIKE '%.asset'"#
+        }.joined(separator: " UNION ALL ")
+        let sql: String = Self.assetTriggers(on: table) + #"""
+            INSERT INTO main."_assets" (name, uses) SELECT value, count(*) FROM (\#(names)) WHERE true GROUP BY value
+                ON CONFLICT (name) DO UPDATE SET uses = uses + excluded.uses;
+            """#
+        code = sqlite3_exec(handle, sql, nil, nil, nil)
+        guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
     }
 
     /// Adds `upload_sent(upload)`, the JSONB an `upload` column's value sent, as ``Database/Row/Upload/sent`` reads

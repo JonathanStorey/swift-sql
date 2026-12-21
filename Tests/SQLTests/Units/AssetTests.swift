@@ -197,8 +197,9 @@ private func file(containing text: String) throws -> URL {
     /// How many versions name each file, as `_assets` keeps it, for the files `bytes` would name.
     private func uses(_ bytes: [Data], in database: Database) throws -> [Int] {
         try database.transaction { (connection: inout Database.Connection) throws -> [Int] in
-            let statement: OpaquePointer = try connection.statement(#"SELECT uses FROM main."_assets" WHERE name = ?1"#)
-            defer { sqlite3_reset(statement) }
+            guard let statement: OpaquePointer = try connection.statement(ifTablesExist: #"SELECT uses FROM main."_assets" WHERE name = ?1"#) else {
+                return bytes.map { (_: Data) -> Int in -1 }
+            }
             return bytes.map { (data: Data) -> Int in
                 defer { sqlite3_reset(statement) }
                 sqlite3_bind_text(statement, 1, data.assetName, -1, Database.Connection.transient)
@@ -230,5 +231,20 @@ private func file(containing text: String) throws -> URL {
         let reopened: Database = try Database(at: url)
         #expect(try uses([one, two], in: reopened) == [-1, -1], "The open removed both, and their counts.")
         #expect(!FileManager.default.fileExists(atPath: reopened.assetsDirectory.appending(path: one.assetName).path()))
+    }
+
+    /// A row downloaded before its type registered, into a table with no triggers, is counted once the type
+    /// registers, so the next open keeps the file it names.
+    @Test func rowsWrittenBeforeTheTypeRegistersAreCountedWhenItDoes() throws {
+        let url: URL = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".sqlite")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let database: Database = try Database(at: url)
+        let inbox: Database.Context = Database.Context(database)
+        let name: String = Data([3]).assetName
+        try inbox.insert(json: #"{"id":"p1","scan":"\#(name)"}"#, id: .string("p1"), tag: Data([1]), type: Database.tableName(for: Page.self))
+        try inbox.save()
+        #expect(try uses([Data([3])], in: database) == [-1], "No table of counts yet.")
+        try database.register(Page.self)
+        #expect(try uses([Data([3])], in: database) == [1])
     }
 }
