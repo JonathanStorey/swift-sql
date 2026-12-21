@@ -80,9 +80,9 @@ The 13 focused cases and two release benchmarks passed. In one Linux run per rev
 
 SYNC-008 remains open for the developer-controlled server transaction API. No token behavior changed in this PR.
 
-### Upload history belongs to the sync provider
+### Upload history (resolved)
 
-**Design direction for SYNC-001 through SYNC-006.** Keep Swift SQL’s `base`, `ours` and `theirs` model. Leave upload tracking to the developer’s sync server or its adapter. No `sent` or `attempt` columns are planned. The six regressions remain open until the [protocol behavior](#bytes-cannot-tell-whether-an-upload-was-acknowledged) is implemented and tested.
+**Superseded, Dec 21.** Every SYNC finding is fixed. SYNC-003 to 006 and 009 by matching each answer to the revision its upload was made from ([#64](https://github.com/JonathanStorey/swift-sql/pull/64)). SYNC-001, 002 and 010 by keeping each upload in flight in the row's `upload` column with an idempotency key the server stores: a lost answer is resolved by sending the same upload again, and a server version that arrives meanwhile waits unmerged for the answer. The sync adapter API stays internal. [Tests/README.md](../Tests/README.md) names each story.
 
 ### Sync provider acceptance tests (#41)
 
@@ -415,16 +415,16 @@ The table uses SQLite 3.45.3. SQLite 3.51.3 reproduced the direction at 100,000 
 | SQL-004 | Decimal field equality rounds distinct numbers | `decimalColumnsCompareExactly` | Fixed | [#45](https://github.com/JonathanStorey/swift-sql/pull/45) |
 | SQL-005 | Two failed unwraps compare equal | `twoMissingUnwrapsDoNotCompareEqual` | Fixed | [#45](https://github.com/JonathanStorey/swift-sql/pull/45) |
 | SQL-006 | Array equality ignores Swift string equivalence | `arrayEqualityUsesSwiftStringSemantics` | Fixed | [#45](https://github.com/JonathanStorey/swift-sql/pull/45) |
-| SYNC-001 | Equal independent increments collapse | `independentEqualIncrementsBothCount` | Reproduced | — |
-| SYNC-002 | A lost acknowledgement duplicates an increment | `lostAnswerFollowedByAnotherIncrementCountsOnceEach` | Reproduced | — |
-| SYNC-003 | Deletion during the first upload is lost | `deleteDuringFirstUploadStaysDeleted` | Reproduced | — |
-| SYNC-004 | Reverting during upload loses the undo | `undoDuringUploadSurvivesConfirmation` | Reproduced | — |
-| SYNC-005 | A delayed receipt reverses a newer pull | `oldConfirmationCannotUndoANewerPull` | Reproduced | — |
-| SYNC-006 | A refusal blocks a corrected revision | `lateRefusalAppliesOnlyToRejectedRevision` | Reproduced | — |
+| SYNC-001 | Equal independent increments collapse | `equalLikesOnTwoDevicesBothCount` | Fixed | this PR |
+| SYNC-002 | A lost acknowledgement duplicates an increment | `aLikeAfterALostAnswerCountsOnce` | Fixed | this PR |
+| SYNC-003 | Deletion during the first upload is lost | `aDeletionDuringTheFirstUploadStaysDeleted` | Fixed | [#64](https://github.com/JonathanStorey/swift-sql/pull/64) |
+| SYNC-004 | Reverting during upload loses the undo | `anUndoDuringAnUploadIsSentNext` | Fixed | [#64](https://github.com/JonathanStorey/swift-sql/pull/64) |
+| SYNC-005 | A delayed receipt reverses a newer pull | `aLateAnswerDoesNotUndoANewerPull` | Fixed | [#64](https://github.com/JonathanStorey/swift-sql/pull/64) |
+| SYNC-006 | A refusal blocks a corrected revision | `aRefusalOfAnOldEditDoesNotBlockTheCorrectedOne` | Fixed | [#64](https://github.com/JonathanStorey/swift-sql/pull/64) |
 | SYNC-007 | Counting converts a download to a confirmation | `inboxReadCannotTurnDownloadIntoConfirmation` | Fixed | [#39](https://github.com/JonathanStorey/swift-sql/pull/39) |
 | SYNC-008 | A commit erases a concurrently staged cursor | `saveCannotEraseATokenStagedDuringCommit` | Fixed | [#53](https://github.com/JonathanStorey/swift-sql/pull/53) |
-| SYNC-009 | Reversed confirmations restore an older version | `reversedRepliesKeepLastAcceptedVersion` | Reproduced | — |
-| SYNC-010 | A lost reply and another increment across restart produce 3 | `reopenAfterLostReply(editAgain: true)` | Reproduced | — |
+| SYNC-009 | Reversed confirmations restore an older version | `answersArrivingInReverseKeepTheLastAcceptedVersion` | Fixed | [#64](https://github.com/JonathanStorey/swift-sql/pull/64), this PR |
+| SYNC-010 | A lost reply and another increment across restart produce 3 | `aLikeAfterALostAnswerAndARelaunchCountsOnce` | Fixed | this PR |
 
 ### Public API decisions
 
