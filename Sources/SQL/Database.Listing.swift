@@ -212,7 +212,7 @@ extension Database.Connection {
         var bound: Int? = order.isEmpty ? nil : limit
         var skipped: Int = 0
         var values: [T] = []
-        let decoder: JSONBDecoder = JSONBDecoder()
+        let decoder: JSONBDecoder = JSONBDecoder(assets: assets)
         while let statement: OpaquePointer = try list(table, where: predicate, orderedBy: order, limit: bound, selecting: Database.Connection.document + ", id") {
             defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
             var read: Int = 0

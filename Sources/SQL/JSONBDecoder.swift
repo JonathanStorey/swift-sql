@@ -18,6 +18,12 @@ import Versioning
 public struct JSONBDecoder {
     public init() {}
 
+    var assets: URL?
+
+    init(assets: URL?) {
+        self.assets = assets
+    }
+
     public func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
         try data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) throws -> T in try decode(type, from: bytes) }
     }
@@ -26,6 +32,7 @@ public struct JSONBDecoder {
     /// The bytes must stay valid until it returns.
     func decode<T: Decodable>(_ type: T.Type, from bytes: UnsafeRawBufferPointer) throws -> T {
         let decoding: JSONBDecoding = JSONBDecoding(bytes: bytes.assumingMemoryBound(to: UInt8.self))
+        decoding.assets = assets
         let root: JSONBElement = try decoding.element(at: 0, end: decoding.bytes.count, codingPath: [])
         guard root.payload.upperBound == decoding.bytes.count else {
             throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "The JSONB has \(decoding.bytes.count - root.payload.upperBound) bytes after its top-level value."))
@@ -50,6 +57,7 @@ public struct JSONBDecoder {
     func decode<T: Decodable>(_ type: T.Type, checking bytes: UnsafeRawBufferPointer) throws -> (value: T, readsEveryKey: Bool) {
         let decoding: JSONBDecoding = JSONBDecoding(bytes: bytes.assumingMemoryBound(to: UInt8.self))
         decoding.counts = true
+        decoding.assets = assets
         let root: JSONBElement = try decoding.element(at: 0, end: decoding.bytes.count, codingPath: [])
         guard root.payload.upperBound == decoding.bytes.count else {
             throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "The JSONB has \(decoding.bytes.count - root.payload.upperBound) bytes after its top-level value."))
@@ -71,6 +79,7 @@ final class JSONBDecoding: Decoder, SingleValueDecodingContainer {
     /// The element the current `init(from:)` decodes.
     var element: JSONBElement
     var codingPath: [any CodingKey]
+    var assets: URL?
     let userInfo: [CodingUserInfoKey: Any] = [:]
 
     /// Whether keyed containers count their entries and the keys read, for `decode(_:checking:)`.

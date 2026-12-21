@@ -30,6 +30,7 @@ public final class Database: Sendable {
     /// methods compile and keep statements, so they are `mutating`.
     struct Connection {
         var handle: OpaquePointer?
+        var assets: URL?
         var isDrafts: Bool = false
         var statements: [String: OpaquePointer] = [:]
         /// The schema of each type registered on this connection, keyed by the type: see ``register(_:)``.
@@ -70,6 +71,8 @@ public final class Database: Sendable {
     let main: Mutex<Context?> = Mutex(nil)
     /// The URI a context attaches this database by, read-only: its file's, or its shared database in memory's.
     let readOnlyURI: String
+    let assets: URL
+    private let removesAssets: Bool
 
     /// Opens the database file at `url`, creating it if it does not exist.
     public convenience init(at url: URL) throws {
@@ -148,7 +151,12 @@ public final class Database: Sendable {
             sqlite3_close(handle)
             throw DatabaseError(code: tuned, message: "\(message) (\(path))")
         }
-        connection = Mutex(Connection(handle: handle))
+        removesAssets = !path.hasPrefix("/")
+        assets = removesAssets
+            ? URL.temporaryDirectory.appending(path: UUID().uuidString + ".assets", directoryHint: .isDirectory)
+            : URL(filePath: path + ".assets", directoryHint: .isDirectory)
+        connection = Mutex(Connection(handle: handle, assets: assets))
+        if !removesAssets { try removeUnusedAssets() }
     }
 
     /// The version of the order the text collations give, which ``init(path:readOnlyURI:)`` keeps in a file's
@@ -173,6 +181,7 @@ public final class Database: Sendable {
     }()
 
     deinit {
+        if removesAssets { try? FileManager.default.removeItem(at: assets) }
         connection.withLock { (connection: inout Connection) -> Void in connection.close() }
     }
 

@@ -41,11 +41,11 @@ extension Database {
     /// connection per database means nothing in this process can take the write lock first. Another process on the
     /// same file, such as an app extension, can: then the first write throws SQLITE_BUSY and the transaction rolls
     /// back, like any other error. `R` is `Sendable` because `Mutex.withLock(_:)` sends its result out of the lock.
-    func transaction<R: Sendable>(_ body: (inout Connection) throws -> R) throws -> R {
+    func transaction<R: Sendable>(immediate: Bool = false, _ body: (inout Connection) throws -> R) throws -> R {
         try connection.withLock { (connection: inout Connection) throws -> R in
             guard let handle: OpaquePointer = connection.handle else { throw DatabaseError.closed }
             // Prepared once and kept, as every other statement is, so neither is parsed again per transaction.
-            let begin: OpaquePointer = try connection.statement("BEGIN")
+            let begin: OpaquePointer = try connection.statement(immediate ? "BEGIN IMMEDIATE" : "BEGIN")
             let began: Int32 = sqlite3_step(begin)
             let beginError: DatabaseError? = began == SQLITE_DONE ? nil : DatabaseError(code: began, handle: handle)
             sqlite3_reset(begin)
@@ -344,6 +344,10 @@ extension Database.Connection {
     mutating func merge(_ draft: Database.Row, over stored: Database.Row?, into table: String, using schema: Database.Schema) throws {
         // A missing row merges as a deletion: a draft that changed nothing follows it, and an edit restores the value.
         let current: Database.Row = stored ?? Database.Row(id: draft.id, schema: nil, modified: draft.modified)
+        var draft: Database.Row = draft
+        if let assets: Database.Assets = schema.assets, let bytes: Data = draft.value {
+            draft.ours = try assets.adopting(bytes)
+        }
         guard let written: Database.Row = try current.merging(draft, using: schema) else { return }
         assert(written.stampHolds(using: schema), "A schema was stamped on \(written.id) without validating it.")
         // Kept while an upload is in flight, so its answer finds the row and the deletion uploads after it.

@@ -119,11 +119,11 @@ extension Database {
 
         /// Decodes the document as `type`.
         /// - Throws: `DecodingError.valueNotFound` for a deleted row, or the decoder's error.
-        func decode<T: Decodable>(_ type: T.Type = T.self) throws -> T {
+        func decode<T: Decodable>(_ type: T.Type = T.self, assets: URL? = nil) throws -> T {
             guard let value: Data = value else {
                 throw DecodingError.valueNotFound(type, .init(codingPath: [], debugDescription: "The row \(id) is deleted."))
             }
-            return try JSONBDecoder().decode(type, from: value)
+            return try JSONBDecoder(assets: assets).decode(type, from: value)
         }
     }
 }

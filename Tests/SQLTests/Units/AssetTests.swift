@@ -1,0 +1,163 @@
+import Foundation
+@testable import SQL
+import Testing
+import Versioning
+
+/// Bytes that merge by appending what each side added after the base.
+private struct Drawing: RawRepresentable, Equatable, Mergeable {
+    var rawValue: Data
+
+    func merging(with theirs: Drawing, from base: Drawing) throws(MergeConflict) -> Drawing {
+        Drawing(rawValue: rawValue + theirs.rawValue.dropFirst(base.rawValue.count))
+    }
+}
+
+private struct AttachedNote: Codable, Hashable {
+    @Asset var attachment: Data? = nil
+    @Asset var drawing: Drawing? = nil
+}
+
+private func file(containing text: String) throws -> URL {
+    let url: URL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try Data(text.utf8).write(to: url)
+    return url
+}
+
+@Suite struct AssetTests {
+    private let bytes: Data = Data("hello".utf8)
+
+    // MARK: Reading and writing
+
+    @Test func settingDataWritesAFile() throws {
+        var note: AttachedNote = AttachedNote()
+        note.attachment = bytes
+        let url: URL = try #require(note.$attachment)
+        #expect(url.isFileURL)
+        #expect(try Data(contentsOf: url) == bytes)
+        #expect(note.attachment == bytes)
+    }
+
+    @Test func memberwiseInitWritesAFile() {
+        let note: AttachedNote = AttachedNote(attachment: bytes)
+        #expect(note.$attachment != nil)
+        #expect(note.attachment == bytes)
+    }
+
+    @Test func settingTheURLReadsThatFile() throws {
+        let url: URL = try file(containing: "hello")
+        var note: AttachedNote = AttachedNote()
+        note.$attachment = url
+        #expect(note.$attachment == url)
+        #expect(note.attachment == bytes)
+    }
+
+    @Test func readsTheFileWhenAccessed() throws {
+        let url: URL = try file(containing: "hello")
+        var note: AttachedNote = AttachedNote()
+        note.$attachment = url
+        try Data("changed".utf8).write(to: url)
+        #expect(note.attachment == Data("changed".utf8))
+    }
+
+    @Test func aMissingFileReadsAsNil() {
+        var note: AttachedNote = AttachedNote()
+        note.$attachment = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        #expect(note.attachment == nil)
+    }
+
+    @Test func settingNilClearsTheURL() {
+        var note: AttachedNote = AttachedNote(attachment: bytes)
+        note.attachment = nil
+        #expect(note.$attachment == nil)
+    }
+
+    @Test func aValueReadsAndWritesThroughItsBytes() {
+        var note: AttachedNote = AttachedNote()
+        note.drawing = Drawing(rawValue: Data([4]))
+        #expect(note.drawing == Drawing(rawValue: Data([4])))
+        #expect(note.$drawing.map { try? Data(contentsOf: $0) } == Data([4]))
+    }
+
+    // MARK: Coding
+
+    @Test func encodesTheURL() throws {
+        let url: URL = try file(containing: "hello")
+        var note: AttachedNote = AttachedNote()
+        note.$attachment = url
+        #expect(try JSONRepresentation(note) == ["attachment": .string(url.absoluteString)])
+        let decoded: AttachedNote = try JSONDecoder().decode(AttachedNote.self, from: JSONEncoder().encode(note))
+        #expect(decoded == note)
+        #expect(decoded.attachment == bytes)
+    }
+
+    @Test func leavesOutNil() throws {
+        #expect(try JSONRepresentation(AttachedNote()) == [:])
+        for text in ["{}", #"{"attachment":null}"#] {
+            #expect(try JSONDecoder().decode(AttachedNote.self, from: Data(text.utf8)).$attachment == nil)
+        }
+    }
+
+    @Test func theSchemaMarksAnOptionalAsset() throws {
+        let text: String = try JSONSchema(for: AttachedNote.self).description
+        #expect(text.contains(#""attachment":{"type":"string","format":"uri-reference","x-asset":true}"#), "\(text)")
+        #expect(!text.contains(#""required""#), "An asset is optional.")
+    }
+
+    @Test func aNestedAssetCannotBeARecordField() {
+        struct Folder: Codable {
+            var notes: [AttachedNote]
+        }
+        #expect(throws: DecodingError.self) { try Database.schema(for: Folder.self) }
+    }
+
+    @Test func anInMemoryStoreReleasesItsCopies() throws {
+        struct Page: Codable, Identifiable {
+            var id: Int = 1
+            @Asset var scan: Data? = nil
+        }
+        let folder: URL
+        do {
+            let database: Database = try Database()
+            folder = database.assets
+            database.mainContext.insert(Page(scan: bytes))
+            try database.mainContext.save()
+            #expect(try Data(contentsOf: folder.appending(path: bytes.assetName)) == bytes)
+        }
+        #expect(!FileManager.default.fileExists(atPath: folder.path()))
+    }
+
+    // MARK: Merging
+
+    @Test func assetsWithTheSameBytesDoNotConflict() throws {
+        let base: Asset<Data> = Asset<Data>(file: try file(containing: "base"))
+        let ours: Asset<Data> = Asset<Data>(file: try file(containing: "same"))
+        let theirs: Asset<Data> = Asset<Data>(file: try file(containing: "same"))
+        #expect(try ours.merging(with: theirs, from: base) == ours)
+        #expect(try ours.merging(with: theirs) == ours)
+    }
+
+    @Test func anAssetKeepsTheSideThatChangedIt() throws {
+        let base: Asset<Data> = Asset<Data>(file: try file(containing: "base"))
+        let copy: Asset<Data> = Asset<Data>(file: try file(containing: "base"))
+        let theirs: Asset<Data> = Asset<Data>(file: try file(containing: "theirs"))
+        #expect(try copy.merging(with: theirs, from: base) == theirs, "A copy of the base's bytes is unchanged.")
+        #expect(try theirs.merging(with: copy, from: base) == theirs)
+    }
+
+    @Test func differentDataConflicts() throws {
+        let base: Asset<Data> = Asset<Data>(file: try file(containing: "base"))
+        let ours: Asset<Data> = Asset<Data>(file: try file(containing: "ours"))
+        let theirs: Asset<Data> = Asset<Data>(file: try file(containing: "theirs"))
+        #expect(throws: MergeConflict()) { try ours.merging(with: theirs, from: base) }
+        #expect(throws: MergeConflict()) { try ours.merging(with: Asset<Data>()) }
+    }
+
+    @Test func aMergeableValueMergesTheBytesOfAllThreeFiles() throws {
+        let base: Asset<Drawing> = Asset(wrappedValue: Drawing(rawValue: Data([1])))
+        let ours: Asset<Drawing> = Asset(wrappedValue: Drawing(rawValue: Data([1, 2])))
+        let theirs: Asset<Drawing> = Asset(wrappedValue: Drawing(rawValue: Data([1, 3])))
+        let merged: Asset<Drawing> = try ours.merging(with: theirs, from: base)
+        #expect(merged.wrappedValue == Drawing(rawValue: Data([1, 2, 3])))
+        #expect(merged.projectedValue != ours.projectedValue)
+    }
+}
