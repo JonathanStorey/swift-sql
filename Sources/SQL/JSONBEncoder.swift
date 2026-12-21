@@ -201,18 +201,6 @@ final class JSONBEncoding: Encoder, SingleValueEncodingContainer {
         case ObjectIdentifier(UInt128.self): writeInteger(value as! UInt128)
         case ObjectIdentifier(Double.self): try writeFloat(value as! Double, at: codingPath())
         case ObjectIdentifier(Float.self): try writeFloat(value as! Float, at: codingPath())
-        case ObjectIdentifier([Int].self): writeIntegers(value as! [Int])
-        case ObjectIdentifier([Int8].self): writeIntegers(value as! [Int8])
-        case ObjectIdentifier([Int16].self): writeIntegers(value as! [Int16])
-        case ObjectIdentifier([Int32].self): writeIntegers(value as! [Int32])
-        case ObjectIdentifier([Int64].self): writeIntegers(value as! [Int64])
-        case ObjectIdentifier([Int128].self): writeIntegers(value as! [Int128])
-        case ObjectIdentifier([UInt].self): writeIntegers(value as! [UInt])
-        case ObjectIdentifier([UInt8].self): writeIntegers(value as! [UInt8])
-        case ObjectIdentifier([UInt16].self): writeIntegers(value as! [UInt16])
-        case ObjectIdentifier([UInt32].self): writeIntegers(value as! [UInt32])
-        case ObjectIdentifier([UInt64].self): writeIntegers(value as! [UInt64])
-        case ObjectIdentifier([UInt128].self): writeIntegers(value as! [UInt128])
         // JSONEncoder's defaults: seconds since 2001, base64, the absolute string.
         case ObjectIdentifier(Date.self): try writeFloat((value as! Date).timeIntervalSinceReferenceDate, at: codingPath())
         case ObjectIdentifier(Data.self): writeText((value as! Data).base64EncodedString())
@@ -227,6 +215,11 @@ final class JSONBEncoding: Encoder, SingleValueEncodingContainer {
             let text: String = decimal.description
             writeHeader(text.utf8.contains(UInt8(ascii: ".")) ? ElementType.float : ElementType.int, size: text.utf8.count)
             bytes.append(contentsOf: text.utf8)
+        // Every arm above is a comparison each value of any other type pays before `default`: twelve arms for every
+        // integer array cost the coders 20–30% on nested values. The two arrays apps store most keep a fast path;
+        // the rest encode element by element, as `JSONEncoder` does.
+        case ObjectIdentifier([Int].self): writeIntegers(value as! [Int])
+        case ObjectIdentifier([Int64].self): writeIntegers(value as! [Int64])
         default:
             let depth: Int = open.count
             let mark: Int = bytes.count

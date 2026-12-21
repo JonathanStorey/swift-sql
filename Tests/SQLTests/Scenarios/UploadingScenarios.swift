@@ -268,5 +268,93 @@ extension Scenarios {
                 #expect(try phone.pending().isEmpty)
             }
         }
+    
+
+        /// SYNC-003, fixed: a note created here is deleted while its first upload is in flight. The confirmation
+        /// keeps the deletion, which reaches the server next.
+        @Test func aDeletionDuringTheFirstUploadStaysDeleted() throws {
+            try Scenarios.play {
+                let server: TestServer = TestServer()
+                let phone: TestDevice = try TestDevice(server)
+                try phone.insert(Note(id: "n1", title: "first"))
+                let inFlight: [TestDevice.Upload] = try phone.upload()
+                try phone.delete(note: "n1")
+                try phone.confirm(inFlight)
+                try phone.sync()
+                let value: Note? = try phone.note("n1")
+                #expect(value == nil)
+                #expect(server.json("n1") == nil)
+            }
+        }
+
+        /// SYNC-004, fixed: an edit is undone while its upload is in flight. The confirmation keeps the undo, which is
+        /// sent next.
+        @Test func anUndoDuringAnUploadIsSentNext() throws {
+            try Scenarios.play {
+                let (server, phone, _): (TestServer, TestDevice, TestDevice) = try Editing.synced()
+                try phone.edit(note: "n1") { $0.title = "sent" }
+                let inFlight: [TestDevice.Upload] = try phone.upload()
+                try phone.edit(note: "n1") { $0.title = "Title" }
+                try phone.confirm(inFlight)
+                try phone.sync()
+                let title: String? = try server.note("n1")?.title
+                #expect(title == "Title")
+            }
+        }
+
+        /// SYNC-005, fixed: the answer to an upload arrives after a pull already brought a newer version over it, and
+        /// keeps that version.
+        @Test func aLateAnswerDoesNotUndoANewerPull() throws {
+            try Scenarios.play {
+                let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try Editing.synced()
+                try phone.edit(note: "n1") { $0.title = "sent" }
+                let inFlight: [TestDevice.Upload] = try phone.upload()
+                try mac.sync()
+                try mac.edit(note: "n1") { $0.title = "later" }
+                try mac.sync()
+                try phone.pull()
+                try phone.confirm(inFlight)
+                try phone.sync()
+                #expect(try server.note("n1")?.title == "later")
+                let title: String? = try phone.note("n1")?.title
+                #expect(title == "later")
+            }
+        }
+
+        /// SYNC-006, fixed: the server refuses an edit that was corrected while the refusal was in flight. The
+        /// corrected edit is not refused, and uploads next.
+        @Test func aRefusalOfAnOldEditDoesNotBlockTheCorrectedOne() throws {
+            try Scenarios.play {
+                let (server, phone, _): (TestServer, TestDevice, TestDevice) = try Editing.synced()
+                server.refuseNextSave(of: "n1", with: .recordTooLarge)
+                try phone.edit(note: "n1") { $0.body = "too long" }
+                let inFlight: [TestDevice.Upload] = try phone.upload()
+                try phone.edit(note: "n1") { $0.body = "ok" }
+                try phone.confirm(inFlight)
+                try phone.sync()
+                let body: String? = try server.note("n1")?.body
+                #expect(body == "ok")
+            }
+        }
+
+        /// SYNC-009, fixed: two answers arrive in reverse order. The older one does not rewind the row.
+        @Test func answersArrivingInReverseKeepTheLastAcceptedVersion() throws {
+            try Scenarios.play {
+                let (_, phone, _): (TestServer, TestDevice, TestDevice) = try Editing.synced()
+                try phone.edit(note: "n1") { $0.title = "First" }
+                let first: [TestDevice.Upload] = try phone.upload()
+                try phone.pull()
+                try #require(try phone.pending().isEmpty)
+                try phone.edit(note: "n1") { $0.title = "Second" }
+                let second: [TestDevice.Upload] = try phone.upload()
+                try phone.confirm(second)
+                let latest: Database.Row = try #require(try phone.row("n1"))
+                try phone.confirm(first)
+                // Checked before another pull could hide the rewind.
+                let row: Database.Row = try #require(try phone.row("n1"))
+                #expect([row.tag, row.theirs] == [latest.tag, latest.theirs])
+                #expect(try phone.pending().isEmpty)
+            }
+        }
     }
 }

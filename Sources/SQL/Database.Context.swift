@@ -415,19 +415,24 @@ extension Database.Context {
     func insert(uploaded row: Database.Row, tag: Data, type: String) throws {
         try requireOpen()
         try validate(type)
-        let draft: Database.Row = Database.Row(id: row.id, schema: nil, modified: Date(), ours: row.value ?? Database.Row.tombstone, tag: tag)
+        // `base` holds the tag the upload was made from, so an answer that arrives after a newer version is not
+        // taken for the newest.
+        let draft: Database.Row = Database.Row(id: row.id, schema: nil, modified: Date(), ours: row.value ?? Database.Row.tombstone, base: row.tag, tag: tag)
         try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in try drafts.insert(draft, into: type) }
     }
 
-    /// Receives the server's refusal of the row with `id`, as `failure`, stamped on any change to it already waiting.
-    /// On save the stored row is stamped, so it stops uploading until the app resolves it; a missing row is left alone.
+    /// Receives the server's refusal of `row`, as ``fetchPending(type:limit:)`` returned it, as `failure`, stamped on
+    /// any change to it already waiting. On save the stored row is stamped, so it stops uploading until the app
+    /// resolves it, unless the app changed it since it was sent: that change was not refused, and uploads next. A
+    /// missing row is left alone.
     /// - Throws: A ``DatabaseError`` for a table name that is empty, holds a double quote, or begins with `sqlite_` or `_`.
-    func insert(failure: Database.Failure, id: Database.Row.ID, type: String) throws {
+    func insert(failure: Database.Failure, uploaded row: Database.Row, type: String) throws {
         try requireOpen()
         try validate(type)
         try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in
-            var draft: Database.Row = try drafts.fetch(id: id, in: type) ?? Database.Row(id: id, schema: nil, modified: Date())
+            var draft: Database.Row = try drafts.fetch(id: row.id, in: type) ?? Database.Row(id: row.id, schema: nil, modified: Date())
             draft.failure = failure
+            draft.base = row.value ?? Database.Row.tombstone
             try drafts.insert(draft, into: type)
         }
     }

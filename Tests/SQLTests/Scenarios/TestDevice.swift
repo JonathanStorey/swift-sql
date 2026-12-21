@@ -120,7 +120,7 @@ final class TestDevice: Sendable {
         for upload: Upload in uploads {
             switch upload.response {
             case .saved(let tag): try inbox.insert(uploaded: upload.row, tag: tag, type: upload.type)
-            case .refused(let failure): try inbox.insert(failure: failure, id: upload.row.id, type: upload.type)
+            case .refused(let failure): try inbox.insert(failure: failure, uploaded: upload.row, type: upload.type)
             case .conflict: break
             }
         }

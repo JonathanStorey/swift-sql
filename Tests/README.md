@@ -155,6 +155,11 @@ base branch as `Scenario <name>`. A test with arguments keeps one entry per argu
 - `theServersVersionOfAnUploadKeepsALaterEdit`
 - `anAnswerLostBeforeARelaunchSettlesWithoutResending`: on a file.
 - `aDownloadReadBeforeItsSaveIsStillADownload`: SYNC-007, fixed.
+- `aDeletionDuringTheFirstUploadStaysDeleted`: SYNC-003, fixed.
+- `anUndoDuringAnUploadIsSentNext`: SYNC-004, fixed.
+- `aLateAnswerDoesNotUndoANewerPull`: SYNC-005, fixed.
+- `aRefusalOfAnOldEditDoesNotBlockTheCorrectedOne`: SYNC-006, fixed.
+- `answersArrivingInReverseKeepTheLastAcceptedVersion`: SYNC-009, fixed.
 
 ### Versions (older and newer app versions sharing the server)
 - `aNewerVersionsFieldIsKeptWhenThisVersionEditsTheNote`
@@ -215,11 +220,6 @@ no longer occurs, and the wrapper is removed. Run with `SQL_REVIEW_STRICT=1` to 
 | --- | --- |
 | `equalLikesOnTwoDevicesBothCount` | SYNC-001: an equal change from two devices reads as an echo. |
 | `aLikeAfterALostAnswerCountsOnce` | SYNC-002: a change after a lost answer is counted twice. |
-| `aDeletionDuringTheFirstUploadStaysDeleted` | SYNC-003: confirming an upload restores a deletion made meanwhile. |
-| `anUndoDuringAnUploadIsSentNext` | SYNC-004: an undo back to the base during an upload is never sent. |
-| `aLateAnswerDoesNotUndoANewerPull` | SYNC-005: a late answer rewinds a newer download. |
-| `aRefusalOfAnOldEditDoesNotBlockTheCorrectedOne` | SYNC-006: a refusal stamps the corrected edit too. |
-| `answersArrivingInReverseKeepTheLastAcceptedVersion` | SYNC-009: answers in reverse keep the older tag. |
 | `aLikeAfterALostAnswerAndARelaunchCountsOnce` | SYNC-010: SYNC-002 across a relaunch, on a file. |
 
 ## Unit suites (`Units`)
