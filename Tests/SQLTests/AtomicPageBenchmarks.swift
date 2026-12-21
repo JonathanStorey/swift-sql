@@ -11,7 +11,7 @@ import CSQLite
 #endif
 
 /// Model a first download of unregistered records into an empty table.
-/// Zero uses the eager draft read in save(). Positive sizes stream the same rows
+/// Zero uses the eager draft read in save(). One streams each row directly. Larger sizes buffer chunks
 /// under one writer transaction. A failed page leaves all drafts for retry.
 private enum PageError: Error { case interrupted }
 
@@ -20,11 +20,12 @@ private func copyPage(_ db: Database, from inbox: Database.Context, batch: Int, 
         let eager = batch == 0 ? try drafts.fetch(in: "Note") : []
         let start = DispatchTime.now().uptimeNanoseconds
         try db.transaction { writer in
+            func persist(_ item: Database.Row) throws {
+                let stored = try writer.fetch(id: item.id, in: "Note")
+                try writer.persist(item, over: stored, in: "Note")
+            }
             func write(_ rows: [Database.Row]) throws {
-                for item in rows {
-                    let stored = try writer.fetch(id: item.id, in: "Note")
-                    try writer.persist(item, over: stored, in: "Note")
-                }
+                for item in rows { try persist(item) }
                 if interrupt { throw PageError.interrupted }
             }
             if batch == 0 { return try write(eager) }
@@ -33,10 +34,16 @@ private func copyPage(_ db: Database, from inbox: Database.Context, batch: Int, 
             var rows: [Database.Row] = []
             var code = sqlite3_step(cursor)
             while code == SQLITE_ROW {
-                rows.append(row(try rowID(cursor, 7), from: cursor))
-                if rows.count == batch {
-                    try write(rows)
-                    rows.removeAll(keepingCapacity: true)
+                let item = row(try rowID(cursor, 7), from: cursor)
+                if batch == 1 {
+                    try persist(item)
+                    if interrupt { throw PageError.interrupted }
+                } else {
+                    rows.append(item)
+                    if rows.count == batch {
+                        try write(rows)
+                        rows.removeAll(keepingCapacity: true)
+                    }
                 }
                 code = sqlite3_step(cursor)
             }
@@ -47,7 +54,7 @@ private func copyPage(_ db: Database, from inbox: Database.Context, batch: Int, 
     }
 }
 
-@Test(arguments: [0, 2])
+@Test(arguments: [0, 1, 2])
 func atomicPageRetry(batch: Int) throws {
     let db = try Database()
     let inbox = Database.Context(db)
@@ -78,7 +85,7 @@ func atomicPageMemory() throws {
     let env = ProcessInfo.processInfo.environment
     let batch = try #require(Int(env["PAGE_BATCH"] ?? ""))
     let kib = try #require(Int(env["PAGE_KIB"] ?? "1"))
-    try #require([0, 100, 500, 2000].contains(batch) && [1, 100].contains(kib))
+    try #require([0, 1, 100, 500, 2000].contains(batch) && [1, 100].contains(kib))
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: folder) }
