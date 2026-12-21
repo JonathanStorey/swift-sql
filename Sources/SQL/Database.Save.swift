@@ -56,6 +56,8 @@ extension Database {
             let tokens: [String: Data?] = context.tokens.withLock { (tokens: inout [String: Data?]) -> [String: Data?] in tokens }
             guard !received.isEmpty || !tokens.isEmpty else { return }
 
+            // Apply delete rules once every table has merged, including links added in this save.
+            var deleted: [Relationship.Endpoint: any Relationship.Model.Type] = [:]
             // The app's draft that failed to merge, to stamp once the save has rolled back.
             var failed: (table: String, id: Row.ID)? = nil
             do {
@@ -73,6 +75,9 @@ extension Database {
                                 guard let schema else { preconditionFailure("The app's drafts register their type before saving.") }
                                 failed = (table: table, id: draft.id)
                                 try connection.merge(draft, over: stored, into: table, using: schema)
+                                if draft.isDeleted, schema.type != Relationship.Reference.self {
+                                    deleted[Relationship.Endpoint(table, draft.id)] = schema.type
+                                }
                                 failed = nil
                                 return
                             }
@@ -170,6 +175,8 @@ extension Database {
                             }
                         }
                     }
+
+                    try connection.applyDeleteRules(deleted: deleted, released: drafts.released, exclusive: drafts.exclusive)
 
                     // The tokens, with the changes they end. A nil zone is stored as "", as SQLite would let many NULLs
                     // share a primary key.

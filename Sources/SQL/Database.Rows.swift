@@ -152,6 +152,9 @@ extension Database.Connection {
                     CREATE INDEX main."\#(table).sending" ON "\#(table)" (modified) WHERE upload IS NOT NULL;
                     """#
             }
+            // References are read by either end, never by scanning them all, drafts too: each link a context makes
+            // looks up the references at its ends, so a batch of links would otherwise read every drafted one for each.
+            if table == Database.tableName(for: Relationship.Reference.self) { create += Self.referenceIndexes }
             let created: Int32 = sqlite3_exec(handle, create, nil, nil, nil)
             guard created == SQLITE_OK else { throw DatabaseError(code: created, handle: handle) }
             compiled = try self.statement(sql)
@@ -379,6 +382,8 @@ extension Database.Connection {
                 preconditionFailure("A context could not clear its drafts: \(error)")
             }
         }
+        exclusive.removeAll()
+        released.removeAll()
         changed.removeAll()
     }
 
@@ -466,32 +471,7 @@ extension Database.Connection {
     static func bind(_ id: Database.Row.ID, to statement: OpaquePointer?, at index: Int32) throws -> Int32 {
         switch id {
         case .string(let text):
-            // Only the uppercase spelling, so reading the key back gives exactly the same string.
-            var uuid: uuid_t = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
-            let isUUID: Bool = text.utf8.count == 36 && text.utf8.withContiguousStorageIfAvailable { (utf8: UnsafeBufferPointer<UInt8>) -> Bool in
-                withUnsafeMutableBytes(of: &uuid) { (bytes: UnsafeMutableRawBufferPointer) -> Bool in
-                    var position: Int = 0
-                    for offset: Int in 0..<16 {
-                        // 8-4-4-4-12: a hyphen before bytes 4, 6, 8 and 10.
-                        if offset == 4 || offset == 6 || offset == 8 || offset == 10 {
-                            guard utf8[position] == UInt8(ascii: "-") else { return false }
-                            position += 1
-                        }
-                        var byte: UInt8 = 0
-                        for unit: UInt8 in utf8[position..<position + 2] {
-                            switch unit {
-                            case UInt8(ascii: "0")...UInt8(ascii: "9"): byte = byte << 4 | (unit - UInt8(ascii: "0"))
-                            case UInt8(ascii: "A")...UInt8(ascii: "F"): byte = byte << 4 | (unit - UInt8(ascii: "A") + 10)
-                            default: return false
-                            }
-                        }
-                        bytes[offset] = byte
-                        position += 2
-                    }
-                    return true
-                }
-            } ?? false
-            if isUUID {
+            if let uuid: uuid_t = text.uppercaseUUID {
                 return withUnsafeBytes(of: uuid) { (bytes: UnsafeRawBufferPointer) -> Int32 in
                     sqlite3_bind_blob(statement, index, bytes.baseAddress, 16, Self.transient)
                 }
@@ -510,12 +490,28 @@ extension Database.Connection {
             if let real: Double = Double(text) { return sqlite3_bind_double(statement, index, real) }
             return sqlite3_bind_text(statement, index, text, Int32(text.utf8.count), Self.transient)
         default:
-            var jsonb: Data = try JSONBEncoder().encode(id)
-            // 16 bytes is a UUID key's length. A container that encodes to exactly that takes a 9-byte header instead of
-            // 5, which JSONB allows, so a composite key and a UUID key never look alike.
-            if jsonb.count == 16, jsonb[0] & 0xF0 == 0xE0 { jsonb = Data([0xF0 | jsonb[0] & 0x0F, 0, 0, 0, 0]) + jsonb.dropFirst() }
-            return bind(jsonb, to: statement, at: index)
+            return bind(try compositeKey(id), to: statement, at: index)
         }
+    }
+
+    /// A composite id's key: its JSONB with every object's keys sorted, so the key is the same whichever order its
+    /// fields were written in, by the app's type, by a server, or by a reference's text, which sorts them too.
+    static func compositeKey(_ id: Database.Row.ID) throws -> Data {
+        func sorted(_ value: Database.Row.ID) -> Database.Row.ID {
+            switch value {
+            case .object(let fields):
+                return .object(fields.map { (key: $0.key, value: sorted($0.value)) }.sorted { $0.key < $1.key })
+            case .array(let elements):
+                return .array(elements.map(sorted))
+            default:
+                return value
+            }
+        }
+        var jsonb: Data = try JSONBEncoder().encode(sorted(id))
+        // 16 bytes is a UUID key's length. A container that encodes to exactly that takes a 9-byte header instead of
+        // 5, which JSONB allows, so a composite key and a UUID key never look alike.
+        if jsonb.count == 16, jsonb[0] & 0xF0 == 0xE0 { jsonb = Data([0xF0 | jsonb[0] & 0x0F, 0, 0, 0, 0]) + jsonb.dropFirst() }
+        return jsonb
     }
 
     /// Binds a blob, or NULL for nil.
@@ -587,5 +583,39 @@ extension Database.Connection {
             tag: blob(statement, 6),
             upload: blob(statement, 7).flatMap(Database.Row.Upload.init(_:))
         )
+    }
+}
+
+extension String {
+    /// The 16 bytes of the UUID this spells as `uuidString` does, uppercase, or nil for any other text: read by hand,
+    /// as `UUID(uuidString:)` costs more than the bind it serves. Only the uppercase spelling, so reading a key back
+    /// gives exactly the same string.
+    var uppercaseUUID: uuid_t? {
+        guard utf8.count == 36 else { return nil }
+        var uuid: uuid_t = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        let parsed: Bool = utf8.withContiguousStorageIfAvailable { (utf8: UnsafeBufferPointer<UInt8>) -> Bool in
+            withUnsafeMutableBytes(of: &uuid) { (bytes: UnsafeMutableRawBufferPointer) -> Bool in
+                var position: Int = 0
+                for offset: Int in 0..<16 {
+                    // 8-4-4-4-12: a hyphen before bytes 4, 6, 8 and 10.
+                    if offset == 4 || offset == 6 || offset == 8 || offset == 10 {
+                        guard utf8[position] == UInt8(ascii: "-") else { return false }
+                        position += 1
+                    }
+                    var byte: UInt8 = 0
+                    for unit: UInt8 in utf8[position..<position + 2] {
+                        switch unit {
+                        case UInt8(ascii: "0")...UInt8(ascii: "9"): byte = byte << 4 | (unit - UInt8(ascii: "0"))
+                        case UInt8(ascii: "A")...UInt8(ascii: "F"): byte = byte << 4 | (unit - UInt8(ascii: "A") + 10)
+                        default: return false
+                        }
+                    }
+                    bytes[offset] = byte
+                    position += 2
+                }
+                return true
+            }
+        } ?? false
+        return parsed ? uuid : nil
     }
 }

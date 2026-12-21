@@ -115,6 +115,63 @@ The second fetch of a shape in a launch asks for an index on what it filters and
 From then on, in this launch and later ones, the fetch reads through that index. A table keeps at most six such
 indexes, and one no fetch has asked for in a launch gives way to a new one.
 
+## Relationships
+
+Declare a to-many property with `@References` and a to-one property with `@Reference`. The macros generate a
+getter and private storage, so give the model an initializer. Holders must be `Sendable` and both IDs must be
+`Codable`. Each link is a `Relationship.Reference`, its own row, synced like any other value and identified by the
+two endpoints and their property names, so two devices making the same link make one row. Fetching a holder doesn't
+load the related values or put them in its JSON.
+
+```swift
+struct Shelf: Codable, Identifiable, Sendable {
+    let id: String
+    @References(deleteRule: .cascade) var books: [Book]
+
+    init(id: String) { self.id = id }
+}
+
+struct Book: Codable, Identifiable, Sendable {
+    let id: String
+    var title: String
+    @Reference(from: \Shelf.books) var shelf: Shelf?
+
+    init(id: String, title: String) {
+        self.id = id
+        self.title = title
+    }
+}
+
+let shelf = Shelf(id: "history")
+let book = Book(id: "b1", title: "The Silk Roads")
+try context.insert(book, into: shelf.books)
+try context.save()
+
+let books = try context.fetch(shelf.books)
+let owner = try context.fetch(book.shelf)
+let count = try context.fetchCount(shelf.books)
+let byID = try context.fetch(\Shelf.books, of: "history")
+let matches = try context.fetch(Shelf.self, where: #Predicate {
+    $0.books.contains { $0.title.starts(with: "The") }
+})
+```
+
+Pass the property directly to the context. On its own, `shelf.books` is empty and `book.shelf` is nil.
+The projected handle supports the same edits, such as `try shelf.$books.remove(book, using: context)`.
+Adding a link inserts either missing endpoint, preserves existing values, and replaces an earlier to-one link.
+The inverse reads the same row. A property can also stand alone, or answer itself with `from: \Person.self`.
+
+The default `.nullify` removes links when a holder is deleted. Use `.cascade` with a to-one inverse to delete
+its targets too. With `.deleteOrphans`, removing a link or deleting the holder deletes a target only if nothing
+holds it at save time. Moving a target within a save is safe.
+
+Predicates can test one relationship hop. Compare a to-one property to nil or a value, or read a stored property
+through optional chaining. Use `contains`, `allSatisfy`, `count` and `isEmpty` on a to-many property. Membership
+compares IDs. In a predicate, counts and ID lookups can see links before the target arrives during sync. A fetch
+of the related values or a test of their fields skips missing targets. All reads include the context's drafts.
+Each read goes through an index on the holder's end of its links and the target's primary key, so it costs the
+holder's own links, never every link in the file.
+
 ## Contexts
 
 `database.mainContext` is the context an app uses on its main thread, as `ModelContainer.mainContext` is. It does not

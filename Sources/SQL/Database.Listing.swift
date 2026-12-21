@@ -165,11 +165,11 @@ extension Database.Connection {
             ? "SELECT \(selecting) " + saving + sorted + limited
             : "SELECT \(selecting) FROM (" + (arms + ["SELECT * FROM (SELECT id, ours, theirs \(saving)\(limit == nil ? "" : sorted + limited))"]).joined(separator: " UNION ALL ") + ")" + sorted + limited
         let statement: OpaquePointer
-        do { statement = try self.statement(listing: sql) }
+        do { statement = try self.statement(listing: try expandingSources(sql)) }
         catch let error as DatabaseError where error.message.hasPrefix("no such table") {
             // The container's table is not made yet: the other sources alone.
             guard !arms.isEmpty else { return nil }
-            statement = try self.statement(listing: "SELECT \(selecting) FROM (" + arms.joined(separator: " UNION ALL ") + ")" + sorted + limited)
+            statement = try self.statement(listing: try expandingSources("SELECT \(selecting) FROM (" + arms.joined(separator: " UNION ALL ") + ")" + sorted + limited))
         }
 
         // Each constant once, in its numbered place, then the limit. Each bind runs only while the ones before it

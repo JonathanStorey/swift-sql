@@ -1,5 +1,6 @@
 // swift-tools-version: 6.2
 
+import CompilerPluginSupport
 import PackageDescription
 
 /// Applied to every target so the whole package compiles under the same rules.
@@ -20,12 +21,25 @@ let package = Package(
         .library(name: "SQL", targets: ["SQL"]),
     ],
     dependencies: [
+        .package(url: "https://github.com/swiftlang/swift-syntax", from: "602.0.0"),
         .package(url: "https://github.com/JonathanStorey/swift-versioning", revision: "09105d31d3649a9a1ba6ab36fa3a2c88d6ccc223"),
     ],
     targets: [
+        .macro(
+            name: "SQLMacros",
+            dependencies: [
+                .product(name: "SwiftDiagnostics", package: "swift-syntax"),
+                .product(name: "SwiftSyntax", package: "swift-syntax"),
+                .product(name: "SwiftSyntaxBuilder", package: "swift-syntax"),
+                .product(name: "SwiftSyntaxMacros", package: "swift-syntax"),
+                .product(name: "SwiftCompilerPlugin", package: "swift-syntax"),
+            ],
+            swiftSettings: swiftSettings
+        ),
         .target(
             name: "SQL",
             dependencies: [
+                "SQLMacros",
                 .product(name: "Versioning", package: "swift-versioning"),
                 .target(name: "CSQLite", condition: .when(platforms: [.linux])),
             ],
@@ -37,6 +51,16 @@ let package = Package(
             name: "CSQLite",
             pkgConfig: "sqlite3",
             providers: [.apt(["libsqlite3-dev"])]
+        ),
+        .testTarget(
+            name: "SQLMacrosTests",
+            dependencies: [
+                "SQLMacros",
+                .product(name: "SwiftSyntax", package: "swift-syntax"),
+                .product(name: "SwiftSyntaxMacroExpansion", package: "swift-syntax"),
+                .product(name: "SwiftSyntaxMacrosGenericTestSupport", package: "swift-syntax"),
+            ],
+            swiftSettings: swiftSettings
         ),
         .testTarget(
             name: "SQLTests",
