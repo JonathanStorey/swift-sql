@@ -230,6 +230,27 @@ Separate readers fetch a 50-note page sorted by ID and count after each unrelate
 
 New container tables index eligible uploads by modification time (`ready`) and unresolved merges by ID (`waiting`). Failures belong to neither index. Drafts retain only their primary key. SQLite updates membership on each write. The [plan test](../Tests/SQLTests/ListFetchTests.swift) checks both attached queries, upload ordering without a temporary sort, and draft isolation. The benchmark now recreates the original index only for comparison.
 
+### Atomic download page experiment · [#51](https://github.com/JonathanStorey/swift-sql/pull/51)
+
+[AtomicPageBenchmarks](../Tests/SQLTests/AtomicPageBenchmarks.swift) models 2,500 first downloads of unregistered notes into a fresh WAL file. The eager case reads all drafts before taking the writer, as save does today. The alternatives read a single draft cursor in chunks while holding the writer. All variants use the package's row lookup and persistence methods inside one transaction. An injected failure after writing the first chunk checks rollback and successful retry, including a partial final chunk.
+
+Each cell is the median of three isolated Linux release processes on SQLite 3.45.3. Staged and peak are process high-water RSS before and after copying, including Swift, SQLite and the in-memory drafts. Writer time measures the uncontended transaction call including commit. Total copy time also includes reading drafts. Neither time includes staging input, advancing a token, clearing drafts or typed reconciliation.
+
+| Body KiB | Rows per chunk | Staged MiB | Peak MiB | Writer ms | Total ms |
+|---:|---:|---:|---:|---:|---:|
+| 1 | Eager | 31.8 | 36.8 | 10.4 | 13.6 |
+| 1 | 100 | 31.5 | 33.7 | 11.3 | 11.3 |
+| 1 | 500 | 31.4 | 33.9 | 11.9 | 11.9 |
+| 1 | 2000 | 31.7 | 36.1 | 13.3 | 13.3 |
+| 100 | Eager | 291.9 | 538.9 | 577.5 | 875.1 |
+| 100 | 100 | 291.6 | 303.8 | 1331.9 | 1331.9 |
+| 100 | 500 | 291.8 | 343.2 | 727.9 | 727.9 |
+| 100 | 2000 | 291.8 | 489.9 | 744.6 | 744.6 |
+
+For 100 KiB bodies, chunks of 500 reduced peak RSS by 36% while increasing median writer time by 26%. File timing varied substantially (592–1,490 ms for that case). The staged drafts alone already consumed about 292 MiB of process RSS. Keep production behavior unchanged pending trials with a byte budget, competing writers and representative devices. This experiment measures a single atomic page and cannot establish a universal row limit.
+
+To reproduce, build with `swift test -c release -Xswiftc -enable-testing --filter atomicPageRetry`. Run `PAGE_KIB=100 PAGE_BATCH=500 swift test -c release --skip-build --filter atomicPageMemory` separately for each combination. Use 0 for eager loading.
+
 ### Reproduced failures
 
 | ID | Observation | Test | Status | Resolution PR |
@@ -276,7 +297,7 @@ These cases separate agreed behavior from proposals.
 |---|---|---|---|
 | TEST-001 | Make random full sync reachable and check preservation of intent | Fixed | [#48](https://github.com/JonathanStorey/swift-sql/pull/48) |
 | PERF-001 | Compare separate merge and upload indexes on real file workloads | File trial complete | [#49](https://github.com/JonathanStorey/swift-sql/pull/49) |
-| PERF-002 | Measure writer lock duration and peak memory with bounded batches | Proposed | — |
+| PERF-002 | Measure writer lock duration and peak memory with bounded batches | Atomic page trial complete | [#51](https://github.com/JonathanStorey/swift-sql/pull/51) |
 | PERF-003 | Evaluate smaller draft tables and avoid unnecessary indexes | Draft sync index removed, narrower rows still open | [#50](https://github.com/JonathanStorey/swift-sql/pull/50) |
 | PERF-004 | Bound statement caches and measure query and index pressure | Proposed | — |
 | PERF-005 | Compare physical layouts for different key widths | Proposed | — |
