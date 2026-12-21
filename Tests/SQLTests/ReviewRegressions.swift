@@ -514,9 +514,7 @@ extension ReviewRegressions {
         db.connection.withLock { c in _ = sqlite3_commit_hook(c.handle, nil, nil) }
         try inbox.save()
         let bytes = try inbox.fetchToken().map { Array($0) }
-        reviewIssue("SYNC-008") {
-            #expect(bytes == [2])
-        }
+        #expect(bytes == [2])
     }
 }
 

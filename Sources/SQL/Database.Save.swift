@@ -41,11 +41,13 @@ extension Database {
     func save(_ context: Context) throws {
         // The context's lock first, then the database's, as every save takes them.
         try context.drafts.connection.withLock { (drafts: inout Connection) throws -> Void in
-            var received: [(table: String, drafts: [Row])] = []
-            // Only the tables written since the drafts were last cleared hold any.
-            for table: String in drafts.changed {
-                let waiting: [Row] = try drafts.fetch(in: table)
-                if !waiting.isEmpty { received.append((table: table, drafts: waiting)) }
+            // Keep only table metadata outside the writer lock. A context can
+            // receive downloads before an app edit supplies the table's type.
+            var received: [(table: String, local: Schema?)] = []
+            for table in drafts.changed {
+                var local = drafts.schemas.values.first { $0.table == table }
+                if local != nil, try !drafts.hasLocalDraft(in: table) { local = nil }
+                received.append((table, local))
             }
             let tokens: [String: Data?] = context.tokens.withLock { (tokens: inout [String: Data?]) -> [String: Data?] in tokens }
             guard !received.isEmpty || !tokens.isEmpty else { return }
@@ -54,17 +56,10 @@ extension Database {
             var failed: (table: String, id: Row.ID)? = nil
             do {
                 try transaction { (connection: inout Connection) throws -> Void in
-                    for (table, waiting) in received {
-                        // An app edit supplies the type. Incoming records use only a type already
-                        // registered here. Refresh either before reading rows another writer may have left.
-                        let schema: Schema?
-                        if waiting.contains(where: { $0.tag == nil && $0.ours != nil }) {
-                            schema = drafts.schemas.values.first { $0.table == table }
-                        } else {
-                            schema = connection.schemas.values.first { $0.table == table }
-                        }
+                    for (table, local) in received {
+                        let schema = local ?? connection.schemas.values.first { $0.table == table }
                         if let schema { try connection.register(schema) }
-                        for draft: Row in waiting {
+                        try drafts.forEachRow(in: table) { draft in
                             let stored: Row? = try connection.fetch(id: draft.id, in: table)
                             if draft.tag == nil, draft.ours != nil {
                                 // The app's edit, merged over the stored row from the version it was made from, `base`.
@@ -72,7 +67,7 @@ extension Database {
                                 failed = (table: table, id: draft.id)
                                 try connection.merge(draft, over: stored, into: table, using: schema)
                                 failed = nil
-                                continue
+                                return
                             }
                             var written: Row? = stored
                             if let tag: Data = draft.tag, draft.ours != nil {
@@ -115,11 +110,11 @@ extension Database {
                                 }
                                 if let schema, let written {
                                     try connection.reconcile(written, over: stored, using: schema, refusal: draft.failure)
-                                    continue
+                                    return
                                 }
                             }
                             // Confirmations, standalone refusals and unregistered downloads need no typed merge.
-                            guard var row = written else { continue }
+                            guard var row = written else { return }
                             if let failure = draft.failure { row.failure = failure }
                             try connection.persist(row, over: stored, in: table)
                         }
@@ -161,7 +156,12 @@ extension Database {
 
             // Saved: the drafts are done with.
             try drafts.removeAll()
-            context.tokens.withLock { (tokens: inout [String: Data?]) -> Void in tokens = [:] }
+            // Token staging has its own lock. Leave later changes for the next save.
+            context.tokens.withLock { pending in
+                for (zone, token) in tokens where pending[zone] == .some(token) {
+                    pending.removeValue(forKey: zone)
+                }
+            }
         }
     }
 }

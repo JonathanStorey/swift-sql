@@ -275,6 +275,14 @@ The following medians compare three fresh Linux release processes per configurat
 
 Streaming reduced peak RSS by 45% for 100 KiB bodies, leaving only 2.4 MiB above the staged high-water mark. Its writer times ranged from 573 to 795 ms versus 680 to 1,499 ms for eager loading. These overlap, so the timing advantage needs more evidence. Prioritize a streaming save prototype with mixed edits and downloads, token rollback, multiple tables and competing writers. Keep the current save path until those checks pass.
 
+### Streaming saves · [#53](https://github.com/JonathanStorey/swift-sql/pull/53)
+
+Save chooses each table’s schema before reading its drafts, then processes one row at a time inside the same transaction as the tokens. The cursor resets before failure handling. Cleanup removes only tokens whose values still match the committed snapshot, preserving later changes (SYNC-008). The writer now covers cursor reads. Drafts remain in memory until commit.
+
+[Streaming save tests](../Tests/SQLTests/StreamingSaveTests.swift) force a token write failure after mixed local and remote changes across two tables, retry the original drafts, and check four concurrent contexts. Debug suites on SQLite 3.45.3 and 3.51.3 passed 349 tests with nine known issues. All 71 focused strict tests passed.
+
+In separate Linux debug processes with 2,500 records of 100 KiB each, peak RSS reached 542.6 MiB in the eager model and 297.9 MiB in the actual streaming save (295.2 MiB already staged). Set `PAGE_SAVE=1 PAGE_BATCH=0 PAGE_KIB=100` for the actual save in atomicPageMemory. The full save took 1.94 s versus 1.09 s for the eager model. The model omits cleanup and other save work, so this single comparison cannot establish a latency change.
+
 ### Reproduced failures
 
 | ID | Observation | Test | Status | Resolution PR |
@@ -300,7 +308,7 @@ Streaming reduced peak RSS by 45% for 100 KiB bodies, leaving only 2.4 MiB above
 | SYNC-005 | A delayed receipt reverses a newer pull | `oldConfirmationCannotUndoANewerPull` | Reproduced | — |
 | SYNC-006 | A refusal blocks a corrected revision | `lateRefusalAppliesOnlyToRejectedRevision` | Reproduced | — |
 | SYNC-007 | Counting converts a download to a confirmation | `inboxReadCannotTurnDownloadIntoConfirmation` | Fixed | [#39](https://github.com/JonathanStorey/swift-sql/pull/39) |
-| SYNC-008 | A commit erases a concurrently staged cursor | `saveCannotEraseATokenStagedDuringCommit` | Open · server transaction design | — |
+| SYNC-008 | A commit erases a concurrently staged cursor | `saveCannotEraseATokenStagedDuringCommit` | Fixed | [#53](https://github.com/JonathanStorey/swift-sql/pull/53) |
 | SYNC-009 | Reversed confirmations restore an older version | `reversedRepliesKeepLastAcceptedVersion` | Reproduced | — |
 | SYNC-010 | A lost reply and another increment across restart produce 3 | `reopenAfterLostReply(editAgain: true)` | Reproduced | — |
 

@@ -220,22 +220,34 @@ extension Database.Connection {
         if sqlite3_changes(handle) > 0 { changed.insert(table) }
     }
 
-    /// Every row in `table`, tombstones included, in no particular order. A missing table means none.
-    ///
-    /// Saving reads a context's drafts table by table with it.
-    mutating func fetch(in table: String) throws -> [Database.Row] {
-        guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
-        let sql: String = #"SELECT schema, modified, failure, ours, theirs, base, tag, id FROM main."\#(table)""#
-        guard let statement: OpaquePointer = try self.statement(ifTablesExist: sql) else { return [] }
-        defer { sqlite3_reset(statement) }
+    /// Decide the schema before processing any server row in a mixed table.
+    mutating func hasLocalDraft(in table: String) throws -> Bool {
+        guard let handle else { throw DatabaseError.closed }
+        let query = try statement(#"SELECT 1 FROM main."\#(table)" WHERE tag IS NULL AND ours IS NOT NULL LIMIT 1"#)
+        defer { sqlite3_reset(query) }
+        let code = sqlite3_step(query)
+        guard code == SQLITE_ROW || code == SQLITE_DONE else { throw DatabaseError(code: code, handle: handle) }
+        return code == SQLITE_ROW
+    }
 
-        var rows: [Database.Row] = []
-        var stepped: Int32 = sqlite3_step(statement)
-        while stepped == SQLITE_ROW {
-            rows.append(row(try rowID(statement, 7), from: statement))
-            stepped = sqlite3_step(statement)
+    /// Read only this connection's main table. The body writes through a separate
+    /// connection. Reset before retry or failure stamping, including on throw.
+    mutating func forEachRow(in table: String, _ body: (Database.Row) throws -> Void) throws {
+        guard let handle else { throw DatabaseError.closed }
+        let sql = #"SELECT schema, modified, failure, ours, theirs, base, tag, id FROM main."\#(table)""#
+        guard let cursor = try statement(ifTablesExist: sql) else { return }
+        defer { sqlite3_reset(cursor) }
+        var code = sqlite3_step(cursor)
+        while code == SQLITE_ROW {
+            try body(row(try rowID(cursor, 7), from: cursor))
+            code = sqlite3_step(cursor)
         }
-        guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
+        guard code == SQLITE_DONE else { throw DatabaseError(code: code, handle: handle) }
+    }
+
+    mutating func fetch(in table: String) throws -> [Database.Row] {
+        var rows: [Database.Row] = []
+        try forEachRow(in: table) { rows.append($0) }
         return rows
     }
 

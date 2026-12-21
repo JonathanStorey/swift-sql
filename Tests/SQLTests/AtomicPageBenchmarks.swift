@@ -11,7 +11,7 @@ import CSQLite
 #endif
 
 /// Model a first download of unregistered records into an empty table.
-/// Zero uses the eager draft read in save(). One streams each row directly. Larger sizes buffer chunks
+/// Zero models the former eager save. One streams each row directly. Larger sizes buffer chunks
 /// under one writer transaction. A failed page leaves all drafts for retry.
 private enum PageError: Error { case interrupted }
 
@@ -97,6 +97,15 @@ func atomicPageMemory() throws {
     }
     let staged = try peakMiB()
     let start = DispatchTime.now().uptimeNanoseconds
+    if env["PAGE_SAVE"] == "1" {
+        try inbox.save()
+        let total = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
+        let peak = try peakMiB()
+        #expect(try db.mainContext.fetchCount(Note.self) == 2500)
+        #expect(try db.mainContext.fetch(Note.self, id: "2499")?.body == body)
+        print("SAVE \(kib) \(staged) \(peak) \(total)")
+        return
+    }
     let writer = try copyPage(db, from: inbox, batch: batch)
     let total = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
     let peak = try peakMiB()
