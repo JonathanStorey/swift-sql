@@ -376,6 +376,25 @@ Another database instance can hold the WAL writer lock while this instance’s m
 
 Both SQLite versions passed 363 debug tests with nine known issues. All 29 focused strict tests passed. Three isolated runs of the two new cases took 18–24 ms per run including setup.
 
+### When to build automatic indexes · [#61](https://github.com/JonathanStorey/swift-sql/pull/61)
+
+[Timing tests](../Tests/SQLTests/IndexLatencyTests.swift) exercise fresh WAL files with SQLite-generated JSONB notes and 256-byte bodies. The page returns the first 50 IDs sorted by title, with insertion order reversed relative to title. The count selects 1% using numeric equality. Both schedules start with an unindexed fetch. The current second request builds the index before returning. The deferred experiment clears only request history before the second fetch and replays the same index request after the result. No background scheduler is involved. This isolates response latency and the additional scan without claiming concurrent writer performance.
+
+Run `BENCHMARK=1 swift test -c release -Xswiftc -enable-testing --filter indexBuildLatency`. Each row reports Linux release medians in milliseconds over four fresh files per schedule, alternating order. First and warm measurements pool both schedules. Warm is the median of five subsequent queries per file. Deferred total is the median of each scan plus its separate build. The normal test suite verifies results and index presence without timing thresholds.
+
+| Rows | Query | First | Inline second | Deferred second | Separate build | Deferred total | Warm |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 1,000 | page | 1.452 | 1.238 | 1.222 | 0.896 | 2.119 | 0.105 |
+| 1,000 | count | 0.353 | 1.023 | 0.207 | 0.886 | 1.093 | 0.021 |
+| 10,000 | page | 12.367 | 5.633 | 12.068 | 5.298 | 17.366 | 0.108 |
+| 10,000 | count | 2.596 | 3.895 | 2.511 | 3.786 | 6.297 | 0.044 |
+| 100,000 | page | 125.878 | 56.085 | 127.149 | 61.914 | 187.966 | 0.110 |
+| 100,000 | count | 24.946 | 39.578 | 25.665 | 38.558 | 64.725 | 1.117 |
+
+The table uses SQLite 3.45.3. SQLite 3.51.3 reproduced the direction at 100,000 rows. Inline versus deferred response took 54.6 versus 118.4 ms for the page and 40.0 versus 26.6 ms for the count. All 96 file trials passed. Both debug suites passed 365 tests with nine known issues.
+
+**Keep the current scheduling policy for now.** In this reverse-ordered fixture a second sort costs more than building the index on large tables. A count can return sooner by scanning again, but immediately building afterward adds work. For a latency-sensitive count, test waiting for a third request before committing to the build. Compare random and already sorted inputs, and measure foreground save delays during background builds before adopting a scheduler.
+
 ### Reproduced failures
 
 | ID | Observation | Test | Status | Resolution PR |
