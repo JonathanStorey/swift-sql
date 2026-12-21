@@ -9,13 +9,9 @@ import Synchronization
 extension Database {
     /// What list fetches asked of the container's indexes in this launch, kept in memory only: `asked`, each index
     /// by name, `false` once one fetch asked for it and `true` once it is built, was already there, or will not be;
-    /// `wanted`, the ones asked for twice that the next commit builds, with their table and columns.
+    /// `wanted`, the ones asked for twice that the next commit builds, with their table and columns. A name spells
+    /// only the stored properties a fetch tests and sorts by, never a constant, so an app's own fetches bound them.
     typealias IndexRequests = (asked: [String: Bool], wanted: [String: (table: String, columns: [String])])
-
-    /// The most index names a launch remembers. A predicate that reads a dictionary by a captured key spells that key
-    /// in its index's name, so names are bounded: past this many, a new name is neither remembered nor built, and no
-    /// index gives way to another, as the names no longer say which ones this launch asked for.
-    static let indexRequestLimit: Int = 1_024
 
     /// The most indexes list fetches build on one table. Each index costs every save that writes a row of the table
     /// about a tenth more, so a table keeps the ones its fetches ask for, and one no longer asked for gives way.
@@ -43,7 +39,7 @@ extension Database {
             // The second ask only: the first only counts, and a built one needs nothing. A database that is only read
             // never commits, so what it waits for is bounded too.
             switch requests.asked[name] {
-            case nil where requests.asked.count < Database.indexRequestLimit: requests.asked[name] = false
+            case nil: requests.asked[name] = false
             case false? where requests.wanted.count < 64: requests.wanted[name] = (table: table, columns: columns)
             default: break
             }
@@ -104,7 +100,6 @@ extension Database {
             // Full: one no fetch has asked for in this launch makes room, as an index an app still reads is asked
             // for every launch, and one it no longer reads, such as after an update changed its fetches, is not.
             let asked: [String: Bool] = indexes.withLock { (requests: inout IndexRequests) -> [String: Bool] in requests.asked }
-            guard asked.count < Database.indexRequestLimit else { return true }
             guard let unused: String = built.first(where: { (built: String) -> Bool in
                 !asked.keys.contains { (asked: String) -> Bool in serves(built, asked) }
             }) else { return true }

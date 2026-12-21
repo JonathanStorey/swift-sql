@@ -211,7 +211,7 @@ later or in reverse, relaunch, a newer app saving a field this one lacks), then 
 
 ## Unit suites (`Units`)
 
-- `CachePressureTests`: Kept statements and remembered index names stay bounded when predicates spell their own values, such as a dictionary key, and results stay right.
+- `CachePressureTests`: Kept statements stay bounded when predicates spell their own values, such as a dictionary key, and results stay right.
 - `ContextTests`: Context insert, delete, fetch, rollback and `hasChanges`.
 - `DatabaseTests`: Opening, closing, keys and ids, typed fetch, insert and delete on a connection.
 - `DraftIsolationTests`: A held draft against changes from other contexts: reads, counts, deletions and the checkout.

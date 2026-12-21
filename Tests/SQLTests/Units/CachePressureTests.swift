@@ -8,8 +8,8 @@ import SQLite3
 import CSQLite
 #endif
 
-/// The statements a connection keeps, and the index names a database remembers, when predicates spell their own
-/// values: a dictionary read by a captured key puts that key in the SQL and in the index's name, so both are bounded.
+/// The statements a connection keeps when predicates spell their own values: a dictionary read by a captured key puts
+/// that key in the SQL, so kept statements are bounded.
 @Suite struct CachePressureTests {
     /// How many notes of `PredicateTests.items` have `value` under `key` in `counts`, as the main context counts them.
     func count(_ database: Database, key: String, value: Int) throws -> Int {
@@ -76,21 +76,6 @@ import CSQLite
                 let value: String = String(cString: sqlite3_column_text(statement, 0))
                 #expect(Array(value.utf8) == Array(spelling.utf8))
             }
-        }
-    }
-
-    /// 10,000 index names are remembered only up to `Database.indexRequestLimit`, and a shape asked for twice before
-    /// that is still built at the next commit.
-    @Test func indexRequestsStayBounded() throws {
-        let database: Database = try PredicateTests.database()
-        database.index(["modified"], on: "Item")
-        database.index(["modified"], on: "Item")
-        for index: Int in 0..<10_000 { database.index(["modified + \(index)"], on: "Item") }
-        try database.commit()
-        database.indexes.withLock { (requests: inout Database.IndexRequests) -> Void in
-            #expect(requests.asked.count == Database.indexRequestLimit)
-            #expect(requests.asked["Item(modified)"] == true)
-            #expect(requests.wanted.isEmpty)
         }
     }
 }
