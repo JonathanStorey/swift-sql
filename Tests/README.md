@@ -72,7 +72,7 @@ BENCHMARK=1 BENCHMARK_BASELINE=/tmp/base.json swift test -c release -Xswiftc -en
 - `syncNotes`: Each step of a sync, per note: open a database, first use of a type, insert, fetch pending, `Row.json`, server save, confirm, download, first read, fetch every row.
 - `savePerson`: Context insert (first touch with and without a stored row, again with the draft kept), fetch through a draft and from the container, save new, save edits, insert and save one at a time, a save that changes nothing. Each in memory and on a file.
 - `listPerson`: On a 10,000-row file: translating a predicate, filtering and sorting per row (with and without 50 drafts), the first page of 50 (also after a commit and with drafts), a page by name scanning and through its index, its second fetch and the commit that builds its index, a lookup by name, an indexed count, and a single-row save with and without the page's index.
-- `assetPages`: `@Asset` on a 1,000-row file, a 1 KiB file per row: opening, which finds the files no row names, per row and beside a file with no assets; saving one new file; the first page of 50.
+- `assetPages`: `@Asset` on a 1,000-row file, a 1 KiB file per row: opening, which removes the files no version names anymore without reading any row, per row and beside a file with no assets; saving one new file; the first page of 50.
 - `overheads`: An empty transaction, and making a key from a String, Int or UUID id.
 - `relationships`: Shelves of 10 books at 1,000, 10,000 and 100,000 references: linking one and saving, a shelf's books and their count, that count for each of up to 1,000 fetched shelves, shelves by a book's title and books on a shelf by predicate, deleting a shelf that cascades to 10 books, and letting go of an orphan under `.deleteOrphans`. The larger size costing more per query than its holders explain means a query reads every reference.
 - `relationshipDownloads`: Downloading 1,000 references against 1,000 books, per row.
@@ -221,7 +221,7 @@ base branch as `Scenario <name>`. A test with arguments keeps one entry per argu
 - `concurrentDrawingsMergeIntoANewManagedFile`: a `Mergeable` value merges the bytes of all three files.
 - `anAssetReachesAnotherDeviceByNameAndReadsOnceItsFileArrives`: the server stores only the name.
 - `aFileReplacedElsewhereMergesWithAnEditHereBeforeItArrives`: names compare without their files.
-- `aLaunchRemovesFilesNoVersionNames`: on a file, with a partial copy and a file of another name in the folder.
+- `aLaunchRemovesFilesNoVersionNames`: on a file, with a partial copy, a copy whose save rolled back, and a file of another name in the folder.
 - `aLaunchDuringAnotherProcesssSaveOpensWithoutWaiting`: another process holds the write lock, so nothing is removed until the next launch.
 
 ### Converging (seeded random operations, then settling until quiet)
@@ -239,7 +239,7 @@ later or in reverse, relaunch, a newer app saving a field this one lacks), then 
 
 ## Unit suites (`Units`)
 
-- `AssetTests`: The `@Asset` wrapper: files for set bytes, coding the URL, the `x-asset` schema, asset names, and merging by name or by bytes.
+- `AssetTests`: The `@Asset` wrapper: files for set bytes, coding the URL, the `x-asset` schema, asset names, merging by name or by bytes, and counting the versions that name each file.
 - `CachePressureTests`: Kept statements stay bounded when predicates spell their own values, such as a dictionary key, and results stay right.
 - `ContextTests`: Context insert, delete, fetch, rollback and `hasChanges`.
 - `DatabaseTests`: Opening, closing, keys and ids, typed fetch, insert and delete on a connection.

@@ -157,6 +157,9 @@ extension Database.Connection {
             if table == Database.tableName(for: Relationship.Reference.self) { create += Self.referenceIndexes }
             let created: Int32 = sqlite3_exec(handle, create, nil, nil, nil)
             guard created == SQLITE_OK else { throw DatabaseError(code: created, handle: handle) }
+            if schemas.values.contains(where: { (schema: Database.Schema) -> Bool in schema.table == table && schema.assets != nil }) {
+                try countAssets(in: table)
+            }
             compiled = try self.statement(sql)
         }
         guard let statement: OpaquePointer = compiled else { throw DatabaseError.closed }
@@ -311,6 +314,22 @@ extension Database.Connection {
         _ candidate: Database.Row, over stored: Database.Row?, using schema: Database.Schema,
         refusal: Database.Failure? = nil
     ) throws(DatabaseError) {
+        // A merge may copy an `@Asset` file, so the write lock is taken first, as a save copying files takes it, so no
+        // other process's open removes the copy before the row naming it commits. A no-op delete from the row's own
+        // table takes it once per transaction; with no table yet there is no stored row to merge with.
+        if schema.assets != nil, !isDrafts, let handle, sqlite3_txn_state(handle, "main") != SQLITE_TXN_WRITE {
+            do {
+                if let reserve: OpaquePointer = try statement(ifTablesExist: #"DELETE FROM main."\#(schema.table)" WHERE 0"#) {
+                    let reserved: Int32 = sqlite3_step(reserve)
+                    sqlite3_reset(reserve)
+                    guard reserved == SQLITE_DONE else { throw DatabaseError(code: reserved, handle: handle) }
+                }
+            } catch let error as DatabaseError {
+                throw error
+            } catch {
+                throw DatabaseError(code: SQLITE_ERROR, message: "\(error)")
+            }
+        }
         var row: Database.Row = candidate.resolved(using: schema)
         assert(row.stampHolds(using: schema), "A schema was stamped on \(row.id) without validating it.")
         if let refusal { row.failure = refusal }

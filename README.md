@@ -82,7 +82,7 @@ available through save. Inserting a draft leaves it in place. Saving copies it i
 files as read-only and assign a new value to edit one. A missing file reads as `nil`.
 
 Move or back up the folder with the database. Rows store relative names, and fetching resolves them to file URLs.
-Reopening removes unused copies, retaining files needed by older versions and unanswered uploads. While another
+Each write counts how many versions of a row name each file: its value, the server's version, a merge's base and an unanswered upload. Reopening removes the files whose count reached zero, and copies from a save that rolled back, without reading any row. While another
 process, such as an app extension, is saving, reopening skips this rather than wait, and the next open does it. A database in
 memory removes its temporary folder when released. The schema marks each file with `x-asset` so a future sync
 adapter can transfer it as a separate record field.

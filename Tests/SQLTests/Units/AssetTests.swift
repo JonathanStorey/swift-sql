@@ -1,3 +1,8 @@
+#if canImport(SQLite3)
+import SQLite3
+#else
+import CSQLite
+#endif
 import Foundation
 @testable import SQL
 import Testing
@@ -180,5 +185,94 @@ private func file(containing text: String) throws -> URL {
         let merged: Asset<Drawing> = try ours.merging(with: theirs, from: base)
         #expect(merged.wrappedValue == Drawing(rawValue: Data([1, 2, 3])))
         #expect(merged.projectedValue != ours.projectedValue)
+    }
+
+    // MARK: Counting uses
+
+    private struct Page: Codable, Identifiable {
+        var id: String = "p1"
+        @Asset var scan: Data? = nil
+    }
+
+    /// How many versions name each file, as `_assets` keeps it, for the files `bytes` would name.
+    private func uses(_ bytes: [Data], in database: Database) throws -> [Int] {
+        try database.transaction { (connection: inout Database.Connection) throws -> [Int] in
+            guard let statement: OpaquePointer = try connection.statement(ifTablesExist: #"SELECT uses FROM main."_assets" WHERE name = ?1"#) else {
+                return bytes.map { (_: Data) -> Int in -1 }
+            }
+            return bytes.map { (data: Data) -> Int in
+                defer { sqlite3_reset(statement) }
+                sqlite3_bind_text(statement, 1, data.assetName, -1, Database.Connection.transient)
+                return sqlite3_step(statement) == SQLITE_ROW ? Int(sqlite3_column_int64(statement, 0)) : -1
+            }
+        }
+    }
+
+    /// Each write counts the files a row's versions name, so a file no version names reads 0, which is all an
+    /// open looks for.
+    @Test func eachWriteCountsTheVersionsNamingAFile() throws {
+        let url: URL = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".sqlite")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let database: Database = try Database(at: url)
+        let context: Database.Context = database.mainContext
+        let (one, two): (Data, Data) = (Data([1]), Data([2]))
+        context.insert(Page(scan: one))
+        context.insert(Page(id: "p2", scan: one))
+        try context.save()
+        #expect(try uses([one, two], in: database) == [2, -1], "Two rows name it.")
+        context.insert(Page(scan: two))
+        try context.save()
+        #expect(try uses([one, two], in: database) == [1, 1])
+        context.delete(Page.self, id: "p2")
+        context.delete(Page.self, id: "p1")
+        try context.save()
+        #expect(try uses([one, two], in: database) == [0, 0])
+        try database.close()
+        let reopened: Database = try Database(at: url)
+        #expect(try uses([one, two], in: reopened) == [-1, -1], "The open removed both, and their counts.")
+        #expect(!FileManager.default.fileExists(atPath: reopened.assetsDirectory.appending(path: one.assetName).path()))
+    }
+
+    /// A row downloaded before its type registered, into a table with no triggers, is counted once the type
+    /// registers, so the next open keeps the file it names.
+    @Test func rowsWrittenBeforeTheTypeRegistersAreCountedWhenItDoes() throws {
+        let url: URL = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".sqlite")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let database: Database = try Database(at: url)
+        let inbox: Database.Context = Database.Context(database)
+        let name: String = Data([3]).assetName
+        try inbox.insert(json: #"{"id":"p1","scan":"\#(name)"}"#, id: .string("p1"), tag: Data([1]), type: Database.tableName(for: Page.self))
+        try inbox.save()
+        #expect(try uses([Data([3])], in: database) == [-1], "No table of counts yet.")
+        try database.register(Page.self)
+        #expect(try uses([Data([3])], in: database) == [1])
+    }
+
+    /// A file a deleted row of a registered type shared with a row of a type not registered since it was written,
+    /// whose table counts nothing, is kept by the next open, which reads that table for the names it would remove.
+    @Test func aFileAnUncountedRowNamesIsKept() throws {
+        struct Sheet: Codable, Identifiable {
+            var id: String = "s1"
+            @Asset var scan: Data? = nil
+        }
+        let url: URL = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".sqlite")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let database: Database = try Database(at: url)
+        let bytes: Data = Data([4])
+        let inbox: Database.Context = Database.Context(database)
+        try inbox.insert(json: #"{"id":"s1","scan":"\#(bytes.assetName)"}"#, id: .string("s1"), tag: Data([1]), type: Database.tableName(for: Sheet.self))
+        try inbox.save()
+        let context: Database.Context = database.mainContext
+        context.insert(Page(scan: bytes))
+        try context.save()
+        context.delete(Page.self, id: "p1")
+        try context.save()
+        #expect(try uses([bytes], in: database) == [0], "Only the page counted, and it is gone.")
+        try database.close()
+        let reopened: Database = try Database(at: url)
+        #expect(FileManager.default.fileExists(atPath: reopened.assetsDirectory.appending(path: bytes.assetName).path()), "The sheet still names it.")
+        #expect(try uses([bytes], in: reopened) == [-1])
+        try reopened.register(Sheet.self)
+        #expect(try uses([bytes], in: reopened) == [1], "Counted once its type registers.")
     }
 }

@@ -48,7 +48,7 @@ extension Scenarios {
                         context.insert(stored)
                         context.insert(Page(id: "p2", scan: Data([2])))
                         try context.save()
-                        #expect(try FileManager.default.contentsOfDirectory(atPath: database.assetsDirectory.path()) == [Data([2]).assetName])
+                        #expect(try FileManager.default.contentsOfDirectory(atPath: database.assetsDirectory.path()).filter { !$0.hasPrefix(".") } == [Data([2]).assetName])
                         try database.close()
                     }
                     try Database(at: url).close()
@@ -182,8 +182,8 @@ extension Scenarios {
             }
         }
 
-        /// A launch removes the file no version names anymore, and a partial copy a failed save left, and keeps
-        /// the current file and any other file in the folder.
+        /// A launch removes the file no version names anymore, a copy a rolled-back save left, and a partial copy, and keeps
+        /// the current file and any other file in the folder, without reading any row.
         @Test func aLaunchRemovesFilesNoVersionNames() throws {
             try Scenarios.play {
                 try Scenarios.onFile { (url: URL) throws -> Void in
@@ -198,14 +198,19 @@ extension Scenarios {
                     try phone.save()
                     try phone.sync()
                     let folder: URL = phone.database.assetsDirectory
-                    let partial: URL = folder.appending(path: "." + UUID().uuidString + ".asset")
+                    let partial: URL = folder.appending(path: ".copies/." + UUID().uuidString)
                     let other: URL = folder.appending(path: "notes.txt")
                     try Data([3]).write(to: partial)
                     try Data([4]).write(to: other)
-                    #expect(Set(try FileManager.default.contentsOfDirectory(atPath: folder.path())).count == 4)
+                    // A copy whose save rolled back: its file and the name the save left in `.copies`.
+                    let rolledBack: String = Data([5]).assetName
+                    try Data([5]).write(to: folder.appending(path: rolledBack))
+                    try Data().write(to: folder.appending(path: ".copies/" + rolledBack))
+                    #expect(Set(try FileManager.default.contentsOfDirectory(atPath: folder.path())) == [Data([1]).assetName, Data([2]).assetName, rolledBack, "notes.txt", ".copies"])
                     try phone.relaunch()
                     let kept: Set<String> = Set(try FileManager.default.contentsOfDirectory(atPath: folder.path()))
-                    #expect(kept == [Data([2]).assetName, "notes.txt"])
+                    #expect(kept == [Data([2]).assetName, "notes.txt", ".copies"])
+                    #expect(try FileManager.default.contentsOfDirectory(atPath: folder.appending(path: ".copies").path()).isEmpty)
                     #expect(try phone.database.mainContext.fetch(Page.self, id: "p1")?.scan == Data([2]))
                 }
             }
@@ -217,10 +222,13 @@ extension Scenarios {
             try Scenarios.play {
                 try Scenarios.onFile { (url: URL) throws -> Void in
                     let app: Database = try Database(at: url)
-                    app.mainContext.insert(Page(scan: Data([1])))
+                    app.mainContext.insert(Page(scan: Data([9])))
                     try app.mainContext.save()
                     let unused: URL = app.assetsDirectory.appending(path: Data([9]).assetName)
-                    try Data([9]).write(to: unused)
+                    var page: Page = try #require(try app.mainContext.fetch(Page.self, id: "p1"))
+                    page.scan = Data([1])
+                    app.mainContext.insert(page)
+                    try app.mainContext.save()
                     try app.transaction(immediate: true) { (_: inout Database.Connection) throws -> Void in
                         let clock: ContinuousClock = ContinuousClock()
                         let opening: Duration = try clock.measure { try Database(at: url).close() }

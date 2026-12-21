@@ -133,6 +133,7 @@ public final class Database: Sendable {
         // The collations and functions predicates and sorts call, on every connection, so a context's own queries
         // find them too.
         if tuned == SQLITE_OK { tuned = PredicateSQL.register(on: handle) }
+        if tuned == SQLITE_OK { tuned = Connection.registerAssetFunctions(on: handle) }
         // An index on text keeps rows in the order its collation gave when it was built: Swift's own `String` order,
         // Foundation's lexical one, which an OS update can change, as a new Unicode version changes how some text
         // normalizes, and on Apple platforms the localized ones, which also change with the user's locale. The index
