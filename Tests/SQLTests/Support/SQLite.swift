@@ -110,3 +110,10 @@ extension Database.Row {
         self.tag = tag
     }
 }
+
+extension Database {
+    /// Commits an empty transaction, as any save does, so the indexes fetches asked for twice are built.
+    func commit() throws {
+        try transaction { (_: inout Database.Connection) -> Void in }
+    }
+}

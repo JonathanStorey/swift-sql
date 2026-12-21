@@ -78,7 +78,7 @@ BENCHMARK=1 BENCHMARK_BASELINE=/tmp/base.json swift test -c release -Xswiftc -en
 | `registerPerson` | A download of a new or the same version, with and without the type registered; a full reconcile and a launch with every row settled, per row. |
 | `syncNotes` | Each step of a sync, per note: open a database, first use of a type, insert, fetch pending, `Row.json`, server save, confirm, download, first read, fetch every row. |
 | `savePerson` | Context insert (first touch with and without a stored row, again with the draft kept), fetch through a draft and from the container, save new, save edits, insert and save one at a time, a save that changes nothing. Each in memory and on a file. |
-| `listPerson` | On a 10,000-row file: translating a predicate, filtering and sorting per row (with and without 50 drafts), the first page of 50 (also after a commit and with drafts), a page by name scanning and through its index, the second fetch that builds the index, a lookup by name, an indexed count, and a single-row save with and without the page's index. |
+| `listPerson` | On a 10,000-row file: translating a predicate, filtering and sorting per row (with and without 50 drafts), the first page of 50 (also after a commit and with drafts), a page by name scanning and through its index, its second fetch and the commit that builds its index, a lookup by name, an indexed count, and a single-row save with and without the page's index. |
 | `overheads` | An empty transaction, and making a key from a String, Int or UUID id. |
 | `uuidKeys` | SQLite alone, UUID keys as text against 16 bytes. Printed for reference, not guarded. |
 
@@ -177,7 +177,7 @@ base branch as `Scenario <name>`. A test with arguments keeps one entry per argu
 
 ### Listing
 - `aListShowsDraftsOverTheLatestSync`
-- `theSecondListOfTheSameShapeReadsThroughAnIndex`
+- `aListShownTwiceReadsThroughAnIndexAfterTheNextSave`
 - `aSecondTypeSyncsBesideNotes`: `Chore`, a second synced type.
 
 ### Quarantining (a record whose JSON names another id, or cannot be read)
@@ -230,8 +230,8 @@ no longer occurs, and the wrapper is removed. Run with `SQL_REVIEW_STRICT=1` to 
 | `ContextTests` | Context insert, delete, fetch, rollback and `hasChanges`. |
 | `DatabaseTests` | Opening, closing, keys and ids, typed fetch, insert and delete on a connection. |
 | `DraftIsolationTests` | A held draft against changes from other contexts: reads, counts, deletions and the checkout. |
-| `IndexLatencyTests` | Results do not change while an automatic index is built late or at once. |
-| `IndexRecoveryTests` | Failed index work is retried, and another writer does not delay a fetch. |
+| `IndexLatencyTests` | Results do not change while an automatic index is wanted and after a commit builds it. |
+| `IndexRecoveryTests` | Failed index work is retried by the next commit, and another process's writer delays neither a fetch nor a commit. |
 | `InsertTests` | Rows and the Swift and Foundation types apps commonly store, stored whole. |
 | `JSONBDecoderTests`, `JSONBEncoderTests` | The JSONB coders, checked against SQLite's own reading of each blob. |
 | `JSONBIntegrityTests` | Integer widths and boundaries, fractions and overflow, containers and coder misuse, against SQLite. |

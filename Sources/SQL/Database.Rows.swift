@@ -68,6 +68,7 @@ extension Database {
                         for table: String in changed { counts[table, default: 0] += 1 }
                     }
                 }
+                buildWantedIndexes(&connection)
                 return result
             } catch {
                 // A failed COMMIT leaves the transaction open, so it rolls back too.

@@ -482,8 +482,8 @@ extension PredicateSQL {
     /// ``Database`` opens has them, a context's drafts included.
     ///
     /// - Collations `SWIFT`, with `String`'s own `<` and `==`, and `LEXICAL`, with `String.StandardComparator.lexical`,
-    ///   and on Apple platforms `LOCALIZED` and `LOCALIZED_STANDARD`. An index sorted by a localized one would be
-    ///   stale once the locale changes, so only queries use those.
+    ///   and on Apple platforms `LOCALIZED` and `LOCALIZED_STANDARD`, whose indexes a file rebuilds when it opens under
+    ///   another locale.
     /// - Functions `contains`, `starts_with` and, on Apple platforms, `localized_standard_contains`, as
     ///   `JSONFilter.StringMethod` names them: `1` when the first text argument's method holds for the second.
     /// - `decimal_compare(_:_:)` and the `DECIMAL` collation, which compare two numbers' text as `Decimal` does.

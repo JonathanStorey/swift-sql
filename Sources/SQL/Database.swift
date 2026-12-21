@@ -107,7 +107,12 @@ public final class Database: Sendable {
         // A file commits by appending to a write-ahead log, synced to disk only at checkpoints: still safe if the app
         // crashes, and readers no longer wait on the writer. Without it, each commit of SQLite's default rollback
         // journal waits on the disk several times. A database in memory keeps its own journal and ignores both.
-        var tuned: Int32 = sqlite3_exec(handle, "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL", nil, nil, nil)
+        //
+        // A transaction's changed pages wait in memory until they pass `cache_spill` pages, then go to the log. Apple's
+        // SQLite waits for 20,000 pages, about 80 MB, so a save of a large download held 86 MB more than the same save
+        // on Linux, where SQLite's default spills past its 2 MB cache, about 500 pages. Both now spill there: a save
+        // streams its rows to the file, at a cost on Apple platforms of under 10% in time.
+        var tuned: Int32 = sqlite3_exec(handle, "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA cache_spill=500", nil, nil, nil)
         // A lock another connection holds is waited for rather than failed: a context's read of a container in memory
         // while a transaction writes it, or a write while another process writes the file.
         if tuned == SQLITE_OK { tuned = sqlite3_busy_timeout(handle, Self.busyTimeoutMilliseconds) }
@@ -115,10 +120,11 @@ public final class Database: Sendable {
         // find them too.
         if tuned == SQLITE_OK { tuned = PredicateSQL.register(on: handle) }
         // An index on text keeps rows in the order its collation gave when it was built: Swift's own `String` order,
-        // or Foundation's lexical one, which an OS update can change, as a new Unicode version changes how some text
-        // normalizes, and then the index would hand back pages in the old order. So the file keeps the version its
-        // indexes were built under, and an open under another rebuilds every index on those collations. A file in
-        // use by another process may refuse, and then the next open tries again. Drafts in memory have no indexes.
+        // Foundation's lexical one, which an OS update can change, as a new Unicode version changes how some text
+        // normalizes, and on Apple platforms the localized ones, which also change with the user's locale. The index
+        // would then hand back pages in the old order. So the file keeps the version its indexes were built under, and
+        // an open under another rebuilds every index on those collations. A file in use by another process may refuse,
+        // and then the next open tries again. Drafts in memory have no indexes.
         if tuned == SQLITE_OK, path != ":memory:" {
             var statement: OpaquePointer? = nil
             var built: Int32 = 0
@@ -127,7 +133,12 @@ public final class Database: Sendable {
             }
             sqlite3_finalize(statement)
             if built != Database.collationVersion {
-                sqlite3_exec(handle, "REINDEX SWIFT; REINDEX LEXICAL; PRAGMA user_version = \(Database.collationVersion)", nil, nil, nil)
+                #if canImport(Darwin)
+                let collations: String = "REINDEX SWIFT; REINDEX LEXICAL; REINDEX LOCALIZED; REINDEX LOCALIZED_STANDARD"
+                #else
+                let collations: String = "REINDEX SWIFT; REINDEX LEXICAL"
+                #endif
+                sqlite3_exec(handle, "\(collations); PRAGMA user_version = \(Database.collationVersion)", nil, nil, nil)
             }
         }
         guard tuned == SQLITE_OK else {
@@ -138,12 +149,21 @@ public final class Database: Sendable {
         connection = Mutex(Connection(handle: handle))
     }
 
-    /// The version of the order the `SWIFT` and `LEXICAL` collations give text, which ``init(path:readOnlyURI:)``
-    /// keeps in a file's `user_version`: a 32-bit FNV-1a hash of the operating system's version, which names its
-    /// build, so every update counts as a change, and of this library's own collation code, numbered before it.
+    /// The version of the order the text collations give, which ``init(path:readOnlyURI:)`` keeps in a file's
+    /// `user_version`: a 32-bit FNV-1a hash of the operating system's version, which names its build, so every update
+    /// counts as a change, of this library's own collation code, numbered before it, and on Apple platforms of the
+    /// locale the localized collations follow, as the process launched with it.
+    ///
+    /// A locale changed while the app runs leaves localized indexes in the old order until the next open. iOS ends
+    /// apps when the language changes, and such an index only orders a page: no filter reads through it.
     static let collationVersion: Int32 = {
         var hash: UInt32 = 2_166_136_261
-        for byte: UInt8 in "1 \(ProcessInfo.processInfo.operatingSystemVersionString)".utf8 {
+        #if canImport(Darwin)
+        let locale: String = " \(Locale.current.identifier) \(Locale.current.collation.identifier)"
+        #else
+        let locale: String = ""
+        #endif
+        for byte: UInt8 in "2 \(ProcessInfo.processInfo.operatingSystemVersionString)\(locale)".utf8 {
             hash = (hash ^ UInt32(byte)) &* 16_777_619
         }
         // Never 0, a new file's own `user_version`, so a new file is stamped as it opens.

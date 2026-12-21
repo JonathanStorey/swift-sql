@@ -217,6 +217,7 @@ final class JSONBEncoding: Encoder, SingleValueEncodingContainer {
         case ObjectIdentifier(Date.self): try writeFloat((value as! Date).timeIntervalSinceReferenceDate, at: codingPath())
         case ObjectIdentifier(Data.self): writeText((value as! Data).base64EncodedString())
         case ObjectIdentifier(URL.self): writeText((value as! URL).absoluteString)
+        case ObjectIdentifier(JSONRepresentation.self): try writeRepresentation(value as! JSONRepresentation)
         case ObjectIdentifier(Decimal.self):
             let decimal: Decimal = value as! Decimal
             guard !decimal.isNaN else {
@@ -242,6 +243,46 @@ final class JSONBEncoding: Encoder, SingleValueEncodingContainer {
             // as with JSONEncoder.
             close(downTo: depth)
             if bytes.count == mark { bytes.append(ElementType.object) }
+        }
+    }
+
+    /// Writes a JSON tree, such as a merge's result, in a loop rather than through `encode(to:)` at every level, so
+    /// how deep it nests is not bounded by the thread's stack: 512 levels, as SQLite allows, overflowed the 512 KiB of
+    /// a secondary thread on Apple platforms, at about 1.4 KiB of stack a level in release and 4.9 KiB in debug. The
+    /// bytes are those `encode(to:)` writes: every scalar still encodes itself, which nests nothing.
+    func writeRepresentation(_ root: JSONRepresentation) throws {
+        // The arrays and objects still being written, innermost last: each one's depth in `open`, the container, and
+        // the index of its next element.
+        var containers: [(depth: Int, container: JSONRepresentation, next: Int)] = []
+        var value: JSONRepresentation = root
+        while true {
+            switch value {
+            case .array:
+                containers.append((depth: openContainer(ElementType.array).depth, container: value, next: 0))
+            case .object:
+                containers.append((depth: openContainer(ElementType.object).depth, container: value, next: 0))
+            default:
+                try value.encode(to: self)
+            }
+            // The next value is the next element of the innermost container with one left; finished ones close.
+            var found: JSONRepresentation? = nil
+            while found == nil, let innermost: (depth: Int, container: JSONRepresentation, next: Int) = containers.last {
+                let index: Int = innermost.next
+                switch innermost.container {
+                case .array(let elements) where index < elements.count:
+                    found = elements[index]
+                case .object(let entries) where index < entries.count:
+                    writeText(entries[index].key)
+                    found = entries[index].value
+                default:
+                    close(downTo: innermost.depth)
+                    containers.removeLast()
+                    continue
+                }
+                containers[containers.count - 1].next = index + 1
+            }
+            guard let found else { return }
+            value = found
         }
     }
 
