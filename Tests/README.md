@@ -71,6 +71,7 @@ BENCHMARK=1 BENCHMARK_BASELINE=/tmp/base.json swift test -c release -Xswiftc -en
 - `syncNotes`: Each step of a sync, per note: open a database, first use of a type, insert, fetch pending, `Row.json`, server save, confirm, download, first read, fetch every row.
 - `savePerson`: Context insert (first touch with and without a stored row, again with the draft kept), fetch through a draft and from the container, save new, save edits, insert and save one at a time, a save that changes nothing. Each in memory and on a file.
 - `listPerson`: On a 10,000-row file: translating a predicate, filtering and sorting per row (with and without 50 drafts), the first page of 50 (also after a commit and with drafts), a page by name scanning and through its index, its second fetch and the commit that builds its index, a lookup by name, an indexed count, and a single-row save with and without the page's index.
+- `assetPages`: `@Asset` on a 1,000-row file, a 1 KiB file per row: opening, which finds the files no row names, per row and beside a file with no assets; saving one new file; the first page of 50.
 - `overheads`: An empty transaction, and making a key from a String, Int or UUID id.
 - `uuidKeys`: SQLite alone, UUID keys as text against 16 bytes. Printed for reference, not guarded.
 
@@ -196,6 +197,16 @@ base branch as `Scenario <name>`. A test with arguments keeps one entry per argu
 - `aThousandNotesReachASecondDeviceOnFiles`: one save, upload and download of 1,000 notes.
 - `theFirstPageAfterAThousandWaitingMergesShowsThemMerged`: 1,000 merges waiting on an unregistered type, settled in memory by the first page and on disk by registration.
 
+### Assets (`@Asset` files beside a value)
+- `theFileIsCopiedOnlyWhenTheDraftSaves`: a rollback copies nothing, a save copies once, equal bytes share a file, and the folder moves with the database.
+- `aFailedCopyLeavesTheDraftReadyToRetry`
+- `reopeningKeepsAnUploadUntilItsAnswerArrives`
+- `concurrentDrawingsMergeIntoANewManagedFile`: a `Mergeable` value merges the bytes of all three files.
+- `anAssetReachesAnotherDeviceByNameAndReadsOnceItsFileArrives`: the server stores only the name.
+- `aFileReplacedElsewhereMergesWithAnEditHereBeforeItArrives`: names compare without their files.
+- `aLaunchRemovesFilesNoVersionNames`: on a file, with a partial copy and a file of another name in the folder.
+- `aLaunchDuringAnotherProcesssSaveOpensWithoutWaiting`: another process holds the write lock, so nothing is removed until the next launch.
+
 ### Converging (seeded random operations, then settling until quiet)
 Random operations on two or three devices (insert, edit, delete, sync, pull, push, drafts, held answers delivered
 later or in reverse, relaunch, a newer app saving a field this one lacks), then rounds of syncing until nothing changes, compared with the server.
@@ -211,6 +222,7 @@ later or in reverse, relaunch, a newer app saving a field this one lacks), then 
 
 ## Unit suites (`Units`)
 
+- `AssetTests`: The `@Asset` wrapper: files for set bytes, coding the URL, the `x-asset` schema, asset names, and merging by name or by bytes.
 - `CachePressureTests`: Kept statements stay bounded when predicates spell their own values, such as a dictionary key, and results stay right.
 - `ContextTests`: Context insert, delete, fetch, rollback and `hasChanges`.
 - `DatabaseTests`: Opening, closing, keys and ids, typed fetch, insert and delete on a connection.

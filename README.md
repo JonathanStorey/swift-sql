@@ -59,6 +59,34 @@ try context.save()
 in memory. `save()` merges every draft into the database in one transaction. It is all or nothing: if any draft fails,
 nothing is written, and every draft still waits.
 
+## Files beside a value
+
+Use `@Asset` on a top-level optional property. Its value can be `Data` or a `RawRepresentable` whose raw value is
+`Data`. A custom type that conforms to `Mergeable` can merge concurrent edits to the file.
+
+```swift
+struct Page: Codable, Identifiable {
+    var id: UUID = UUID()
+    @Asset var scan: Data? = nil
+}
+
+var page: Page = Page()
+page.$scan = fileURL
+context.insert(page)
+try context.save()
+```
+
+Assigning `page.scan` writes a temporary file. Assigning `page.$scan` points to an existing file. Keep that file
+available through save. Inserting a draft leaves it in place. Saving copies it into `Notes.sqlite.assets` beside
+`Notes.sqlite`, publishing the copy under its checksum only once complete. Equal files share a copy. Treat fetched
+files as read-only and assign a new value to edit one. A missing file reads as `nil`.
+
+Move or back up the folder with the database. Rows store relative names, and fetching resolves them to file URLs.
+Reopening removes unused copies, retaining files needed by older versions and unanswered uploads. While another
+process, such as an app extension, is saving, reopening skips this rather than wait, and the next open does it. A database in
+memory removes its temporary folder when released. The schema marks each file with `x-asset` so a future sync
+adapter can transfer it as a separate record field.
+
 ## Reading values
 
 A context reads its own drafts first, then the database's last commit.

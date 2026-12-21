@@ -59,7 +59,10 @@ extension Database {
             // The app's draft that failed to merge, to stamp once the save has rolled back.
             var failed: (table: String, id: Row.ID)? = nil
             do {
-                try transaction { (connection: inout Connection) throws -> Void in
+                // Reserve the writer before copying files so another connection opening the store cannot
+                // reclaim them before the rows that name them commit.
+                let copiesFiles: Bool = received.contains { $0.local?.assets != nil }
+                try transaction(immediate: copiesFiles) { (connection: inout Connection) throws -> Void in
                     for (table, local): (String, Schema?) in received {
                         let schema: Schema? = local ?? connection.schemas.values.first { (schema: Schema) -> Bool in schema.table == table }
                         if let schema { try connection.register(schema) }
