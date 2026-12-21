@@ -327,6 +327,25 @@ Linux release medians over three SQLite 3.45.3 runs of 10,000 fetches per case. 
 
 The unique-key case used about 96% less SQLite statement memory. Repeated queries took longer even though all 256 shapes fit. Profile lookup and eviction bookkeeping separately from sampling before tuning. SQL keys hash the whole Swift string and compare exact UTF-8 bytes to avoid confusing distinct SQLite paths.
 
+### Cache lookup and index history · [#56](https://github.com/JonathanStorey/swift-sql/pull/56)
+
+[Generated queries](../Sources/SQL/Database.ListCache.swift) keep their dictionary slot during execution. A checked-out query leaves the eviction list, and another request for the same SQL cannot reuse its active pointer. On return the query moves to the newest position. The existing 512-entry and 1 MiB idle budgets still apply.
+
+[Index requests](../Sources/SQL/Database.Indexes.swift) use two generations of up to 256 names and 128 KiB of UTF-8 names each per database. These budgets exclude dictionary overhead. A recurring shape moves to the newer generation. A forgotten shape needs two requests again. When any history is lost, full tables retain all six automatic indexes for the rest of that database instance. This avoids dropping an index whose earlier use can no longer be determined. A database with many one-off queries can consequently miss a useful replacement until reopening.
+
+[Tests](../Tests/SQLTests/CachePressureTests.swift) cover 10,000 generated index requests, the byte limit, late completion of forgotten requests, and nested use of identical SQL. Both SQLite versions passed 358 debug tests with nine known issues.
+
+The comparison uses the #55 sources and this revision with the same timing loop. The benchmark samples memory only after timing, runs 10,000 counts on five items per case and alternates binary order over six pairs of Linux release runs on SQLite 3.45.3. Values are median elapsed milliseconds. Run `BENCHMARK=1 swift test -c release -Xswiftc -enable-testing --filter statementPressure` with this revision’s timing loop on each version.
+
+| Keys | #55 | #56 |
+|---:|---:|---:|
+| 1 | 142.23 | 146.17 |
+| 16 | 159.32 | 154.46 |
+| 256 | 167.23 | 163.61 |
+| 10,000 | 268.05 | 268.25 |
+
+Timing ranges overlapped for every workload. There is no consistent speedup. SQLite statement bytes matched in every pair, including 994,176 bytes for 397 retained statements in the unique-key run. The dictionary workload creates no automatic-index requests, so the history pressure test exercises the index request method separately.
+
 ### Reproduced failures
 
 | ID | Observation | Test | Status | Resolution PR |
@@ -375,7 +394,7 @@ These cases separate agreed behavior from proposals.
 | PERF-001 | Compare separate merge and upload indexes on real file workloads | File trial complete | [#49](https://github.com/JonathanStorey/swift-sql/pull/49) |
 | PERF-002 | Measure writer lock duration and peak memory with bounded batches | Atomic page trial complete | [#51](https://github.com/JonathanStorey/swift-sql/pull/51) |
 | PERF-003 | Evaluate smaller draft tables and avoid unnecessary indexes | Draft sync index removed, shared layout retained | [#52](https://github.com/JonathanStorey/swift-sql/pull/52), [#50](https://github.com/JonathanStorey/swift-sql/pull/50) |
-| PERF-004 | Bound statement caches and measure query and index pressure | Generated statements bounded, index pressure open | [#55](https://github.com/JonathanStorey/swift-sql/pull/55), [#54](https://github.com/JonathanStorey/swift-sql/pull/54) |
+| PERF-004 | Bound statement caches and measure query and index pressure | Statement and index request caches bounded | [#56](https://github.com/JonathanStorey/swift-sql/pull/56), [#55](https://github.com/JonathanStorey/swift-sql/pull/55), [#54](https://github.com/JonathanStorey/swift-sql/pull/54) |
 | PERF-005 | Compare physical layouts for different key widths | Proposed | — |
 | DESIGN-001 | Define stable type names and enforce row invariants | Proposed | — |
 | DESIGN-002 | Isolate the sync adapter and expose actionable conflicts | Proposed | — |

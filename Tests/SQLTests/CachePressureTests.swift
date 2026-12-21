@@ -40,16 +40,12 @@ func statementPressure() throws {
     for keys in [1, 16, 256, 10_000] {
         let db = try PredicateTests.database()
         let context = db.mainContext
-        var peak = 0
         var total = 0
         let start = DispatchTime.now().uptimeNanoseconds
         for i in 0..<10_000 {
             let n = i % keys
             let key = n == 0 ? "x" : "field\(n)"
             total += try matches(db, key: key, value: (i / keys) % 2 + 1)
-            if i % 64 == 63 {
-                peak = max(peak, try sample(context).bytes)
-            }
         }
         let ms = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
         let (kept, bytes) = try sample(context)
@@ -60,7 +56,7 @@ func statementPressure() throws {
             expected += PredicateTests.items.filter { $0.counts["x"] == target }.count
         }
         try #require(total == expected)
-        print("CACHE \(keys) \(kept) \(bytes) \(max(peak, bytes)) \(requests) \(ms)")
+        print("CACHE \(keys) \(kept) \(bytes) \(requests) \(ms)")
     }
 }
 
@@ -136,4 +132,51 @@ func statementPressure() throws {
         }
         #expect(connection.listCache.count == 2)
     }
+}
+
+@Test func indexRequestsRetainRecurringShapesUnderPressure() throws {
+    let db = try PredicateTests.database()
+    let hot = ["modified"]
+    db.index(hot, on: "Item")
+    // Use real SQLite columns and vary only the expression constant.
+    for i in 0..<10_000 {
+        db.index(["modified + \(i)"], on: "Item")
+        if i % 50 == 0 { db.index(hot, on: "Item") }
+    }
+    db.indexes.withLock { requests in
+        #expect(requests.count <= 512)
+        #expect(requests.truncated)
+        #expect(requests.ask("Item(modified)") == true)
+        #expect(requests.ask("Item(modified + 0)") == nil)
+    }
+}
+
+@Test func requestBudgetAndLateSettlement() {
+    var requests = Database.IndexRequests()
+    let long = String(repeating: "x", count: Database.IndexRequests.budget)
+    for i in 0..<3 { _ = requests.ask(String(i) + long.dropFirst()) }
+    #expect(requests.count == 2)
+    #expect(requests.completeHistory == nil)
+    requests.settle("0" + long.dropFirst())
+    #expect(requests.count == 2)
+    #expect(requests.ask(long + "x") == nil)
+    #expect(requests.count == 2)
+}
+
+@Test func nestedQueryCannotReplaceInUseStatement() throws {
+    let db = try Database()
+    try db.connection.withLock { connection in
+        let sql = "SELECT 1 UNION ALL SELECT 2"
+        let first = try connection.listQuery(sql)
+        connection.listCache.release(first)
+        let outer = try connection.listQuery(sql)
+        defer { connection.listCache.release(outer) }
+        try #require(sqlite3_step(outer.statement) == SQLITE_ROW)
+        let inner = try connection.listQuery(sql)
+        #expect(inner !== outer)
+        connection.listCache.release(inner)
+        try #require(sqlite3_step(outer.statement) == SQLITE_ROW)
+        #expect(sqlite3_column_int(outer.statement, 0) == 2)
+    }
+    try db.close()
 }

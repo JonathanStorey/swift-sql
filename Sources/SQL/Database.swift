@@ -54,7 +54,7 @@ public final class Database: Sendable {
     let changeCounts: Mutex<[String: Int]> = Mutex([:])
     /// The indexes list fetches asked for in this launch, keyed by name: `false` once one fetch asked, `true` once it
     /// is built, was already there, or will not be. Kept in memory only: see ``index(_:on:)``.
-    let indexes: Mutex<[String: Bool]> = Mutex([:])
+    let indexes = Mutex(IndexRequests())
     /// The main context, created the first time it is asked for.
     let main: Mutex<Context?> = Mutex(nil)
     /// The URI a context attaches this database by, read-only: its file's, or its shared database in memory's.
