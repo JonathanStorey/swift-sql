@@ -82,10 +82,30 @@ import Versioning
         #expect(result[["stops", 0, "extra"]] == nil)
     }
 
+    /// Two elements of an identified array with one id are broken data, not a conflict: no merge or app update
+    /// settles them.
     @Test func ambiguousIdentitiesFailTheSave() throws {
-        #expect(throws: Database.Failure.localMergeConflict) {
+        #expect(throws: Database.Failure.invalidData) {
             _ = try edited { $0.items[1].id = 1 }
         }
+    }
+
+    /// The app's edit of a value whose stored document is broken: SQLite's JSONB keeps an object's key twice, and an
+    /// identified array's element id twice, as a server or another process may have written them. Saving fails with
+    /// `invalidData`, never `schemaMismatch` or a merge conflict, and writes nothing.
+    @Test(arguments: [
+        #"{"id":1,"items":[],"address":{"city":"Oslo","city":"Lyon","zip":"0150"},"stops":[]}"#,
+        #"{"id":1,"items":[{"key":1,"name":"A","extra":"a"},{"key":1,"name":"B","extra":"b"}],"stops":[]}"#,
+    ])
+    func brokenStoredDataIsInvalidData(stored json: String) throws {
+        let entry: Database.Schema = try Database.schema(for: Record.self)
+        let checkout: Data = SQLite().jsonb(json)
+        let stored: Database.Row = Database.Row(id: .number("1"), schema: nil, modified: Date(), theirs: checkout, tag: Data([1]))
+        var record: Record = Record(id: 1, items: [Entry(id: 1, name: "Edited")], address: Detail(city: "Bergen"), stops: [Detail(city: "Rome")])
+        if json.contains(#""city":"Lyon""#) { record.items = [] }
+        var draft: Database.Row = try Database.Row(record)
+        draft.base = checkout
+        #expect(throws: Database.Failure.invalidData) { _ = try stored.merging(draft, using: entry) }
     }
 
     @Test(arguments: [true, false])
