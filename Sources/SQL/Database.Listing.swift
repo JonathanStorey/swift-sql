@@ -145,6 +145,7 @@ extension Database.Connection {
         // Every arm's test: a value, not a deletion, that the predicate selects. Each source has `ours` and `theirs`,
         // so the same text serves them all.
         let document: String = Database.Connection.document
+        let prefix: String = try relationshipTables(predicate?.related ?? [])
         let test: String = "\(document) IS NOT NULL AND \(document) != x'00'" + (predicate.map { (predicate: PredicateSQL) -> String in " AND " + predicate.condition } ?? "")
         let sorted: String = order.isEmpty ? "" : " ORDER BY " + order.joined(separator: ", ") + ", id"
         // The limit's parameter follows the predicate's constants, the same one wherever it is spelled.
@@ -165,11 +166,11 @@ extension Database.Connection {
             ? "SELECT \(selecting) " + saving + sorted + limited
             : "SELECT \(selecting) FROM (" + (arms + ["SELECT * FROM (SELECT id, ours, theirs \(saving)\(limit == nil ? "" : sorted + limited))"]).joined(separator: " UNION ALL ") + ")" + sorted + limited
         let statement: OpaquePointer
-        do { statement = try self.statement(listing: sql) }
+        do { statement = try self.statement(listing: prefix + sql) }
         catch let error as DatabaseError where error.message.hasPrefix("no such table") {
             // The container's table is not made yet: the other sources alone.
             guard !arms.isEmpty else { return nil }
-            statement = try self.statement(listing: "SELECT \(selecting) FROM (" + arms.joined(separator: " UNION ALL ") + ")" + sorted + limited)
+            statement = try self.statement(listing: prefix + "SELECT \(selecting) FROM (" + arms.joined(separator: " UNION ALL ") + ")" + sorted + limited)
         }
 
         // Each constant once, in its numbered place, then the limit. Each bind runs only while the ones before it

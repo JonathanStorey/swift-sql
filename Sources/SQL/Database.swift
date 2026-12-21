@@ -41,9 +41,13 @@ public final class Database: Sendable {
         /// under way wrote, whose change counts move when it commits. On a context's drafts, the tables holding
         /// drafts, emptied when the drafts are cleared, so saving and listing read no table that holds none.
         var changed: Set<String> = []
+        /// Targets released by a deleteOrphans property in this context, checked at save.
+        var released: [Relationship.Endpoint: any Relationship.Model.Type] = [:]
         /// On a context's drafts, the tables whose rows waiting to merge in the container are settled for a list
         /// fetch, in `temp."<table>.settled"`.
         var settled: Set<String> = []
+        /// To-one slots claimed by unsaved links.
+        var exclusive: [Relationship.Reference.Path: UUID] = [:]
         /// On a context's drafts, the container's `data_version` when each table's rows were last settled, so a list
         /// fetch settles again only after the container commits.
         var checked: [String: Int64] = [:]

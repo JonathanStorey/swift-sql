@@ -373,6 +373,8 @@ extension Database.Connection {
                 preconditionFailure("A context could not clear its drafts: \(error)")
             }
         }
+        exclusive.removeAll()
+        released.removeAll()
         changed.removeAll()
     }
 

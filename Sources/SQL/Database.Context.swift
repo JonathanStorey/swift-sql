@@ -317,6 +317,7 @@ extension Database.Context {
         return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> [T] in
             // One snapshot of the container for server merges and the query, so both read the same commit.
             try drafts.snapshot { (drafts: inout Database.Connection) throws -> [T] in
+                for related in condition?.related ?? [] { _ = try update(related, drafts: &drafts) }
                 let table: String = try update(type, drafts: &drafts)
                 return try drafts.fetch(type, in: table, where: condition, orderedBy: order, limit: limit)
             }
@@ -339,6 +340,7 @@ extension Database.Context {
         container.index((condition?.equalities ?? []) + (condition?.orderings.prefix(1) ?? []), on: Database.tableName(for: type))
         return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Int in
             try drafts.snapshot { (drafts: inout Database.Connection) throws -> Int in
+                for related in condition?.related ?? [] { _ = try update(related, drafts: &drafts) }
                 let table: String = try update(type, drafts: &drafts)
                 return try drafts.count(in: table, where: condition)
             }
@@ -347,7 +349,7 @@ extension Database.Context {
 
     /// The table of `type`, with the container's rows waiting to merge settled for a list fetch, again only when the
     /// container committed since: the drafts are read by the query itself, so they never call for settling.
-    private func update<T: Codable & SendableMetatype>(_ type: T.Type, drafts: inout Database.Connection) throws -> String {
+    func update<T: Codable & SendableMetatype>(_ type: T.Type, drafts: inout Database.Connection) throws -> String {
         let schema: Database.Schema = drafts.draftSchema(for: type)
         let table: String = schema.table
         let version: Int64 = try drafts.dataVersion(of: "container")
