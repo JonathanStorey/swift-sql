@@ -207,6 +207,25 @@ Three additional seeds run 90 steps each with separate writers for title, body a
 
 All three convergence tests passed in strict mode. Full debug runs on SQLite 3.45.3 and 3.51.3 passed 342 tests with 10 known issues each.
 
+### File-backed backlog benchmarks · [#49](https://github.com/JonathanStorey/swift-sql/pull/49)
+
+Run the [benchmark](../Tests/SQLTests/BacklogBenchmarks.swift) alone with `BENCHMARK=1 swift test -c release -Xswiftc -enable-testing --filter backlogIndexes`. Each case creates a fresh 20,000-note WAL database with 256-byte bodies. The split variant replaces the modified-time index with the two partial indexes described below. Both use the same package queries.
+
+Each cell compares current → split. Results are medians of three Linux release runs on SQLite 3.45.3. Each run drops three warmups and measures 31 samples. Page, count and save report p95 in milliseconds. Upload throughput is the batch size divided by median retrieval time, in thousands of records per second.
+
+| Local edits | Blocked | Page | Count | Upload k/s | Save | DB KiB | WAL KiB |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 200 | 0 | 0.37 → 0.18 | 4.93 → 2.84 | 1739 → 1570 | 0.69 → 0.60 | 7084 → 7088 | 1372 → 1372 |
+| 200 | 100 | 0.24 → 0.21 | 2.82 → 2.81 | 1398 → 1264 | 0.46 → 0.60 | 7084 → 7088 | 1372 → 1372 |
+| 10000 | 0 | 2.65 → 0.29 | 5.64 → 3.65 | 1396 → 1397 | 0.61 → 0.50 | 10468 → 10472 | 1746 → 1746 |
+| 10000 | 5000 | 2.50 → 0.41 | 5.75 → 3.93 | 298 → 1243 | 0.84 → 0.63 | 10468 → 10416 | 1746 → 1746 |
+| 20000 | 0 | 5.51 → 0.27 | 9.31 → 4.30 | 1128 → 1280 | 0.55 → 0.47 | 13924 → 13928 | 1372 → 1372 |
+| 20000 | 10000 | 4.25 → 0.49 | 7.89 → 4.57 | 194 → 1427 | 0.57 → 0.56 | 13924 → 13816 | 1372 → 1372 |
+
+Separate readers fetch a 50-note page sorted by ID and count after each unrelated commit. Both must rediscover that no merges are waiting. Blocked edits come first by modification time. The benchmark checks all visible IDs, page order, count and the oldest 400 eligible uploads or fewer. Database size is checkpointed before automatic sort indexing. WAL size covers 31 saves of 50 already eligible notes with automatic checkpointing disabled. Save timing excludes staging. SQLite 3.51.3 also passed all 12 cases.
+
+**Recommendation.** Try split indexes on container tables in a separate implementation PR. At 20,000 edits with half blocked, page p95 fell from 4.25 to 0.49 ms and upload retrieval improved 7.4×. WAL sizes matched. Small queues showed lower upload throughput and one save regression from 0.46 to 0.60 ms. The baseline always ran first. Repeat on target devices and check actual merges, scattered failures and changes in index membership before generalizing to other workloads.
+
 ### Reproduced failures
 
 | ID | Observation | Test | Status | Resolution PR |
@@ -252,7 +271,7 @@ These cases separate agreed behavior from proposals.
 | ID | Work item | Status | Resolution PR |
 |---|---|---|---|
 | TEST-001 | Make random full sync reachable and check preservation of intent | Fixed | [#48](https://github.com/JonathanStorey/swift-sql/pull/48) |
-| PERF-001 | Compare separate merge and upload indexes on real file workloads | Synthetic trial complete | — |
+| PERF-001 | Compare separate merge and upload indexes on real file workloads | File trial complete | [#49](https://github.com/JonathanStorey/swift-sql/pull/49) |
 | PERF-002 | Measure writer lock duration and peak memory with bounded batches | Proposed | — |
 | PERF-003 | Evaluate smaller draft tables and avoid unnecessary indexes | Proposed | — |
 | PERF-004 | Bound statement caches and measure query and index pressure | Proposed | — |
