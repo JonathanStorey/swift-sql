@@ -310,6 +310,23 @@ All cases returned the expected aggregate and recorded 40,000 full-scan steps. T
 
 **Recommendation.** Trial a separate cache for generated list and count statements, with an initial budget near 1 MiB and 512 entries per context. Evict only after callers reset and release statements. Keep frequently reused queries and measure mixed hot and one-off queries before choosing defaults. The experiment does not cover large tables, sorted pages or contention.
 
+### Bounded list and count statements · [#55](https://github.com/JonathanStorey/swift-sql/pull/55)
+
+Each context retains up to 512 idle generated queries, subject to a combined 1 MiB budget for SQLite’s reported statement memory and UTF-8 key bytes. This excludes Swift object and dictionary overhead, active queries, fixed statements and automatic-index request tracking. The [cache](../Sources/SQL/Database.ListCache.swift) evicts the least recently used idle query first. It charges the current cost after reset and binding cleanup because SQLite can recompile during execution. Oversized queries run once and are finalized without displacing the cache.
+
+[Tests](../Tests/SQLTests/CachePressureTests.swift) cover repeated use during one-off traffic, mixed list and count queries, oversized SQL, fixed statements and closure. Both SQLite versions passed the full 355-test debug suite with nine known issues. The #54 benchmark command now exercises the production cache. Use the #54 revision to reproduce the historical clearing experiment.
+
+Linux release medians over three SQLite 3.45.3 runs of 10,000 fetches per case. The production benchmark samples SQLite memory every 64 calls. The historical unlimited baseline sampled at the end, so timings include different instrumentation costs.
+
+| Keys | Retained queries | SQLite statement KiB | Total ms | #54 unlimited ms |
+|---:|---:|---:|---:|---:|
+| 1 | 1 | 26 | 149.9 | 136.2 |
+| 16 | 16 | 76 | 173.4 | 153.8 |
+| 256 | 256 | 638 | 190.5 | 147.2 |
+| 10,000 | 397 | 971 | 273.2 | 371.5 |
+
+The unique-key case used about 96% less SQLite statement memory. Repeated queries took longer even though all 256 shapes fit. Profile lookup and eviction bookkeeping separately from sampling before tuning. SQL keys hash the whole Swift string and compare exact UTF-8 bytes to avoid confusing distinct SQLite paths.
+
 ### Reproduced failures
 
 | ID | Observation | Test | Status | Resolution PR |
@@ -358,7 +375,7 @@ These cases separate agreed behavior from proposals.
 | PERF-001 | Compare separate merge and upload indexes on real file workloads | File trial complete | [#49](https://github.com/JonathanStorey/swift-sql/pull/49) |
 | PERF-002 | Measure writer lock duration and peak memory with bounded batches | Atomic page trial complete | [#51](https://github.com/JonathanStorey/swift-sql/pull/51) |
 | PERF-003 | Evaluate smaller draft tables and avoid unnecessary indexes | Draft sync index removed, shared layout retained | [#52](https://github.com/JonathanStorey/swift-sql/pull/52), [#50](https://github.com/JonathanStorey/swift-sql/pull/50) |
-| PERF-004 | Bound statement caches and measure query and index pressure | Statement trial complete, index pressure open | [#54](https://github.com/JonathanStorey/swift-sql/pull/54) |
+| PERF-004 | Bound statement caches and measure query and index pressure | Generated statements bounded, index pressure open | [#55](https://github.com/JonathanStorey/swift-sql/pull/55), [#54](https://github.com/JonathanStorey/swift-sql/pull/54) |
 | PERF-005 | Compare physical layouts for different key widths | Proposed | — |
 | DESIGN-001 | Define stable type names and enforce row invariants | Proposed | — |
 | DESIGN-002 | Isolate the sync adapter and expose actionable conflicts | Proposed | — |

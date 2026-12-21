@@ -118,7 +118,7 @@ extension Database.Connection {
     /// shows in `table`, those `predicate` selects or all, sorted by `order` then by id, at most `limit`, in one query
     /// over the context's drafts, the rows ``settle(_:)`` kept, and the container's rows: each id's draft when
     /// it has one, otherwise its settled value, otherwise the container's, and never a deletion. Nil when no source
-    /// holds a row. The caller steps it, then resets it and clears its bindings.
+    /// holds a row. The caller steps it, then returns it to the list cache.
     ///
     /// `predicate` and `order` read ``document``, so an index the container has on an expression they spell serves
     /// them.
@@ -133,7 +133,7 @@ extension Database.Connection {
     /// Which sources hold rows is known without reading them: the drafts' tables written since they were last
     /// cleared, ``Connection/changed``, and the tables settled, ``Connection/settled``. The container's table is read
     /// unless it is not made yet.
-    private mutating func list(_ table: String, where predicate: PredicateSQL?, orderedBy order: [String], limit: Int?, selecting: String) throws -> OpaquePointer? {
+    private mutating func list(_ table: String, where predicate: PredicateSQL?, orderedBy order: [String], limit: Int?, selecting: String) throws -> ListCache.Query? {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
         let drafted: Bool = changed.contains(table)
         let settled: Bool = self.settled.contains(table)
@@ -161,12 +161,13 @@ extension Database.Connection {
         let sql: String = arms.isEmpty
             ? "SELECT \(selecting) " + saving + sorted + limited
             : "SELECT \(selecting) FROM (" + (arms + ["SELECT * FROM (SELECT id, ours, theirs \(saving)\(limit == nil ? "" : sorted + limited))"]).joined(separator: " UNION ALL ") + ")" + sorted + limited
-        var compiled: OpaquePointer? = try self.statement(ifTablesExist: sql)
-        if compiled == nil, !arms.isEmpty {
-            // The container's table is not made until its type is first saved: the other arms alone.
-            compiled = try self.statement("SELECT \(selecting) FROM (" + arms.joined(separator: " UNION ALL ") + ")" + sorted + limited)
+        let query: ListCache.Query
+        do { query = try listQuery(sql) }
+        catch let error as DatabaseError where error.message.hasPrefix("no such table") {
+            guard !arms.isEmpty else { return nil }
+            query = try listQuery("SELECT \(selecting) FROM (" + arms.joined(separator: " UNION ALL ") + ")" + sorted + limited)
         }
-        guard let statement: OpaquePointer = compiled else { return nil }
+        let statement = query.statement
 
         // Each constant once, in its numbered place, then the limit. Each bind runs only while the ones before it
         // succeeded, so the first error is the one thrown.
@@ -183,11 +184,11 @@ extension Database.Connection {
         }
         if code == SQLITE_OK, let limit { code = sqlite3_bind_int64(statement, Int32(arguments.count + 1), Int64(limit)) }
         guard code == SQLITE_OK else {
-            sqlite3_reset(statement)
-            sqlite3_clear_bindings(statement)
-            throw DatabaseError(code: code, handle: handle)
+            let error = DatabaseError(code: code, handle: handle)
+            listCache.release(query)
+            throw error
         }
-        return statement
+        return query
     }
 
     /// The values of `type` a context shows in `table`, those `predicate` selects or all, sorted by `order` then by
@@ -207,8 +208,9 @@ extension Database.Connection {
         var skip = 0
         var values: [T] = []
         let decoder: JSONBDecoder = JSONBDecoder()
-        while let statement = try list(table, where: predicate, orderedBy: order, limit: bound, selecting: Database.Connection.document + ", id") {
-            defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
+        while let query = try list(table, where: predicate, orderedBy: order, limit: bound, selecting: Database.Connection.document + ", id") {
+            let statement = query.statement
+            defer { listCache.release(query) }
             var seen = 0
             var stepped = sqlite3_step(statement)
             while stepped == SQLITE_ROW {
@@ -243,8 +245,9 @@ extension Database.Connection {
     ///     let open: Int = try drafts.count(in: "Note", where: query)
     mutating func count(in table: String, where predicate: PredicateSQL?) throws -> Int {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
-        guard let statement: OpaquePointer = try list(table, where: predicate, orderedBy: [], limit: nil, selecting: "count(*)") else { return 0 }
-        defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
+        guard let query = try list(table, where: predicate, orderedBy: [], limit: nil, selecting: "count(*)") else { return 0 }
+        let statement = query.statement
+        defer { listCache.release(query) }
         let stepped: Int32 = sqlite3_step(statement)
         guard stepped == SQLITE_ROW else { throw DatabaseError(code: stepped, handle: handle) }
         return Int(sqlite3_column_int64(statement, 0))

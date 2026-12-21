@@ -75,6 +75,7 @@ extension Database {
                 // A table created inside the transaction is gone again, but a statement compiled against it would be
                 // kept and fail on its next step instead of creating the table. Rolling back is rare, so every kept
                 // statement is dropped and compiled again on next use.
+                connection.listCache.clear()
                 for statement: OpaquePointer in connection.statements.values { sqlite3_finalize(statement) }
                 connection.statements = [:]
                 connection.schemas = schemas
@@ -381,6 +382,12 @@ extension Database.Connection {
     /// The caller resets the statement when done with it, and must never finalize it.
     mutating func statement(_ sql: String) throws -> OpaquePointer {
         if let kept: OpaquePointer = statements[sql] { return kept }
+        let compiled = try prepare(sql)
+        statements[sql] = compiled
+        return compiled
+    }
+
+    func prepare(_ sql: String) throws -> OpaquePointer {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
         var statement: OpaquePointer? = nil
         let code: Int32 = sqlite3_prepare_v2(handle, sql, -1, &statement, nil)
@@ -388,7 +395,6 @@ extension Database.Connection {
             sqlite3_finalize(statement)
             throw DatabaseError(code: code, handle: handle)
         }
-        statements[sql] = statement
         return statement
     }
 }
