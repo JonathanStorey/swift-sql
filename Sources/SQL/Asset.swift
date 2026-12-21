@@ -85,11 +85,13 @@ private extension RawRepresentable {
 }
 
 extension Asset: Codable {
+    /// The file's URL, or, from a database's row, a name in its ``Database/assetsDirectory`` resolved to the file
+    /// there. Decoded as a `URL`, so the schema gives the field the `uri-reference` format.
     public init(from decoder: any Decoder) throws {
         let container: any SingleValueDecodingContainer = try decoder.singleValueContainer()
         projectedValue = container.decodeNil() ? nil : try container.decode(URL.self)
-        if let directory: URL = (decoder as? JSONBDecoding)?.assets,
-           let name: String = projectedValue?.absoluteString, name.isAssetName {
+        if let directory: URL = (decoder as? JSONBDecoding)?.assetsDirectory,
+           let name: String = projectedValue?.relativeString, name.isAssetName {
             projectedValue = directory.appending(path: name)
         }
     }
@@ -141,8 +143,15 @@ private extension Mergeable {
 
 private extension Asset {
     /// Whether both point at the same file, or at files with the same bytes.
+    ///
+    /// Two files named `<checksum>.asset`, as the database and the wrapped value's setter name them, compare by name
+    /// alone: no file is read, and a server version whose file has not arrived yet still compares.
     func holdsSameBytes(as other: Asset) -> Bool {
         if projectedValue == other.projectedValue { return true }
+        guard let url: URL = projectedValue, let otherURL: URL = other.projectedValue else { return false }
+        let name: String = url.lastPathComponent
+        let otherName: String = otherURL.lastPathComponent
+        if name.isAssetName, otherName.isAssetName { return name == otherName }
         guard let bytes else { return false }
         return bytes == other.bytes
     }

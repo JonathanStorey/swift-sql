@@ -259,7 +259,7 @@ extension Database.Row {
     /// The stored row's value as `type`, settled in memory without writing anything, or nil when deleted, unreadable,
     /// or another record's. A draft keeps its checkout in `base`, so a context decodes drafts directly instead.
     func read<T: Codable & SendableMetatype>(_ type: T.Type, using entry: Database.Schema) -> T? {
-        guard needsResolution(using: entry) else { return try? decode(type, assets: entry.assets?.directory) }
+        guard needsResolution(using: entry) else { return try? decode(type, assetsDirectory: entry.assets?.directory) }
         return resolve(as: type, using: entry).value
     }
 
@@ -277,7 +277,7 @@ extension Database.Row {
                 return mismatches(bytes, using: entry)
             }) {
                 row.failure = .schemaMismatch
-                return (row, try? decode(type, assets: entry.assets?.directory))
+                return (row, try? decode(type, assetsDirectory: entry.assets?.directory))
             }
             do throws(Database.Failure) { try row.merge(using: entry) }
             catch { row.failure = error }
@@ -287,10 +287,10 @@ extension Database.Row {
             let decoded: T
             var describes: Bool = row.schema == entry.id
             if describes {
-                decoded = try JSONBDecoder(assets: entry.assets?.directory).decode(type, from: bytes)
+                decoded = try JSONBDecoder(assetsDirectory: entry.assets?.directory).decode(type, from: bytes)
             } else {
                 // An unknown field requires preserving the original document on the next edit.
-                let checked: (value: T, readsEveryKey: Bool) = try JSONBDecoder(assets: entry.assets?.directory).decode(type, checking: bytes)
+                let checked: (value: T, readsEveryKey: Bool) = try JSONBDecoder(assetsDirectory: entry.assets?.directory).decode(type, checking: bytes)
                 decoded = checked.value
                 describes = checked.readsEveryKey
             }
@@ -304,7 +304,7 @@ extension Database.Row {
             if needsMerge, row.value != value {
                 row = self
                 row.failure = .schemaMismatch
-                return (row, try? decode(type, assets: entry.assets?.directory))
+                return (row, try? decode(type, assetsDirectory: entry.assets?.directory))
             }
             row.schema = nil
             row.failure = .schemaMismatch

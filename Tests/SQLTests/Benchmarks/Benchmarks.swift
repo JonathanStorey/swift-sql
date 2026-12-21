@@ -623,6 +623,67 @@ struct Benchmarks {
 
     // MARK: Overheads
 
+    /// `@Asset` on a 1,000-row file, each row with its own 1 KiB file:
+    /// - opening the file, which reads every row's top-level strings for the files still named, per row, beside
+    ///   opening the same rows with no files;
+    /// - saving one row with new bytes, which copies its file into the folder;
+    /// - the first page of 50, each asset's name resolved to its file's URL.
+    @Test func assetPages() throws {
+        struct Page: Codable, Identifiable {
+            var id: Int
+            var title: String
+            @Asset var scan: Data? = nil
+        }
+        struct Plain: Codable, Identifiable {
+            var id: Int
+            var title: String
+        }
+        let count: Int = 1_000
+        let folder: URL = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let pages: URL = folder.appending(path: "Pages.sqlite")
+        let plain: URL = folder.appending(path: "Plain.sqlite")
+        func bytes(_ seed: Int) -> Data {
+            withUnsafeBytes(of: seed) { (raw: UnsafeRawBufferPointer) -> Data in Data(repeating: UInt8(truncatingIfNeeded: seed), count: 1_016) + Data(raw) }
+        }
+        do {
+            let database: Database = try Database(at: pages)
+            for index: Int in 0..<count { database.mainContext.insert(Page(id: index, title: "Page \(index)", scan: bytes(index))) }
+            try database.mainContext.save()
+            try database.close()
+            let other: Database = try Database(at: plain)
+            for index: Int in 0..<count { other.mainContext.insert(Plain(id: index, title: "Page \(index)")) }
+            try other.mainContext.save()
+            try other.close()
+        }
+
+        let open: Double = try Benchmark.nanoseconds(20) { try Database(at: pages).close() }
+        let openPlain: Double = try Benchmark.nanoseconds(20) { try Database(at: plain).close() }
+        let database: Database = try Database(at: pages)
+        var seed: Int = count
+        let save: Double = try Benchmark.nanoseconds(50) {
+            seed += 1
+            database.mainContext.insert(Page(id: 0, title: "Page 0", scan: bytes(seed)))
+            try database.mainContext.save()
+        }
+        var sink: Int = 0
+        let page: Double = try Benchmark.nanoseconds(100) {
+            sink &+= try database.mainContext.fetch(Page.self, sortedBy: [SortDescriptor(\Page.id)], limit: 50).count
+        }
+
+        print("""
+            Asset Pages (\(count) rows, 1 KiB each)
+              Open, per row          \(Int((open / Double(count)).rounded())) ns, with no files \(Int((openPlain / Double(count)).rounded())) ns
+              Save one new file      \(Int((save / 1_000).rounded())) µs
+              First page of 50       \(Int((page / 1_000).rounded())) µs
+            """)
+        Benchmark.check("Asset Pages: open, per row", nanoseconds: open / Double(count), tolerance: 0.8)
+        Benchmark.check("Asset Pages: save one new file", nanoseconds: save, tolerance: 0.8)
+        Benchmark.check("Asset Pages: first page of 50", nanoseconds: page)
+        #expect(sink > 0)
+    }
+
     /// Times what every operation pays around its own work:
     /// - an empty `transaction(_:)`, its BEGIN IMMEDIATE and COMMIT;
     /// - turning a value's id into the row's key, `JSONRepresentation(id)`, for the common id types.

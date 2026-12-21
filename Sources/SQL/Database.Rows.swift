@@ -40,7 +40,9 @@ extension Database {
     /// only when it first writes, so a transaction that only reads never blocks another connection's writer. One
     /// connection per database means nothing in this process can take the write lock first. Another process on the
     /// same file, such as an app extension, can: then the first write throws SQLITE_BUSY and the transaction rolls
-    /// back, like any other error. `R` is `Sendable` because `Mutex.withLock(_:)` sends its result out of the lock.
+    /// back, like any other error. `immediate` takes the write lock at once instead, as a save copying `@Asset` files
+    /// does, so no other process's open removes them before the rows naming them commit. `R` is `Sendable` because
+    /// `Mutex.withLock(_:)` sends its result out of the lock.
     func transaction<R: Sendable>(immediate: Bool = false, _ body: (inout Connection) throws -> R) throws -> R {
         try connection.withLock { (connection: inout Connection) throws -> R in
             guard let handle: OpaquePointer = connection.handle else { throw DatabaseError.closed }

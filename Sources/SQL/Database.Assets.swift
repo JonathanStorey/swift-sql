@@ -1,3 +1,8 @@
+#if canImport(SQLite3)
+import SQLite3
+#else
+import CSQLite
+#endif
 import Foundation
 import Versioning
 
@@ -9,9 +14,20 @@ extension Data {
 }
 
 extension String {
-    /// Whether this is the name of an asset file: a `UUID` string with an `.asset` extension.
+    /// Whether this is the name of an asset file: a `UUID` string as `uuidString` spells it, uppercase, with an
+    /// `.asset` extension.
+    ///
+    /// Checked byte by byte: on Linux, `UUID(uuidString:)` costs twice what listing the file's folder does, and every
+    /// asset decoded, compared and merged asks.
     var isAssetName: Bool {
-        utf8.count == 42 && hasSuffix(".asset") && UUID(uuidString: String(dropLast(6))) != nil
+        guard utf8.count == 42, hasSuffix(".asset") else { return false }
+        for (offset, byte): (Int, UInt8) in utf8.prefix(36).enumerated() {
+            switch offset {
+            case 8, 13, 18, 23: guard byte == UInt8(ascii: "-") else { return false }
+            default: guard (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(byte) || (UInt8(ascii: "A")...UInt8(ascii: "F")).contains(byte) else { return false }
+            }
+        }
+        return true
     }
 }
 
@@ -27,11 +43,18 @@ private extension JSONRepresentation {
 }
 
 extension Database {
-    /// Only top-level fields can become separate files on a server record.
+    /// A type's `@Asset` fields and the folder their files are copied into, kept in its ``Schema``: nil for a type
+    /// with none, which then pays nothing for them.
     struct Assets {
         let directory: URL
+        /// The keys of the top-level fields marked `x-asset`.
         let keys: Set<String>
 
+        /// The asset fields of `schema`, or nil when it has none or there is no `directory`.
+        ///
+        /// Only a top-level field can be an asset, so a sync adapter can send each as its own field of a server
+        /// record, as a CloudKit `CKAsset` is.
+        /// - Throws: `DecodingError` when an asset is nested inside another value.
         init?(_ schema: JSONSchema, directory: URL?) throws {
             var names: Set<String> = []
             if case .object(let properties, _) = schema {
@@ -47,18 +70,46 @@ extension Database {
             keys = names
         }
 
-        /// A custom merge reads all three files by URL. The result is adopted just like an app draft.
+        /// `document` with each asset's name in this folder turned into its file's URL, so a three-way merge of a
+        /// `Mergeable` asset can read all three files. ``adopting(_:)`` turns the merged result's URLs back into names.
         func resolving(_ document: JSONRepresentation) -> JSONRepresentation {
             guard case .object(let fields) = document else { return document }
-            return .object(fields.map { pair in
-                guard keys.contains(pair.key), case .string(let name) = pair.value, name.isAssetName else { return pair }
-                return (pair.key, .string(directory.appending(path: name).absoluteString))
+            return .object(fields.map { (field: (key: String, value: JSONRepresentation)) -> (key: String, value: JSONRepresentation) in
+                guard keys.contains(field.key), case .string(let name) = field.value, name.isAssetName else { return field }
+                return (field.key, .string(directory.appending(path: name).absoluteString))
             })
         }
 
-        /// Rewrite just the asset strings, preserving the exact bytes of every other field.
+        /// `document`, JSONB, with each asset's file copied into this folder and its URL replaced by the copy's name,
+        /// every other field's bytes kept exactly: what a save writes for a draft or a merge.
+        ///
+        /// The copy is written under a hidden name and renamed to `<checksum>.asset` only once complete, so a file
+        /// of that name is always whole, and one already there is the same bytes, so equal files share it. A file
+        /// already in this folder keeps its name, and a name stays as it is. A file that cannot be read keeps its
+        /// URL, and reads as `nil`. A save that then rolls back leaves its copies for the next open to remove.
+        /// - Throws: An error reading `document`, or creating the folder or writing a copy into it.
         func adopting(_ document: Data) throws -> Data {
-            try document.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) throws -> Data in
+            let manager: FileManager = FileManager.default
+            /// The name of the copy of the file `text` names, or `text` itself when it names none to copy.
+            func adopt(_ text: String) throws -> String {
+                guard !text.isAssetName, let url: URL = URL(string: text), url.isFileURL else { return text }
+                if url.lastPathComponent.isAssetName, url.deletingLastPathComponent().standardizedFileURL == directory.standardizedFileURL {
+                    return url.lastPathComponent
+                }
+                guard let data: Data = try? Data(contentsOf: url, options: .alwaysMapped) else { return text }
+                let name: String = data.assetName
+                let file: URL = directory.appending(path: name)
+                if manager.fileExists(atPath: file.path(percentEncoded: false)) { return name }
+                try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+                let partial: URL = directory.appending(path: "." + UUID().uuidString + ".asset")
+                defer { try? manager.removeItem(at: partial) }
+                try data.write(to: partial, options: .withoutOverwriting)
+                // Another save may have published the same bytes first.
+                do { try manager.moveItem(at: partial, to: file) }
+                catch { if !manager.fileExists(atPath: file.path(percentEncoded: false)) { throw error } }
+                return name
+            }
+            return try document.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) throws -> Data in
                 let input: JSONBDecoding = JSONBDecoding(bytes: bytes.assumingMemoryBound(to: UInt8.self))
                 let root: JSONBElement = try input.element(at: 0, end: bytes.count, codingPath: [])
                 guard root.type == ElementType.object else { return document }
@@ -81,49 +132,69 @@ extension Database {
                 return Data(output.bytes)
             }
         }
-
-        /// Publish a complete copy before committing its name. A rollback can leave an orphan for the next open.
-        private func adopt(_ text: String) throws -> String {
-            guard !text.isAssetName, let url: URL = URL(string: text), url.isFileURL else { return text }
-            if url.lastPathComponent.isAssetName, url.deletingLastPathComponent().standardizedFileURL == directory.standardizedFileURL {
-                return url.lastPathComponent
-            }
-            guard let data: Data = try? Data(contentsOf: url, options: .alwaysMapped) else { return text }
-            let name: String = data.assetName
-            let file: URL = directory.appending(path: name)
-            let manager: FileManager = FileManager.default
-            if manager.fileExists(atPath: file.path(percentEncoded: false)) { return name }
-            try manager.createDirectory(at: directory, withIntermediateDirectories: true)
-            let partial: URL = directory.appending(path: "." + UUID().uuidString)
-            defer { try? manager.removeItem(at: partial) }
-            try data.write(to: partial, options: .withoutOverwriting)
-            do { try manager.moveItem(at: partial, to: file) }
-            catch { if !manager.fileExists(atPath: file.path(percentEncoded: false)) { throw error } }
-            return name
-        }
     }
+}
 
-    /// Take the writer lock across discovery and deletion. Registration may not have happened yet, so look for
-    /// names in every table, including an older checkout, the server version and the exact upload awaiting an answer.
-    func removeUnusedAssets() throws {
+extension Database.Connection {
+    /// Removes the files in ``assetsDirectory`` that no row names, as a file opens: copies a rolled-back save left, and
+    /// files every version of their row has moved past. A row's value, the server's version, a merge's base and an
+    /// upload awaiting its answer each keep theirs. Types may not be registered yet, so every table is read, and
+    /// SQLite reads each document's top-level strings, where every asset is, without decoding a row in Swift. Only
+    /// an upload, rare and in its own format, is read here.
+    ///
+    /// The write lock is held throughout, so a save in another process, which copies its files under that lock before
+    /// committing the rows naming them, never loses one. Like an index build, it is not waited for: when another
+    /// process holds it, or a table cannot be read, nothing is removed and the next open tries again.
+    mutating func removeUnusedAssets() {
+        guard let handle: OpaquePointer = handle, let assetsDirectory: URL = assetsDirectory else { return }
         let manager: FileManager = FileManager.default
-        guard manager.fileExists(atPath: assets.path(percentEncoded: false)) else { return }
-        try transaction(immediate: true) { (connection: inout Connection) throws -> Void in
-            var unused: Set<String> = Set(try manager.contentsOfDirectory(atPath: assets.path(percentEncoded: false)))
-            let suffix: Data = Data(".asset".utf8)
-            for table: String in try connection.tables(of: "main") {
-                try connection.forEachRow(in: table) { (row: Row) throws -> Void in
-                    for case let bytes? in [row.ours, row.theirs, row.base, row.upload?.sent] where bytes.range(of: suffix) != nil {
-                        guard case .object(let fields) = try JSONBDecoder().decode(JSONRepresentation.self, from: bytes) else { continue }
+        // Only the names this folder gives: a copy, `<checksum>.asset`, or one a save was still writing,
+        // `.<UUID>.asset`.
+        let names: [String] = (try? manager.contentsOfDirectory(atPath: assetsDirectory.path(percentEncoded: false))) ?? []
+        var unused: Set<String> = Set(names.filter { (name: String) -> Bool in
+            name.isAssetName || (name.first == "." && String(name.dropFirst()).isAssetName)
+        })
+        guard !unused.isEmpty, sqlite3_busy_timeout(handle, 0) == SQLITE_OK else { return }
+        defer { sqlite3_busy_timeout(handle, Database.busyTimeoutMilliseconds) }
+        guard sqlite3_exec(handle, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK else { return }
+        // Reads only, so the transaction ends the same either way, after the files are gone.
+        defer { sqlite3_exec(handle, "ROLLBACK", nil, nil, nil) }
+        let suffix: Data = Data(".asset".utf8)
+        do {
+            for table: String in try tables() {
+                // `instr` passes over a row with no asset name at memory speed, so a table of another type costs
+                // little more than reading it.
+                let named: OpaquePointer = try statement(#"""
+                    SELECT j.value FROM main."\#(table)" AS r, json_each(r.ours) AS j WHERE instr(r.ours, X'2E6173736574') AND j.type = 'text' AND j.value LIKE '%.asset'
+                    UNION ALL SELECT j.value FROM main."\#(table)" AS r, json_each(r.theirs) AS j WHERE instr(r.theirs, X'2E6173736574') AND j.type = 'text' AND j.value LIKE '%.asset'
+                    UNION ALL SELECT j.value FROM main."\#(table)" AS r, json_each(r.base) AS j WHERE instr(r.base, X'2E6173736574') AND j.type = 'text' AND j.value LIKE '%.asset'
+                    """#)
+                defer { sqlite3_reset(named) }
+                var code: Int32 = sqlite3_step(named)
+                while code == SQLITE_ROW {
+                    if let text: UnsafePointer<UInt8> = sqlite3_column_text(named, 0) { unused.remove(String(cString: text)) }
+                    code = sqlite3_step(named)
+                }
+                guard code == SQLITE_DONE else { return }
+                let uploads: OpaquePointer = try statement(#"SELECT upload FROM main."\#(table)" WHERE upload IS NOT NULL"#)
+                defer { sqlite3_reset(uploads) }
+                code = sqlite3_step(uploads)
+                while code == SQLITE_ROW {
+                    if let data: Data = Self.blob(uploads, 0), let sent: Data = Database.Row.Upload(data)?.sent, sent.range(of: suffix) != nil,
+                       case .object(let fields) = try JSONBDecoder().decode(JSONRepresentation.self, from: sent) {
                         for (_, value) in fields {
                             if case .string(let text) = value { unused.remove(text) }
                         }
                     }
+                    code = sqlite3_step(uploads)
                 }
+                guard code == SQLITE_DONE else { return }
             }
-            for name: String in unused where name.isAssetName || (name.hasPrefix(".") && UUID(uuidString: String(name.dropFirst())) != nil) {
-                try? manager.removeItem(at: assets.appending(path: name))
-            }
+        } catch {
+            return
+        }
+        for name: String in unused {
+            try? manager.removeItem(at: assetsDirectory.appending(path: name))
         }
     }
 }

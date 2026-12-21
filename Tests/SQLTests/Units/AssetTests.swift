@@ -118,12 +118,23 @@ private func file(containing text: String) throws -> URL {
         let folder: URL
         do {
             let database: Database = try Database()
-            folder = database.assets
+            folder = database.assetsDirectory
             database.mainContext.insert(Page(scan: bytes))
             try database.mainContext.save()
             #expect(try Data(contentsOf: folder.appending(path: bytes.assetName)) == bytes)
         }
         #expect(!FileManager.default.fileExists(atPath: folder.path()))
+    }
+
+    @Test func onlyAChecksumsNameIsAnAssetName() {
+        let name: String = bytes.assetName
+        #expect(name.isAssetName)
+        #expect(UUID().uuidString.appending(".asset").isAssetName)
+        #expect(!name.lowercased().isAssetName)
+        #expect(!("." + name).isAssetName)
+        #expect(!name.replacingOccurrences(of: "-", with: "0").isAssetName)
+        #expect(!String(name.dropLast()).isAssetName)
+        #expect(!"notes.txt".isAssetName)
     }
 
     // MARK: Merging
@@ -150,6 +161,16 @@ private func file(containing text: String) throws -> URL {
         let theirs: Asset<Data> = Asset<Data>(file: try file(containing: "theirs"))
         #expect(throws: MergeConflict()) { try ours.merging(with: theirs, from: base) }
         #expect(throws: MergeConflict()) { try ours.merging(with: Asset<Data>()) }
+    }
+
+    @Test func filesNamedForTheirBytesCompareWithoutBeingRead() throws {
+        // None of these files exists: a server version whose file has not arrived yet.
+        let folder: URL = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        func asset(_ bytes: [UInt8]) -> Asset<Data> { Asset<Data>(file: folder.appending(path: Data(bytes).assetName)) }
+        #expect(try asset([1]).merging(with: asset([2]), from: asset([1])) == asset([2]))
+        #expect(try asset([2]).merging(with: asset([1]), from: asset([1])) == asset([2]))
+        #expect(try asset([2]).merging(with: asset([2]), from: asset([1])) == asset([2]))
+        #expect(throws: MergeConflict()) { try asset([2]).merging(with: asset([3]), from: asset([1])) }
     }
 
     @Test func aMergeableValueMergesTheBytesOfAllThreeFiles() throws {

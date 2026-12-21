@@ -18,10 +18,11 @@ import Versioning
 public struct JSONBDecoder {
     public init() {}
 
-    var assets: URL?
+    /// The folder a database copies its `@Asset` files into, which a decoded asset's name is resolved against.
+    var assetsDirectory: URL?
 
-    init(assets: URL?) {
-        self.assets = assets
+    init(assetsDirectory: URL?) {
+        self.assetsDirectory = assetsDirectory
     }
 
     public func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
@@ -32,7 +33,7 @@ public struct JSONBDecoder {
     /// The bytes must stay valid until it returns.
     func decode<T: Decodable>(_ type: T.Type, from bytes: UnsafeRawBufferPointer) throws -> T {
         let decoding: JSONBDecoding = JSONBDecoding(bytes: bytes.assumingMemoryBound(to: UInt8.self))
-        decoding.assets = assets
+        decoding.assetsDirectory = assetsDirectory
         let root: JSONBElement = try decoding.element(at: 0, end: decoding.bytes.count, codingPath: [])
         guard root.payload.upperBound == decoding.bytes.count else {
             throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "The JSONB has \(decoding.bytes.count - root.payload.upperBound) bytes after its top-level value."))
@@ -57,7 +58,7 @@ public struct JSONBDecoder {
     func decode<T: Decodable>(_ type: T.Type, checking bytes: UnsafeRawBufferPointer) throws -> (value: T, readsEveryKey: Bool) {
         let decoding: JSONBDecoding = JSONBDecoding(bytes: bytes.assumingMemoryBound(to: UInt8.self))
         decoding.counts = true
-        decoding.assets = assets
+        decoding.assetsDirectory = assetsDirectory
         let root: JSONBElement = try decoding.element(at: 0, end: decoding.bytes.count, codingPath: [])
         guard root.payload.upperBound == decoding.bytes.count else {
             throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "The JSONB has \(decoding.bytes.count - root.payload.upperBound) bytes after its top-level value."))
@@ -79,7 +80,8 @@ final class JSONBDecoding: Decoder, SingleValueDecodingContainer {
     /// The element the current `init(from:)` decodes.
     var element: JSONBElement
     var codingPath: [any CodingKey]
-    var assets: URL?
+    /// The folder an ``Asset`` read here resolves its file's name against: see ``JSONBDecoder/assetsDirectory``.
+    var assetsDirectory: URL?
     let userInfo: [CodingUserInfoKey: Any] = [:]
 
     /// Whether keyed containers count their entries and the keys read, for `decode(_:checking:)`.

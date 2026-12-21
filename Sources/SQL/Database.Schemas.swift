@@ -10,11 +10,14 @@ extension Database {
     /// follows them at no extra cost.
     typealias Schema = (id: JSONSchema.ID, table: String, schema: JSONSchema, assets: Assets?, type: any (Codable & SendableMetatype).Type, merge: DefaultMerge<JSONRepresentation>)
 
-    /// The schema of `type`, inferred from the type alone: no database is involved, and nothing is kept.
+    /// The schema of `type`, inferred from the type alone, and nothing is kept. `directory` is the folder its
+    /// `@Asset` files are copied into, a connection's ``Connection/assetsDirectory``; without one, they stay where
+    /// they are.
     ///
     ///     let schema: Database.Schema = try Database.schema(for: Person.self)
     ///
-    /// - Throws: `DecodingError` when the type has no schema, such as an enum with associated values.
+    /// - Throws: `DecodingError` when the type has no schema, such as an enum with associated values, or an `@Asset`
+    ///   is nested inside another value.
     static func schema<T: Codable & SendableMetatype>(for type: T.Type, directory: URL? = nil) throws -> Schema {
         let schema: JSONSchema = try JSONSchema(for: type)
         let table: String = tableName(for: type)
@@ -56,7 +59,7 @@ extension Database.Connection {
         let key: ObjectIdentifier = ObjectIdentifier(type)
         if let kept: Database.Schema = schemas[key] { return kept }
         do {
-            return try Database.schema(for: type, directory: assets)
+            return try Database.schema(for: type, directory: assetsDirectory)
         } catch {
             preconditionFailure("""
                 \(type) cannot be stored: \(error)
