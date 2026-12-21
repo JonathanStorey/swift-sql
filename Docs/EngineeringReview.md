@@ -368,6 +368,14 @@ A failed schema inspection or DDL attempt used to mark the request settled. At c
 
 [Failure injection](../Tests/SQLTests/IndexRecoveryTests.swift) covers denied schema reads, initial creation, replacement creation, deletion and a rejected commit. Each case checks the fetch result, previous index names, transaction state and eventual creation. Both SQLite versions passed 362 debug tests with nine known issues. All 19 focused strict tests passed. Persistent failures can incur repeated work on matching fetches.
 
+### Automatic indexes under writer contention · [#60](https://github.com/JonathanStorey/swift-sql/pull/60)
+
+Another database instance can hold the WAL writer lock while this instance’s mutex is free. Before the fix, both initial creation and replacement delayed the second fetch by 5.01 seconds. Automatic index work now disables SQLite busy waiting under the writer mutex and restores the normal save timeout on exit. The next matching fetch retries. Building an index on an uncontended file is still synchronous.
+
+[File-backed regression cases](../Tests/SQLTests/IndexRecoveryTests.swift) hold a second writer inside an uncommitted deletion. They require the fetch to see the previously committed ID, skip the blocked build, preserve the save timeout, and build the index after the deletion commits. The five #59 fault cases also now require a nonempty match. [Same-instance contention](../Tests/SQLTests/ListFetchTests.swift) remains covered separately.
+
+Both SQLite versions passed 363 debug tests with nine known issues. All 29 focused strict tests passed. Three isolated runs of the two new cases took 18–24 ms per run including setup.
+
 ### Reproduced failures
 
 | ID | Observation | Test | Status | Resolution PR |

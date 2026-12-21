@@ -15,8 +15,9 @@ import CSQLite
     func fetchRetriesFailedIndexWork(_ fault: Fault) throws {
         let db = try PredicateTests.database()
         let context = db.mainContext
-        let predicate = #Predicate<Item> { $0.rank == 1 }
-        let expected = PredicateTests.items.filter { $0.rank == 1 }.count
+        let predicate = #Predicate<Item> { $0.rank == 3 }
+        let expected = PredicateTests.items.filter { $0.rank == 3 }.count
+        try #require(expected == 1)
         let full = fault == .replace || fault == .drop || fault == .commit
         func names() throws -> [String] {
             try db.connection.withLock { c in
@@ -68,5 +69,58 @@ import CSQLite
         let recovered = try names()
         #expect(recovered.count == (full ? Database.indexesPerTable : 1))
         #expect(recovered.contains { $0.contains("rank") })
+    }
+}
+
+extension IndexRecoveryTests {
+    @Test(arguments: [false, true])
+    func externalWriterDoesNotDelayFetch(replacing: Bool) throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("store.sqlite")
+        let db = try Database(at: file)
+        let context = db.mainContext
+        for item in PredicateTests.items { context.insert(item) }
+        try context.save()
+        let peer = try Database(at: file)
+        if replacing {
+            db.connection.withLock { c in
+                for i in 0..<Database.indexesPerTable {
+                    let sql = #"CREATE INDEX "Item(old\#(i))" ON Item(id)"#
+                    #expect(sqlite3_exec(c.handle, sql, nil, nil, nil) == SQLITE_OK)
+                }
+            }
+        }
+        func scalar(_ sql: String) throws -> Int {
+            try db.connection.withLock { c in
+                let statement = try c.statement(sql)
+                defer { sqlite3_reset(statement) }
+                try #require(sqlite3_step(statement) == SQLITE_ROW)
+                return Int(sqlite3_column_int(statement, 0))
+            }
+        }
+        let indexCount = "SELECT count(*) FROM sqlite_schema WHERE type='index' AND name LIKE 'Item(%rank%'"
+        let timeout = try scalar("PRAGMA busy_timeout")
+        try #require(timeout == 5_000)
+        let predicate = #Predicate<Item> { $0.rank == 3 }
+        let expected = PredicateTests.items.filter { $0.rank == 3 }.map(\.id).sorted()
+        try #require(expected == [1])
+        #expect(try context.fetchCount(Item.self, where: predicate) == expected.count)
+        // The second request attempts DDL. Hold the other writer until the
+        // fetch returns, so a busy wait would consume the entire save timeout.
+        try peer.transaction { writer in
+            try #require(sqlite3_exec(writer.handle, "DELETE FROM Item", nil, nil, nil) == SQLITE_OK)
+            let start = ContinuousClock.now
+            let ids = try context.fetch(Item.self, where: predicate).map(\.id).sorted()
+            let elapsed = start.duration(to: .now)
+            #expect(elapsed < .seconds(2))
+            #expect(ids == expected)
+            #expect(try scalar(indexCount) == 0)
+            #expect(try scalar("PRAGMA busy_timeout") == timeout)
+        }
+        #expect(try context.fetchCount(Item.self, where: predicate) == 0)
+        #expect(try scalar(indexCount) == 1)
+        #expect(try scalar("PRAGMA busy_timeout") == timeout)
     }
 }

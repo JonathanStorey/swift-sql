@@ -18,6 +18,8 @@ import Versioning
 ///     let database: Database = try Database(at: URL.documentsDirectory.appending(path: "Store.sqlite"))
 ///     let scratch: Database = try Database()   // in memory
 public final class Database: Sendable {
+    static let busyTimeoutMilliseconds: Int32 = 5_000
+
     /// An open SQLite connection, nil once closed, the statements compiled on it, keyed by their SQL, and the types
     /// registered on it.
     ///
@@ -108,7 +110,7 @@ public final class Database: Sendable {
         var tuned: Int32 = sqlite3_exec(handle, "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL", nil, nil, nil)
         // A lock another connection holds is waited for rather than failed: a context's read of a container in memory
         // while a transaction writes it, or a write while another process writes the file.
-        if tuned == SQLITE_OK { tuned = sqlite3_busy_timeout(handle, 5_000) }
+        if tuned == SQLITE_OK { tuned = sqlite3_busy_timeout(handle, Self.busyTimeoutMilliseconds) }
         // The collations and functions predicates and sorts call, on every connection, so a context's own queries
         // find them too.
         if tuned == SQLITE_OK { tuned = PredicateSQL.register(on: handle) }

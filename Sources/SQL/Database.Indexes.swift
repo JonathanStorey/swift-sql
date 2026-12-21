@@ -78,6 +78,11 @@ extension Database {
         guard asked == false else { return }
         let settled: Bool? = connection.withLockIfAvailable { (connection: inout Connection) -> Bool in
             guard let handle: OpaquePointer = connection.handle else { return true }
+            // The mutex covers only this instance. A different connection may
+            // hold the WAL writer lock. Skip optional DDL instead of waiting
+            // for that writer, then restore the save timeout under the mutex.
+            guard sqlite3_busy_timeout(handle, 0) == SQLITE_OK else { return false }
+            defer { sqlite3_busy_timeout(handle, Self.busyTimeoutMilliseconds) }
             // The table's own row and its indexes' names.
             let statement: OpaquePointer
             do { statement = try connection.statement("SELECT name FROM main.sqlite_schema WHERE tbl_name = ?1") }
