@@ -107,18 +107,50 @@ import Versioning
         }
     }
 
-    @Test func aClosedDatabaseIsStillReadButNeverSaved() throws {
-        // In memory as in a file: the context reads the container's last commit through its own attachment, which
-        // outlives the container's connection, and only saving needs that connection.
-        let database: Database = try Database()
-        let note: Note = Note(id: "n1", title: "Title")
-        database.mainContext.insert(note)
-        try database.mainContext.save()
-        let context: Database.Context = Database.Context(database)
+    @Test func closingInvalidatesMainAndIndependentContexts() throws {
+        let database = try Database()
+        let main = database.mainContext
+        let editor = Database.Context(database)
+        main.insert(Note(id: "n1", title: "Saved"))
+        try main.save()
+        editor.insert(Note(id: "n2", title: "Draft"))
         try database.close()
-        #expect(try context.fetch(Note.self, id: "n1") == note)
-        #expect(try context.fetch(Note.self) == [note])
-        context.insert(Note(id: "n2", title: "Two"))
-        #expect(throws: DatabaseError.self) { try context.save() }
+        try database.close()
+        for context in [main, editor] {
+            #expect(throws: DatabaseError.self) { try context.fetch(Note.self, id: "n2") }
+            #expect(throws: DatabaseError.self) { try context.fetch(Note.self) }
+            #expect(throws: DatabaseError.self) { try context.fetch(Note.self, limit: 0) }
+            #expect(throws: DatabaseError.self) { try context.fetchCount(Note.self) }
+            #expect(throws: DatabaseError.self) { try context.fetchPending() }
+            #expect(throws: DatabaseError.self) { try context.fetchToken() }
+            #expect(throws: DatabaseError.self) { try context.save() }
+        }
+    }
+
+    @Test func readableLimitsAcrossDraftsAndTiedRows() throws {
+        let server = TestServer()
+        let phone = try TestDevice(server)
+        try phone.register()
+        for id in ["a", "b", "c"] {
+            server.write(#"{"id":"\#(id)","title":"A","body":42,"likes":0}"#, id: id)
+        }
+        for id in ["d", "e", "f"] {
+            server.write(#"{"id":"\#(id)","title":"B","body":"","likes":0}"#, id: id)
+        }
+        try phone.pull()
+        phone.draftDeletion(of: "e")
+        phone.draft(Note(id: "g", title: "B"))
+        phone.draft(Note(id: "d", title: "C"))
+        let context = phone.database.mainContext
+        let order = [SortDescriptor(\Note.title)]
+        #expect(try context.fetchCount(Note.self) == 6)
+        for limit in [0, 1, 2, 3, 6, 10, 2] {
+            let page = try context.fetch(Note.self, sortedBy: order, limit: limit)
+            #expect(page.map(\.id) == Array(["f", "g", "d"].prefix(limit)))
+            #expect(try context.fetch(Note.self, limit: limit).count == min(limit, 3))
+        }
+        let invalid = #Predicate<Note> { $0.title == "A" }
+        #expect(try context.fetchCount(Note.self, where: invalid) == 3)
+        #expect(try context.fetch(Note.self, where: invalid, sortedBy: order, limit: 1).isEmpty)
     }
 }

@@ -184,6 +184,13 @@ On Linux, three isolated release runs of `BENCHMARK=1 swift test -c release -Xsw
 
 Full debug suites passed on SQLite 3.45.3 and 3.51.3. Strict release verification passed 27 tests including the benchmark.
 
+### Readable fetch limits and context lifetime · [#46](https://github.com/JonathanStorey/swift-sql/pull/46)
+
+* **API-003** — A list limit counts successfully decoded values. `fetchCount` still counts matching SQL rows, including unreadable ones. Unsorted lists stream one cursor. Sorted pages keep SQLite’s bounded sort. If a full candidate page contains unreadable rows, the query runs once more without a limit in the same snapshot, skipping the previously decoded prefix by position. The ID breaks ties. This can require a second sort on unindexed data.
+* **API-004** — A successful `close()` invalidates every context. Subsequent throwing operations report `DatabaseError.closed`. Nonthrowing mutations require an open database. Reads already underway may finish. Attached readers live until their contexts are released. Keep the database alive while using its unowned main context.
+
+[Reading tests](../Tests/SQLTests/ReadingTests.swift) cover tied sort keys, drafts, deletions, unreadable rows, counts and closure with pending edits. Both regressions now run without expected-failure wrappers. Full debug runs on SQLite 3.45.3 and 3.51.3 passed 338 tests with 10 known issues each. All 29 focused tests passed in strict mode.
+
 ### Reproduced failures
 
 | ID | Observation | Test | Status | Resolution PR |
@@ -221,8 +228,8 @@ These cases separate agreed behavior from proposals.
 |---|---|---|---|---|
 | API-001 | First insert checks out the latest commit | `firstInsertChecksOutTheLatestCommit` | First write chosen | [#39](https://github.com/JonathanStorey/swift-sql/pull/39) |
 | API-002 | An edit drops unknown nested properties | `editingNamePreservesUnknownNestedField` | Fixed | [#42](https://github.com/JonathanStorey/swift-sql/pull/42) |
-| API-003 | Invalid rows can consume a full page | `invalidFirstRowDoesNotStarveReadablePage` | Decision needed | — |
-| API-004 | Context reads survive writer closure | `existingContextRejectsReadsAfterDatabaseClose` | Decision needed | — |
+| API-003 | Invalid rows can consume a full page | `invalidFirstRowDoesNotStarveReadablePage` | Fixed | [#46](https://github.com/JonathanStorey/swift-sql/pull/46) |
+| API-004 | Context reads survive writer closure | `existingContextRejectsReadsAfterDatabaseClose` | Fixed | [#46](https://github.com/JonathanStorey/swift-sql/pull/46) |
 
 ### Follow-up work
 
