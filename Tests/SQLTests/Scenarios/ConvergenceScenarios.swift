@@ -52,8 +52,12 @@ extension Scenarios {
     /// Many devices making random changes, then syncing until nothing changes: every device must end with what the
     /// server holds, with nothing waiting.
     @Suite struct Converging {
+        enum Operation: CaseIterable {
+            case create, retitle, rewrite, like, delete, resolve, draft, save, loseReply, forgetToken, sync
+        }
+
         /// Plays `steps` random changes and syncs on `count` devices over `ids`, then settles and checks them.
-        static func converge(seed: UInt64, devices count: Int, ids: [String], steps: Int) throws {
+        static func converge(seed: UInt64, devices count: Int, ids: [String], steps: Int, counts: inout [Operation: Int]) throws {
             var random: SeededGenerator = SeededGenerator(state: seed)
             let server: TestServer = TestServer()
             var devices: [TestDevice] = []
@@ -67,51 +71,50 @@ extension Scenarios {
                 let index: Int = Int.random(in: 0..<count, using: &random)
                 let device: TestDevice = devices[index]
                 let id: String = ids[Int.random(in: 0..<ids.count, using: &random)]
-                switch Int.random(in: 0..<10, using: &random) {
-                case 0:
+                // Equal weight for every operation. Count only executed actions, before settlement.
+                let operation = Operation.allCases.randomElement(using: &random)!
+                switch operation {
+                case .create:
                     try device.insert(Note(id: id, title: "Created at \(step)"))
                     trace.append("\(step): device \(index) creates \(id)")
-                case 1:
-                    if try device.note(id) != nil {
-                        try device.edit(note: id) { $0.title = "Titled at \(step)" }
-                        trace.append("\(step): device \(index) retitles \(id)")
-                    }
-                case 2:
-                    if try device.note(id) != nil {
-                        try device.edit(note: id) { $0.body = "Written at \(step)" }
-                        trace.append("\(step): device \(index) rewrites \(id)")
-                    }
-                case 3:
-                    if try device.note(id) != nil {
-                        try device.edit(note: id) { $0.likes.rawValue += 1 }
-                        trace.append("\(step): device \(index) likes \(id)")
-                    }
-                case 4:
+                case .retitle:
+                    guard try device.note(id) != nil else { continue }
+                    try device.edit(note: id) { $0.title = "Titled at \(step)" }
+                    trace.append("\(step): device \(index) retitles \(id)")
+                case .rewrite:
+                    guard try device.note(id) != nil else { continue }
+                    try device.edit(note: id) { $0.body = "Written at \(step)" }
+                    trace.append("\(step): device \(index) rewrites \(id)")
+                case .like:
+                    guard try device.note(id) != nil else { continue }
+                    try device.edit(note: id) { $0.likes.rawValue += 1 }
+                    trace.append("\(step): device \(index) likes \(id)")
+                case .delete:
                     try device.delete(note: id)
                     trace.append("\(step): device \(index) deletes \(id)")
-                case 5:
+                case .resolve:
                     try device.resolve()
                     trace.append("\(step): device \(index) resolves")
-                case 6:
+                case .draft:
                     // Held in the main context until a later save, while syncs land under it.
-                    if try device.note(id) != nil {
-                        try device.draftEdit(note: id) { $0.title = "Drafted at \(step)" }
-                        trace.append("\(step): device \(index) drafts \(id)")
-                    }
-                case 7:
+                    guard try device.note(id) != nil else { continue }
+                    try device.draftEdit(note: id) { $0.title = "Drafted at \(step)" }
+                    trace.append("\(step): device \(index) drafts \(id)")
+                case .save:
                     try device.save()
                     trace.append("\(step): device \(index) saves its drafts")
-                case 8:
+                case .loseReply:
                     // The server saves, but its answers are lost: the next pull brings them back.
                     _ = try device.upload()
                     trace.append("\(step): device \(index) uploads and loses the answers, server at save \(server.saves)")
-                case 9:
+                case .forgetToken:
                     try device.forgetToken()
                     trace.append("\(step): device \(index) forgets its token")
-                default:
+                case .sync:
                     try device.sync()
                     trace.append("\(step): device \(index) syncs, server at save \(server.saves)")
                 }
+                counts[operation, default: 0] += 1
                 if dumpsRows {
                     trace.append(contentsOf: try device.rows().map { (row: Database.Row) throws -> String in "    \(try TestDevice.describe(row))" })
                 }
@@ -172,18 +175,79 @@ extension Scenarios {
             }
         }
 
+        /// Each field has one writer, so concurrent edits have an unambiguous outcome.
+        /// Compute expectations from commands alone, never from a device or the server.
+        @Test(arguments: [11, 27, 83] as [UInt64])
+        func independentEditsSurviveRandomSyncs(seed: UInt64) throws {
+            var random = SeededGenerator(state: seed)
+            let server = TestServer()
+            let devices = try (0..<3).map { _ in try TestDevice(server) }
+            var published = Note(id: "n1", title: "Initial")
+            var intended = published
+            try devices[0].insert(published)
+            try devices[0].sync()
+            for device in devices { try device.pull() }
+
+            func publish(_ index: Int, step: Int) throws {
+                try devices[index].sync()
+                switch index {
+                case 0: published.title = intended.title
+                case 1: published.body = intended.body
+                default: published.likes = intended.likes
+                }
+                let actual = try server.note("n1")
+                #expect(actual == published, "Seed \(seed), step \(step), writer \(index)")
+                #expect(try devices[index].note("n1") == published)
+            }
+
+            for step in 0..<90 {
+                let index = Int.random(in: 0..<3, using: &random)
+                let device = devices[index]
+                switch Int.random(in: 0..<4, using: &random) {
+                case 0: try publish(index, step: step)
+                case 1: try device.pull()
+                default:
+                    switch index {
+                    case 0:
+                        try device.edit(note: "n1") { $0.title = "Title \(step)" }
+                        intended.title = "Title \(step)"
+                    case 1:
+                        try device.edit(note: "n1") { $0.body = "Body \(step)" }
+                        intended.body = "Body \(step)"
+                    default:
+                        try device.edit(note: "n1") { $0.likes.rawValue += 1 }
+                        intended.likes.rawValue += 1
+                    }
+                }
+            }
+            for index in devices.indices { try publish(index, step: 90 + index) }
+            for device in devices {
+                try device.pull()
+                #expect(try device.note("n1") == intended)
+                #expect(try device.pending().isEmpty)
+            }
+        }
+
         @Test func threeDevicesMakingRandomChangesToFiveNotesConverge() throws {
             try Scenarios.play(iterations: 3) {
+                var counts: [Operation: Int] = [:]
                 for seed: UInt64 in 1...10 {
-                    try Converging.converge(seed: seed, devices: 3, ids: ["n0", "n1", "n2", "n3", "n4"], steps: 200)
+                    try Converging.converge(seed: seed, devices: 3, ids: ["n0", "n1", "n2", "n3", "n4"], steps: 200, counts: &counts)
+                }
+                for operation in Operation.allCases {
+                    #expect(counts[operation, default: 0] > 0, "Never executed \(operation) before settlement")
                 }
             }
         }
 
         @Test func twoDevicesFightingOverOneNoteConverge() throws {
             try Scenarios.play(iterations: 3) {
+                var counts: [Operation: Int] = [:]
                 for seed: UInt64 in 100...109 {
-                    try Converging.converge(seed: seed, devices: 2, ids: ["n0"], steps: 100)
+                    try Converging.converge(seed: seed, devices: 2, ids: ["n0"], steps: 100, counts: &counts)
+                }
+                for operation in Operation.allCases {
+                    #expect(counts[operation, default: 0] > 0, "Never executed \(operation) before settlement")
                 }
             }
         }

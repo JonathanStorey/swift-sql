@@ -199,6 +199,14 @@ Lists read the key alongside each document and skip mismatches without consuming
 
 [Regression tests](../Tests/SQLTests/ReviewRegressions.swift) cover registration timing, recovery, local edits, computed IDs and custom coding keys. Both SQLite 3.45.3 and 3.51.3 passed the 341-test debug suite with 10 known issues. All 35 focused tests passed in strict mode.
 
+### Randomized sync coverage · [#48](https://github.com/JonathanStorey/swift-sql/pull/48)
+
+[Convergence scenarios](../Tests/SQLTests/Scenarios/ConvergenceScenarios.swift) now draw uniformly from 11 named operations. Each suite verifies all operations ran across its ten seeds before settlement. Together they attempt 3,000 random steps.
+
+Three additional seeds run 90 steps each with separate writers for title, body and likes. The test derives expected values from commands, checks the server and syncing device after each sync, then checks every device after final pulls. This catches agreement on a wrong result. Competing changes to the same field and lost acknowledgements remain separate provider regressions.
+
+All three convergence tests passed in strict mode. Full debug runs on SQLite 3.45.3 and 3.51.3 passed 342 tests with 10 known issues each.
+
 ### Reproduced failures
 
 | ID | Observation | Test | Status | Resolution PR |
@@ -243,7 +251,7 @@ These cases separate agreed behavior from proposals.
 
 | ID | Work item | Status | Resolution PR |
 |---|---|---|---|
-| TEST-001 | Make random full sync reachable and check preservation of intent | Confirmed by inspection | — |
+| TEST-001 | Make random full sync reachable and check preservation of intent | Fixed | [#48](https://github.com/JonathanStorey/swift-sql/pull/48) |
 | PERF-001 | Compare separate merge and upload indexes on real file workloads | Synthetic trial complete | — |
 | PERF-002 | Measure writer lock duration and peak memory with bounded batches | Proposed | — |
 | PERF-003 | Evaluate smaller draft tables and avoid unnecessary indexes | Proposed | — |
@@ -455,7 +463,7 @@ This is the first optimization I would try in the package. The last row shows an
 
 The tests already cover many meaningful paths. SQLite validates codec output, predicate expectations use Swift evaluation, list tests compare against point reads, and scenarios cover relaunch, rollback and a real file under concurrent work. Keep those fixtures. A point-read implementation shared by both sides of an assertion can still make the same mistake twice.
 
-**Fix the random exercise first.** [ConvergenceScenarios L67–114](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Tests/SQLTests/Scenarios/ConvergenceScenarios.swift#L67-L114) draws `0..<10`, handles 0 through 9, and places `sync()` in `default`. Full sync occurs only during settlement. In the scratch variant both suites still passed. Use a named operation enum, explicit weights, deterministic seeds and coverage counters for each operation. The final comparison in [ConvergenceScenarios L149–172](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Tests/SQLTests/Scenarios/ConvergenceScenarios.swift#L149-L172) checks agreement with the server. A second oracle should track accepted operations and expected user intent independently, so convergence to an incorrect count fails.
+**Original random exercise finding, addressed in #48.** [ConvergenceScenarios L67–114](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Tests/SQLTests/Scenarios/ConvergenceScenarios.swift#L67-L114) draws `0..<10`, handles 0 through 9, and places `sync()` in `default`. Full sync occurs only during settlement. In the scratch variant both suites still passed. Use a named operation enum, explicit weights, deterministic seeds and coverage counters for each operation. The final comparison in [ConvergenceScenarios L149–172](https://github.com/JonathanStorey/swift-sql/blob/7e79099a7d789fe42aece76cb7509a77967b0ba4/Tests/SQLTests/Scenarios/ConvergenceScenarios.swift#L149-L172) checks agreement with the server. A second oracle should track accepted operations and expected user intent independently, so convergence to an incorrect count fails.
 
 **Add these gates before release.**
 
