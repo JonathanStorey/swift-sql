@@ -154,14 +154,30 @@ Nested preservation took 74% less time. The 1,000-element case took 53% less tim
 
 **Verification.** Both full Linux debug suites (SQLite 3.45.3 and 3.51.3) passed with 327 tests discovered, 13 opt-in benchmarks skipped and 17 known issues. Strict mode passed all 35 focused debug tests and all 37 focused release tests including two benchmarks.
 
+### Exact integer conversion and encoder ordering · [#44](https://github.com/JonathanStorey/swift-sql/pull/44)
+
+JSON-001 and JSON-002 now run without known-issue wrappers. **15 known assertions remain.**
+
+The integer decoder retains its direct digit loop for ordinary integers. Decimal and exponent tokens shift the decimal point using digits. Reject nonzero discarded digits, bound exponent arithmetic before allocating padding and check the destination integer's range. JSON5 hexadecimal integers use radix 16. This keeps `9007199254740993.0` exact even though the nearest `Double` differs.
+
+Swift's nested container factories cannot throw. The encoder records the first failed preparation and reports it as an `EncodingError` before returning data, even when the caller leaves the invalid child empty. Finish each child before starting a sibling. A super encoder must write its value before the parent resumes.
+
+[JSONBIntegrityTests.swift](../Tests/SQLTests/JSONBIntegrityTests.swift) uses SQLite's `jsonb(?)` as the input for numeric boundary cases, including 128-bit integers. Compare re-encoded integers byte for byte with SQLite's canonical integer blobs. Container headers may differ in width, so require strict `json_valid(?, 8)` and compare SQLite's `json(?)` output against its own JSONB for the expected document. Interleaved writes must throw.
+
+The first version of #44 slowed ordinary Int64 array encoding from 86 to 107 ns per element. Changing the digit loop or forcing inlining did little. Built-in integer arrays now open one container and write each scalar directly. Custom Encodable types still follow the checked container path. SQLite comparisons cover all twelve built-in integer types, empty and nested arrays, and decimal widths through 128 bits.
+
+Final paired Linux release measurements against #43 used 20 samples per revision, alternating runs of 100 arrays of 10,000 Int64 values. Median encoding fell from 80.7 to 26.2 ns per integer (67% less time). Decoding measured 94.7 and 93.8 ns respectively. Run `BENCHMARK=1 swift test -c release -Xswiftc -enable-testing --filter Benchmarks.integerArray` for the repository's best-of-five benchmark.
+
+Both full debug runs passed on SQLite 3.45.3 and 3.51.3 with 15 known issues. All 39 focused strict debug tests and 41 focused release tests including two benchmarks passed.
+
 ### Reproduced failures
 
 | ID | Observation | Test | Status | Resolution PR |
 |---|---|---|---|---|
 | CTX-001 | Counting changes how a held edit saves | `countingDoesNotChangeWhatAHeldEditSaves` | Fixed | [#39](https://github.com/JonathanStorey/swift-sql/pull/39) |
 | CTX-002 | Unchanged draft restores a deleted row | `untouchedDraftDoesNotRestoreDeletedRow` | Fixed | [#39](https://github.com/JonathanStorey/swift-sql/pull/39) |
-| JSON-001 | Integral decimal token loses precision | `wideIntegralFloatingTokenIsExact` | Reproduced | — |
-| JSON-002 | Interleaved container writes produce invalid JSONB | `outOfOrderContainerMustThrowOrYieldValidJSONB` | Reproduced | — |
+| JSON-001 | Integral decimal token loses precision | `wideIntegralFloatingTokenIsExact` | Fixed | [#44](https://github.com/JonathanStorey/swift-sql/pull/44) |
+| JSON-002 | Interleaved container writes produce invalid JSONB | `outOfOrderContainerThrows` | Fixed | [#44](https://github.com/JonathanStorey/swift-sql/pull/44) |
 | MERGE-001 | Reordered keys create a spurious upload | `reorderedServerFieldsDoNotInventLocalChanges` | Fixed | [#42](https://github.com/JonathanStorey/swift-sql/pull/42) |
 | MERGE-002 | A new unknown field disappears on the second save | `newUnknownFieldSurvivesTwoLocalSaves` | Fixed | [#42](https://github.com/JonathanStorey/swift-sql/pull/42) |
 | REG-001 | Rollback forgets prior registrations | `registrationSurvivesUnrelatedSaveFailure` | Fixed | [#40](https://github.com/JonathanStorey/swift-sql/pull/40) |

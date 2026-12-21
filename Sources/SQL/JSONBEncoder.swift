@@ -29,6 +29,10 @@ public struct JSONBEncoder {
         let encoding: JSONBEncoding = JSONBEncoding()
         // Closes every container the value opened; a value that writes nothing becomes an empty object.
         try encoding.write(value, at: [])
+        if let error = encoding.containerError { throw error }
+        if encoding.pendingSuper == encoding.bytes.count {
+            throw EncodingError.invalidValue((), .init(codingPath: [], debugDescription: "An empty super encoder has no JSON value."))
+        }
         return Data(encoding.bytes)
     }
 }
@@ -41,6 +45,10 @@ public struct JSONBEncoder {
 /// a tree and allows it, at the cost of an allocation per value).
 final class JSONBEncoding: Encoder, SingleValueEncodingContainer {
     var bytes: [UInt8] = []
+    // Nested container factories cannot throw. Retain the first failed
+    // preparation so even an unused child prevents returning malformed bytes.
+    var containerError: EncodingError?
+    var pendingSuper: Int = -1
     /// The header offsets of the arrays and objects still open, innermost last.
     var open: [Int] = []
     /// The container opened by the value being encoded, so asking for it again (as superclass encoding does)
@@ -99,8 +107,11 @@ final class JSONBEncoding: Encoder, SingleValueEncodingContainer {
     /// Makes the container at `depth` (with header at `start`) the innermost again, closing any nested container
     /// written before it, or throws if it was already closed.
     func prepare(depth: Int, start: Int, codingPath: [any CodingKey]) throws {
-        guard depth < open.count, open[depth] == start else {
-            throw EncodingError.invalidValue((), .init(codingPath: codingPath, debugDescription: "A container was written to after a later sibling or its parent; JSONB is written in order."))
+        guard depth < open.count, open[depth] == start, pendingSuper != bytes.count else {
+            if let containerError { throw containerError }
+            let error = EncodingError.invalidValue((), .init(codingPath: codingPath, debugDescription: "JSONB containers must finish each child before writing a sibling or parent."))
+            containerError = error
+            throw error
         }
         close(downTo: depth + 1)
     }
@@ -150,6 +161,14 @@ final class JSONBEncoding: Encoder, SingleValueEncodingContainer {
         }
     }
 
+    /// Built-in integers cannot open nested containers or call back into the encoder.
+    /// Write the entire array under one header without preparing a child per element.
+    private func writeIntegers<I: FixedWidthInteger>(_ values: [I]) {
+        let container = openContainer(ElementType.array)
+        for value in values { writeInteger(value) }
+        close(downTo: container.depth)
+    }
+
     /// Writes a finite number's shortest round-tripping text, such as `0.1` or `1e-05`, which is valid JSON.
     func writeFloat<F: BinaryFloatingPoint & LosslessStringConvertible>(_ value: F, at codingPath: @autoclosure () -> [any CodingKey]) throws {
         guard value.isFinite else {
@@ -182,6 +201,18 @@ final class JSONBEncoding: Encoder, SingleValueEncodingContainer {
         case ObjectIdentifier(UInt128.self): writeInteger(value as! UInt128)
         case ObjectIdentifier(Double.self): try writeFloat(value as! Double, at: codingPath())
         case ObjectIdentifier(Float.self): try writeFloat(value as! Float, at: codingPath())
+        case ObjectIdentifier([Int].self): writeIntegers(value as! [Int])
+        case ObjectIdentifier([Int8].self): writeIntegers(value as! [Int8])
+        case ObjectIdentifier([Int16].self): writeIntegers(value as! [Int16])
+        case ObjectIdentifier([Int32].self): writeIntegers(value as! [Int32])
+        case ObjectIdentifier([Int64].self): writeIntegers(value as! [Int64])
+        case ObjectIdentifier([Int128].self): writeIntegers(value as! [Int128])
+        case ObjectIdentifier([UInt].self): writeIntegers(value as! [UInt])
+        case ObjectIdentifier([UInt8].self): writeIntegers(value as! [UInt8])
+        case ObjectIdentifier([UInt16].self): writeIntegers(value as! [UInt16])
+        case ObjectIdentifier([UInt32].self): writeIntegers(value as! [UInt32])
+        case ObjectIdentifier([UInt64].self): writeIntegers(value as! [UInt64])
+        case ObjectIdentifier([UInt128].self): writeIntegers(value as! [UInt128])
         // JSONEncoder's defaults: seconds since 2001, base64, the absolute string.
         case ObjectIdentifier(Date.self): try writeFloat((value as! Date).timeIntervalSinceReferenceDate, at: codingPath())
         case ObjectIdentifier(Data.self): writeText((value as! Data).base64EncodedString())
@@ -296,7 +327,7 @@ private struct JSONBKeyedContainer<Key: CodingKey>: KeyedEncodingContainerProtoc
     }
 
     mutating func nestedContainer<NestedKey: CodingKey>(keyedBy keyType: NestedKey.Type, forKey key: Key) -> KeyedEncodingContainer<NestedKey> {
-        // Not throwing by protocol; an out-of-order write surfaces on the nested container's first use instead.
+        // prepare retains any error for the outer encode call.
         try? writeKey(key)
         let opened: (depth: Int, start: Int) = encoding.openContainer(ElementType.object)
         return KeyedEncodingContainer(JSONBKeyedContainer<NestedKey>(encoding: encoding, depth: opened.depth, start: opened.start, codingPath: codingPath + [key]))
@@ -314,12 +345,14 @@ private struct JSONBKeyedContainer<Key: CodingKey>: KeyedEncodingContainerProtoc
         try? encoding.prepare(depth: depth, start: start, codingPath: codingPath)
         encoding.writeText("super")
         encoding.levelContainer = nil
+        encoding.pendingSuper = encoding.bytes.count
         return encoding
     }
 
     mutating func superEncoder(forKey key: Key) -> any Encoder {
         try? writeKey(key)
         encoding.levelContainer = nil
+        encoding.pendingSuper = encoding.bytes.count
         return encoding
     }
 }
@@ -385,6 +418,7 @@ private struct JSONBUnkeyedContainer: UnkeyedEncodingContainer {
     mutating func superEncoder() -> any Encoder {
         try? next()
         encoding.levelContainer = nil
+        encoding.pendingSuper = encoding.bytes.count
         return encoding
     }
 }
