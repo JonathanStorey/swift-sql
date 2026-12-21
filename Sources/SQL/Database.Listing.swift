@@ -13,10 +13,9 @@ extension Database.Connection {
     ///
     ///     let values: [Note] = try drafts.snapshot { (drafts: inout Database.Connection) throws -> [Note] in … }
     ///
-    /// For a context's drafts only, whose journal is off, so nothing can roll back: the transaction commits even when
-    /// `body` throws, as every write in it is whole on its own. Not for a database's own connection, which writes in
-    /// ``Database/transaction(_:)``. The result is `sending`, as a lock's must be, so a value made in `body` can leave
-    /// the drafts' lock.
+    /// A snapshot reads the container and user drafts. Its only writes are
+    /// disposable merge results in temp. The draft store has no main journal,
+    /// so user edits must stay outside this transaction.
     mutating func snapshot<R>(_ body: (inout Database.Connection) throws -> sending R) throws -> sending R {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
         // Deferred: the container's snapshot is taken by the first statement that reads it.
@@ -24,18 +23,25 @@ extension Database.Connection {
         let begun: Int32 = sqlite3_step(begin)
         sqlite3_reset(begin)
         guard begun == SQLITE_DONE else { throw DatabaseError(code: begun, handle: handle) }
-        let result: R
         do {
-            result = try body(&self)
+            let result = try body(&self)
+            let commit = try statement("COMMIT")
+            let committed = sqlite3_step(commit)
+            sqlite3_reset(commit)
+            guard committed == SQLITE_DONE else { throw DatabaseError(code: committed, handle: handle) }
+            return result
         } catch {
-            if let commit: OpaquePointer = try? statement("COMMIT") { sqlite3_step(commit); sqlite3_reset(commit) }
+            // Swift bookkeeping does not roll back with SQLite. Never reuse a
+            // revision or overlay from a failed refresh, even if COMMIT failed.
+            checked.removeAll()
+            settled.removeAll()
+            // Some SQLite errors already ended the transaction. Otherwise
+            // release its snapshot without masking the original failure.
+            if sqlite3_get_autocommit(handle) == 0 {
+                sqlite3_exec(handle, "ROLLBACK", nil, nil, nil)
+            }
             throw error
         }
-        let commit: OpaquePointer = try statement("COMMIT")
-        let committed: Int32 = sqlite3_step(commit)
-        sqlite3_reset(commit)
-        guard committed == SQLITE_DONE else { throw DatabaseError(code: committed, handle: handle) }
-        return result
     }
 
     /// The `data_version` of `database`, `"main"` or an attached one: a number that changes whenever another
