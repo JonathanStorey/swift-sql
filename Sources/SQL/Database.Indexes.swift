@@ -63,15 +63,16 @@ extension Database {
     /// The index is named by its columns, so a fetch finds one an earlier launch built, and one whose columns start
     /// with these, which serves the same shape, as a page's index serves a lookup by its sort. A table keeps at most
     /// ``indexesPerTable`` such indexes: when it has that many, one that no fetch has asked for in this launch is
-    /// dropped to make room, and with none, nothing is built. None is built with a locale's collation, whose order
-    /// changes with the locale, while the index keeps the old one. A table not written yet is asked about again at
-    /// the next fetch.
+    /// dropped to make room, and with none, nothing is built. One sorted by a locale's collation, as
+    /// `SortDescriptor(\.title)` is by default on Apple platforms, is rebuilt when a launch's locale differs from the
+    /// one it was built under (``Database/collationVersion``). A table not written yet is asked about again at the next
+    /// fetch.
     ///
     /// The one write outside a save: an index changes no row, so no context's value moves. Built on the writer only
     /// when it is free, as a fetch must not wait on a save or a sync, and asked about again at the next fetch when it is
     /// not. A failure to build, such as on a read-only file, is not the fetch's: the fetch reads without it.
     func index(_ columns: [String], on table: String) {
-        guard !columns.isEmpty, !columns.contains(where: { (column: String) -> Bool in column.contains("COLLATE LOCALIZED") }) else { return }
+        guard !columns.isEmpty else { return }
         let name: String = "\(table)(\(columns.joined(separator: ", ")))"
         let asked = indexes.withLock { $0.ask(name) }
         // Built on the second ask only: the first only counts, and a built one needs nothing.
