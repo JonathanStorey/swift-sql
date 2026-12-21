@@ -12,7 +12,7 @@ extension Scenarios {
         /// the type was registered before it arrived or after.
         @Test(arguments: [true, false])
         func aRecordNamingAnotherIDIsQuarantinedUntilCorrected(registeredFirst: Bool) throws {
-            try Scenarios.play {
+            try Scenarios.play(variant: registeredFirst ? "registered first" : "registered later") {
                 let server: TestServer = TestServer()
                 let phone: TestDevice = try TestDevice(server)
                 if registeredFirst { try phone.register() }

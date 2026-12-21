@@ -27,6 +27,8 @@ struct Benchmarks {
         let decode = try nanoseconds(100) { total += try decoder.decode([Int64].self, from: bytes).count }
         #expect(total == 500 * (bytes.count + values.count))
         print("Int64 array, best of five, ns per integer: encode \(encode / Double(values.count)), decode \(decode / Double(values.count))")
+        Benchmark.check("Int64 array encode, per integer", nanoseconds: encode / Double(values.count))
+        Benchmark.check("Int64 array decode, per integer", nanoseconds: decode / Double(values.count))
     }
 
     @Test func person() throws {
@@ -113,6 +115,10 @@ struct Benchmarks {
               Download, saved          \(Int(saved.rounded())) ns
               Fetch pending            \(Int(pending.rounded())) ns
             """)
+        Benchmark.check("Sync Person: JSON to JSONB, per row", nanoseconds: transcode)
+        Benchmark.check("Sync Person: download received, per row", nanoseconds: received)
+        Benchmark.check("Sync Person: download saved, per row", nanoseconds: saved)
+        Benchmark.check("Sync Person: fetch pending, per row", nanoseconds: pending)
         #expect(sink > 0)
     }
 
@@ -273,6 +279,12 @@ struct Benchmarks {
               Same version           \(Int(rawSame.rounded())) / \(Int(registeredSame.rounded())) ns
               New version            \(Int(rawChanged.rounded())) / \(Int(registeredChanged.rounded())) ns
             """)
+        Benchmark.check("Register Person: launch, all settled, per row", nanoseconds: launch / Double(count))
+        Benchmark.check("Register Person: full reconcile, per row", nanoseconds: (full - writes) / Double(count))
+        Benchmark.check("Register Person: download same version, not registered", nanoseconds: rawSame)
+        Benchmark.check("Register Person: download same version, registered", nanoseconds: registeredSame)
+        Benchmark.check("Register Person: download new version, not registered", nanoseconds: rawChanged)
+        Benchmark.check("Register Person: download new version, registered", nanoseconds: registeredChanged)
     }
 
     // MARK: Scenarios
@@ -325,6 +337,9 @@ struct Benchmarks {
             "  \(steps[index].padding(toLength: 30, withPad: " ", startingAt: 0)) \((best[index] * 100).rounded() / 100) µs\(per[index])"
         }
         print("Sync Notes, \(count) notes, best of 20\n" + lines.joined(separator: "\n"))
+        for index: Int in steps.indices {
+            Benchmark.check("Sync Notes: \(steps[index])\(per[index])", nanoseconds: best[index] * 1_000)
+        }
         #expect(sink >= 0)
     }
 
@@ -421,6 +436,11 @@ struct Benchmarks {
             "  \(steps[index].padding(toLength: 34, withPad: " ", startingAt: 0)) \((best[0][index] * 100).rounded() / 100) µs, file \((best[1][index] * 100).rounded() / 100) µs"
         }
         print("Context Person, \(count) rows, best of 5, per row, memory and file\n" + lines.joined(separator: "\n") + "\n  Count bump per commit              \(Int(bump.rounded())) ns")
+        for index: Int in steps.indices {
+            Benchmark.check("Save Person: \(steps[index]), memory, per row", nanoseconds: best[0][index] * 1_000)
+            // A file's commits wait on the disk, which varies more between runners than the processor does.
+            Benchmark.check("Save Person: \(steps[index]), file, per row", nanoseconds: best[1][index] * 1_000, tolerance: 0.4)
+        }
         #expect(sink > 0)
     }
 
@@ -484,7 +504,7 @@ struct Benchmarks {
         let surname: String = "Hopper 7"
         let bySurname: Predicate<Person> = #Predicate<Person> { $0.lastName == surname }
         let translateEquality: Double = try nanoseconds(10_000) { sink &+= try PredicateSQL(bySurname, on: "document").arguments.count }
-        let translateSort: Double = try nanoseconds(10_000) { sink &+= SortDescriptor(\Person.lastName).sql(on: "document")?.utf8.count ?? 0 }
+        let translateSort: Double = nanoseconds(10_000) { sink &+= SortDescriptor(\Person.lastName).sql(on: "document")?.utf8.count ?? 0 }
         let filter: Double = try nanoseconds(5) { sink &+= try context.fetch(Person.self, where: predicate).count } / Double(count)
         let filterDrafts: Double = try nanoseconds(5) { sink &+= try drafted.fetch(Person.self, where: predicate).count } / Double(count)
         let filterSwift: Double = try nanoseconds(1) {
@@ -576,6 +596,22 @@ struct Benchmarks {
               Save one row                   \(Int(commit.rounded())) µs, with the page's index \(Int(commitIndexed.rounded())) µs
               Lookup by name                 every row \(Int(scanLookup.rounded())) µs; first fetch \(Int(firstLookup.rounded())) µs, second \(Int(secondLookup.rounded())) µs, then \(Int(indexedLookup.rounded())) µs
             """)
+        Benchmark.check("List Person: translate the predicate", nanoseconds: translate)
+        Benchmark.check("List Person: filter, per row", nanoseconds: filter)
+        Benchmark.check("List Person: filter with 50 drafts, per row", nanoseconds: filterDrafts)
+        Benchmark.check("List Person: sort all, per row", nanoseconds: sort)
+        Benchmark.check("List Person: first page of 50", nanoseconds: page * 1_000)
+        Benchmark.check("List Person: first page of 50 with 50 drafts", nanoseconds: pageDrafts * 1_000)
+        Benchmark.check("List Person: first page of 50 after a commit", nanoseconds: pageAfterCommit * 1_000, tolerance: 0.4)
+        Benchmark.check("List Person: page by name, every row", nanoseconds: scanPage * 1_000)
+        // Timed once each: a shape's second fetch builds its index, the main-thread stall an app sees.
+        Benchmark.check("List Person: page by name, second fetch building its index", nanoseconds: secondPage * 1_000, tolerance: 0.6)
+        Benchmark.check("List Person: page by name, indexed", nanoseconds: indexedPage * 1_000)
+        Benchmark.check("List Person: page by name, indexed with 50 drafts", nanoseconds: indexedPageDrafts * 1_000)
+        Benchmark.check("List Person: count older, indexed", nanoseconds: counted * 1_000)
+        Benchmark.check("List Person: lookup by name, indexed", nanoseconds: indexedLookup * 1_000)
+        Benchmark.check("List Person: save one row, file", nanoseconds: commit * 1_000, tolerance: 0.4)
+        Benchmark.check("List Person: save one row with the page's index, file", nanoseconds: commitIndexed * 1_000, tolerance: 0.4)
         #expect(sink > 0)
     }
 
@@ -596,11 +632,11 @@ struct Benchmarks {
         let uuidKey: Double = try nanoseconds(iterations) {
             if case .string(let text) = try JSONRepresentation(uuid) { sink &+= text.utf8.count }
         }
-        let intKey: Double = try nanoseconds(iterations) {
-            if case .number(let text) = try JSONRepresentation(1_042) { sink &+= text.utf8.count }
+        let intKey: Double = nanoseconds(iterations) {
+            if case .number(let text) = JSONRepresentation(1_042) { sink &+= text.utf8.count }
         }
-        let stringKey: Double = try nanoseconds(iterations) {
-            if case .string(let text) = try JSONRepresentation("record-1042") { sink &+= text.utf8.count }
+        let stringKey: Double = nanoseconds(iterations) {
+            if case .string(let text) = JSONRepresentation("record-1042") { sink &+= text.utf8.count }
         }
         let uuidFast: Double = try nanoseconds(iterations) {
             if case .string(let text) = try Database.Row.ID(id: uuid) { sink &+= text.utf8.count }
@@ -619,6 +655,10 @@ struct Benchmarks {
               Key from an Int id     \(Int(intKey.rounded())) ns, fast \(Int(intFast.rounded())) ns
               Key from a String id   \(Int(stringKey.rounded())) ns, fast \(Int(stringFast.rounded())) ns
             """)
+        Benchmark.check("Overheads: empty transaction", nanoseconds: transaction)
+        Benchmark.check("Overheads: key from a UUID id", nanoseconds: uuidFast)
+        Benchmark.check("Overheads: key from an Int id", nanoseconds: intFast)
+        Benchmark.check("Overheads: key from a String id", nanoseconds: stringFast)
         #expect(sink > 0)
     }
 
@@ -654,21 +694,14 @@ struct Benchmarks {
                 JSONDecoder                \(Int(decodeJSON.rounded())) ns  (\(ratio(decodeJSON, decodeJSONB)) JSONBDecoder)
                 SQLite json + JSONDecoder  \(Int(decodeSQLiteThenJSON.rounded())) ns  (\(ratio(decodeSQLiteThenJSON, decodeJSONB)) JSONBDecoder)
             """)
+        Benchmark.check("\(name) JSONBEncoder", nanoseconds: encodeJSONB)
+        Benchmark.check("\(name) JSONBDecoder", nanoseconds: decodeJSONB)
         #expect(sink > 0)
     }
 
     /// The best of five runs, in nanoseconds per iteration.
     private func nanoseconds(_ iterations: Int, _ body: () throws -> Void) rethrows -> Double {
-        let clock: ContinuousClock = ContinuousClock()
-        var best: Duration = .seconds(3_600)
-        for _ in 0..<5 {
-            let elapsed: Duration = try clock.measure {
-                for _ in 0..<iterations { try body() }
-            }
-            best = min(best, elapsed)
-        }
-        let components: (seconds: Int64, attoseconds: Int64) = best.components
-        return (Double(components.seconds) * 1e9 + Double(components.attoseconds) / 1e9) / Double(iterations)
+        try Benchmark.nanoseconds(iterations, body)
     }
 
     /// How many times slower `time` is than `baseline`, such as "2.4×".

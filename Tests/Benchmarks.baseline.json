@@ -1,0 +1,862 @@
+{
+  "Everything JSONBDecoder" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 2.0325838658884767
+  },
+  "Everything JSONBEncoder" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 1.6643064767869493
+  },
+  "Int64 array decode, per integer" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 0.016879223875159954
+  },
+  "Int64 array encode, per integer" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 0.005759074299347114
+  },
+  "List Person: count older, indexed" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 251.9794363166649
+  },
+  "List Person: filter with 50 drafts, per row" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 0.12687855447647856
+  },
+  "List Person: filter, per row" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 0.12142713031755865
+  },
+  "List Person: first page of 50" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 648.8947861533683
+  },
+  "List Person: first page of 50 after a commit" : {
+    "tolerance" : 0.4,
+    "unit" : "ratio",
+    "value" : 1014.4648713000665
+  },
+  "List Person: first page of 50 with 50 drafts" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 1088.3308082014482
+  },
+  "List Person: lookup by name, indexed" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 4.797815351277233
+  },
+  "List Person: page by name, every row" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 610.7977099972842
+  },
+  "List Person: page by name, indexed" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 40.46927044984486
+  },
+  "List Person: page by name, indexed with 50 drafts" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 53.673112643642995
+  },
+  "List Person: page by name, second fetch building its index" : {
+    "tolerance" : 0.6,
+    "unit" : "ratio",
+    "value" : 4661.334929906837
+  },
+  "List Person: save one row with the page's index, file" : {
+    "tolerance" : 0.4,
+    "unit" : "ratio",
+    "value" : 10.838114006449178
+  },
+  "List Person: save one row, file" : {
+    "tolerance" : 0.4,
+    "unit" : "ratio",
+    "value" : 5.801336551113127
+  },
+  "List Person: sort all, per row" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 0.7828777298749661
+  },
+  "List Person: translate the predicate" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 2.813270139113661
+  },
+  "Merge: array-10, per document" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 11.160126716153066
+  },
+  "Merge: array-100, per document" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 88.69448090756951
+  },
+  "Merge: array-1000, per document" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 882.9633925597212
+  },
+  "Merge: edit, per document" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 0.2514579666052665
+  },
+  "Merge: nested, per document" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 1.8782606735314553
+  },
+  "Merge: reinsert, per document" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 0.3547274643983669
+  },
+  "Merge: resolve a mixed-schema server merge" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 2.0706585507604003
+  },
+  "Merge: unknown, per document" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 0.8147872528911716
+  },
+  "Order JSONBDecoder" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 1.514265570898327
+  },
+  "Order JSONBEncoder" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 1.5537077552122827
+  },
+  "Overheads: empty transaction" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 0.04206868567617853
+  },
+  "Overheads: key from a String id" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 0.026784177400986573
+  },
+  "Overheads: key from a UUID id" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 0.021412710778181458
+  },
+  "Overheads: key from an Int id" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 0.045464362068753636
+  },
+  "Person JSONBDecoder" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 0.3900180814960544
+  },
+  "Person JSONBEncoder" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 0.43291589984233114
+  },
+  "Profile JSONBDecoder" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 4.539348827952765
+  },
+  "Profile JSONBEncoder" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 5.6619284227114175
+  },
+  "Register Person: download new version, not registered" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 3.289971707834211
+  },
+  "Register Person: download new version, registered" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 3.7113384823995355
+  },
+  "Register Person: download same version, not registered" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 3.367675669543141
+  },
+  "Register Person: download same version, registered" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 3.4336986649545254
+  },
+  "Register Person: full reconcile, per row" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 2.309667790795265
+  },
+  "Register Person: launch, all settled, per row" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 0.01700394220887892
+  },
+  "Save Person: Changes nothing, one per save, file, per row" : {
+    "tolerance" : 0.4,
+    "unit" : "ratio",
+    "value" : 3.5156684460599354
+  },
+  "Save Person: Changes nothing, one per save, memory, per row" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 2.9712975681010407
+  },
+  "Save Person: Fetch from the container, file, per row" : {
+    "tolerance" : 0.4,
+    "unit" : "ratio",
+    "value" : 1.2331731686778062
+  },
+  "Save Person: Fetch from the container, memory, per row" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 1.314645499073137
+  },
+  "Save Person: Fetch through a draft, file, per row" : {
+    "tolerance" : 0.4,
+    "unit" : "ratio",
+    "value" : 1.0739537420688465
+  },
+  "Save Person: Fetch through a draft, memory, per row" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 1.0932832902544423
+  },
+  "Save Person: Insert again, draft kept, file, per row" : {
+    "tolerance" : 0.4,
+    "unit" : "ratio",
+    "value" : 0.9395956604083925
+  },
+  "Save Person: Insert again, draft kept, memory, per row" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 0.9930987234058484
+  },
+  "Save Person: Insert and save, one per save, file, per row" : {
+    "tolerance" : 0.4,
+    "unit" : "ratio",
+    "value" : 9.326047983311343
+  },
+  "Save Person: Insert and save, one per save, memory, per row" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 4.814782064542729
+  },
+  "Save Person: Insert, first touch over stored, file, per row" : {
+    "tolerance" : 0.4,
+    "unit" : "ratio",
+    "value" : 1.9272073492731876
+  },
+  "Save Person: Insert, first touch over stored, memory, per row" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 1.8876682683132218
+  },
+  "Save Person: Insert, first touch, none stored, file, per row" : {
+    "tolerance" : 0.4,
+    "unit" : "ratio",
+    "value" : 1.6418874536131132
+  },
+  "Save Person: Insert, first touch, none stored, memory, per row" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 1.6175681384783627
+  },
+  "Save Person: Save edits, all in one save, file, per row" : {
+    "tolerance" : 0.4,
+    "unit" : "ratio",
+    "value" : 1.3686637345512347
+  },
+  "Save Person: Save edits, all in one save, memory, per row" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 1.3849500620445088
+  },
+  "Save Person: Save new, all in one save, file, per row" : {
+    "tolerance" : 0.4,
+    "unit" : "ratio",
+    "value" : 0.9143090743522478
+  },
+  "Save Person: Save new, all in one save, memory, per row" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 0.9160574460450419
+  },
+  "Save memory: peak growth saving 250 MB of drafts" : {
+    "tolerance" : 2,
+    "unit" : "bytes",
+    "value" : 2678784
+  },
+  "Scenario aDeletionAgainstAnEditThatSyncedFirstCanBeTakenBack" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 324.3845688804292
+  },
+  "Scenario aDeletionAgainstAnEditThatSyncedFirstWaitsForTheAppToConfirmIt" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 296.67584076256423
+  },
+  "Scenario aDeletionDuringAnUploadIsSentNext" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 255.65611756897985
+  },
+  "Scenario aDeletionDuringTheFirstUploadStaysDeleted" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 318.1242319978503
+  },
+  "Scenario aDeletionReachesTheOtherDevice" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 326.4906461120156
+  },
+  "Scenario aDeviceThatSyncsWithNothingNewSendsNothing" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 241.46981085447356
+  },
+  "Scenario aDeviceThatWasAwayCatchesUpOnManyVersions" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 365.8214854383355
+  },
+  "Scenario aDownloadByTheExtensionCannotStrandTheAppsMerge" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 630.711783038992
+  },
+  "Scenario aDownloadReadBeforeItsSaveIsStillADownload" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 249.86741217861479
+  },
+  "Scenario aDraftMadeDuringASyncKeepsTheSyncsChangesOnSave" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 2844.6580096120933
+  },
+  "Scenario aDraftReachesTheServerOnlyAfterSaving" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 243.03944309920044
+  },
+  "Scenario aDraftShowsBothChangesOnlyAfterSave" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 313.4887439725147
+  },
+  "Scenario aDraftedDeletionOfANoteEditedElsewhereFailsToSave" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 330.13116436357774
+  },
+  "Scenario aDraftedEditKeepsAChangeThatArrivedBeforeSaving" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 308.44826061327126
+  },
+  "Scenario aDraftedEditOfANoteDeletedElsewhereIsRestoredOnSave" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 297.6008664826135
+  },
+  "Scenario aFieldAddedWhileADraftWasHeldSurvivesTwoSaves" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 233.9854543601931
+  },
+  "Scenario aFieldOnlyTheNewerAppKnowsSurvivesRandomSyncs [seed 31]" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 2136.8446443927737
+  },
+  "Scenario aFieldOnlyTheNewerAppKnowsSurvivesRandomSyncs [seed 3]" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 2600.5482139207998
+  },
+  "Scenario aFieldOnlyTheNewerAppKnowsSurvivesRandomSyncs [seed 59]" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 2161.977210128311
+  },
+  "Scenario aLateAnswerDoesNotUndoANewerPull" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 377.24761513526886
+  },
+  "Scenario aLaunchWithNothingChangedFindsEveryNoteSettled" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 556.6277852786632
+  },
+  "Scenario aLikeAfterALostAnswerAndARelaunchCountsOnce" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 846.998046714325
+  },
+  "Scenario aLikeAfterALostAnswerCountsOnce" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 334.15499462815717
+  },
+  "Scenario aListShowsDraftsOverTheLatestSync" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 598.3381890647554
+  },
+  "Scenario aMergeThatArrivedBeforeTheTypeWasRegisteredSettlesAtLaunch" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 418.44280026100495
+  },
+  "Scenario aNewerVersionsChangeToAFieldThisVersionLacksMergesWithAnEditHere" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 171.2019075264551
+  },
+  "Scenario aNewerVersionsFieldIsKeptWhenThisVersionEditsTheNote" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 155.09285006708288
+  },
+  "Scenario aNoteCreatedAndDeletedBeforeSyncingNeverReachesTheServer" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 161.60728911361323
+  },
+  "Scenario aNoteCreatedAndDeletedElsewhereBeforeThisDeviceSyncedNeverAppears" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 58.82761211897304
+  },
+  "Scenario aNoteCreatedOnBothDevicesWithOneIDKeepsTheLastToSync" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 319.7482784579721
+  },
+  "Scenario aNoteCreatedOnOneDeviceReachesTheOther" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 242.57689835584645
+  },
+  "Scenario aNoteDeletedAndCreatedAgainReachesTheOtherDevice" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 374.75864568783453
+  },
+  "Scenario aNoteDraftedAndDeletedBeforeSavingNeverReachesTheServer" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 110.3595187463847
+  },
+  "Scenario aNoteFromAnotherDeviceArrivesBeforeTheAppEverUsesItsType" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 129.96209105354112
+  },
+  "Scenario aNoteThisVersionCannotReadIsLeftAloneUntilItCan" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 134.12072137759628
+  },
+  "Scenario aPageWithARecordThatIsNotJSONRollsBackWhole" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 140.7101261022208
+  },
+  "Scenario aReadDuringASyncSeesOnlyWhatWasCommitted" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 1173.507596983691
+  },
+  "Scenario aRecordNamingAnotherIDIsNeverReadUnderTheWrongID" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 166.05262761975106
+  },
+  "Scenario aRecordNamingAnotherIDIsQuarantinedUntilCorrected [registered first]" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 292.55568033229343
+  },
+  "Scenario aRecordNamingAnotherIDIsQuarantinedUntilCorrected [registered later]" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 269.91064132353813
+  },
+  "Scenario aRecordNamingAnotherIDNeverMergesIntoAnEditHere" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 200.54140948693114
+  },
+  "Scenario aRefusalOfAnOldEditDoesNotBlockTheCorrectedOne" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 468.6404240961051
+  },
+  "Scenario aRefusedNoteWaitsUntilTheAppChangesIt" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 161.1233905104385
+  },
+  "Scenario aRelaunchFromTheFileKeepsWhatWasSavedAndDropsDrafts" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 877.1194634141951
+  },
+  "Scenario aRepeatedAnswerKeepsALaterEdit" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 249.76985981863237
+  },
+  "Scenario aSecondTypeSyncsBesideNotes" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 840.369162457154
+  },
+  "Scenario aServersOwnSpellingOfTheJSONSettles" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 144.5743882743211
+  },
+  "Scenario aServersReorderedFieldsAreNotAnEditHere" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 118.08467939934067
+  },
+  "Scenario aStaleUploadMeetsAConflictAndMergesOnTheNextSync" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 308.0374492287041
+  },
+  "Scenario aThousandNotesReachASecondDeviceOnFiles" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 8005.346657199532
+  },
+  "Scenario aValueHeldBeforeADownloadSavesOnlyItsOwnChanges" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 521.4985417196187
+  },
+  "Scenario anAnswerConfirmsOnlyWhatWasSent" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 247.7225010519008
+  },
+  "Scenario anAnswerLostBeforeARelaunchSettlesWithoutResending" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 715.8089204175162
+  },
+  "Scenario anEditAgainstADeletionThatSyncedFirstCanBeLetGo" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 297.8694835322438
+  },
+  "Scenario anEditAgainstADeletionThatSyncedFirstWaitsForTheAppToRestoreIt" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 329.30984714301627
+  },
+  "Scenario anEditDuringAnUploadIsSentNext" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 371.76078110702844
+  },
+  "Scenario anEditMadeWhileAnotherDeviceSyncedTwiceMergesFromTheFirstBase" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 439.5459348937766
+  },
+  "Scenario anEditReachesTheOtherDevice" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 262.64661989050137
+  },
+  "Scenario anExtensionsSaveAndTheAppsSaveBothLand" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 604.739450262986
+  },
+  "Scenario anUndoDuringAnUploadIsSentNext" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 389.9864877786051
+  },
+  "Scenario anUnreadableRecordDoesNotStarveAPage" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 187.7437413273608
+  },
+  "Scenario anUploadWhoseAnswerWasLostSettlesOnTheNextPull" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 378.5209874838337
+  },
+  "Scenario answersArrivingInReverseKeepTheLastAcceptedVersion" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 392.28547509432076
+  },
+  "Scenario bothDevicesDeletingTheSameNoteSendOneDeletion" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 380.337665048953
+  },
+  "Scenario conflictingEditsKeepTheEditOfTheDeviceThatSyncsLast" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 346.5888155472679
+  },
+  "Scenario editsToDifferentFieldsOnTwoDevicesBothSurvive" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 309.38279553629405
+  },
+  "Scenario equalLikesOnTwoDevicesBothCount" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 379.20736648382575
+  },
+  "Scenario itsOwnUploadComingBackChangesNothing" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 235.8422278688927
+  },
+  "Scenario likesAreNeverLostOrDoubled [seed 19]" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 1391.3442539714424
+  },
+  "Scenario likesAreNeverLostOrDoubled [seed 42]" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 1333.4485118605487
+  },
+  "Scenario likesAreNeverLostOrDoubled [seed 77]" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 1502.8385296351728
+  },
+  "Scenario likesAreNeverLostOrDoubled [seed 7]" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 887.4299608774944
+  },
+  "Scenario likesDraftedOnTwoDevicesAddUp" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 322.28268430665
+  },
+  "Scenario likesFromOneDeviceAreCountedExactly [seed 23]" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 4353.976693086987
+  },
+  "Scenario likesFromOneDeviceAreCountedExactly [seed 5]" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 3267.368651227895
+  },
+  "Scenario likesFromOneDeviceAreCountedExactly [seed 61]" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 3867.3486112269375
+  },
+  "Scenario likesOnTwoDevicesAddUp" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 347.0141551022344
+  },
+  "Scenario manyDraftsSaveInOneTransaction" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 679.3492439781774
+  },
+  "Scenario manyEditsWhileOfflineUploadOnce" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 276.1004761941295
+  },
+  "Scenario manyNotesCreatedOfflineAllUploadInOneSync" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 737.1392131440089
+  },
+  "Scenario pendingRowsUploadInBatches" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 214.4510565819829
+  },
+  "Scenario theFirstPageAfterAThousandWaitingMergesShowsThemMerged" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 24542.550467297242
+  },
+  "Scenario theSameChangesDeliveredTwiceChangeNothing" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 333.76904426963745
+  },
+  "Scenario theSecondListOfTheSameShapeReadsThroughAnIndex" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 303.2412027999276
+  },
+  "Scenario theServersVersionOfAnUploadKeepsALaterEdit" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 240.71909395283174
+  },
+  "Scenario threeDevicesMakingRandomChangesToFiveNotesConverge" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 18198.358967253353
+  },
+  "Scenario threeDevicesWithFilesConverge" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 21347.33396747947
+  },
+  "Scenario twoDevicesFightingOverOneNoteConverge" : {
+    "tolerance" : 0.35,
+    "unit" : "ratio",
+    "value" : 9428.185175321281
+  },
+  "Statement memory, 1 query shapes" : {
+    "tolerance" : 0.1,
+    "unit" : "bytes",
+    "value" : 26384
+  },
+  "Statement memory, 10000 query shapes" : {
+    "tolerance" : 0.1,
+    "unit" : "bytes",
+    "value" : 994176
+  },
+  "Statement memory, 16 query shapes" : {
+    "tolerance" : 0.1,
+    "unit" : "bytes",
+    "value" : 77984
+  },
+  "Statement memory, 256 query shapes" : {
+    "tolerance" : 0.1,
+    "unit" : "bytes",
+    "value" : 653312
+  },
+  "Statement pressure, 1 query shapes, per count" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 3.670318097439544
+  },
+  "Statement pressure, 10000 query shapes, per count" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 6.758528424051572
+  },
+  "Statement pressure, 16 query shapes, per count" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 7.219781980308366
+  },
+  "Statement pressure, 256 query shapes, per count" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 6.781635944454803
+  },
+  "Sync Notes: Confirm uploads per note" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 1.5080718086957048
+  },
+  "Sync Notes: Download per note" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 1.9534131885945534
+  },
+  "Sync Notes: Fetch every row per note" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 0.11688636914655616
+  },
+  "Sync Notes: Fetch pending per note" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 0.24530714900700706
+  },
+  "Sync Notes: First read (registers) per note" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 0.46633893124254155
+  },
+  "Sync Notes: First use of Note" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 89.8719613267425
+  },
+  "Sync Notes: Insert, one transaction each per note" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 4.269207082815889
+  },
+  "Sync Notes: Open a database" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 24.9718262506341
+  },
+  "Sync Notes: Row.json per note" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 0.39621077211821426
+  },
+  "Sync Notes: Server save per note" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 0.11592805066953296
+  },
+  "Sync Person: JSON to JSONB, per row" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 0.7707816143161631
+  },
+  "Sync Person: download received, per row" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 1.5766754072365212
+  },
+  "Sync Person: download saved, per row" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 1.198950211957259
+  },
+  "Sync Person: fetch pending, per row" : {
+    "tolerance" : 0.25,
+    "unit" : "ratio",
+    "value" : 0.18701072348202558
+  }
+}

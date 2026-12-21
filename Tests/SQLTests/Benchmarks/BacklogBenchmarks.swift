@@ -10,8 +10,11 @@ import SQLite3
 import CSQLite
 #endif
 
-/// Run alone with BENCHMARK=1 swift test -c release -Xswiftc -enable-testing --filter backlogIndexes
-@Test(.enabled(if: ProcessInfo.processInfo.environment["BENCHMARK"] == "1"))
+/// An experiment, not a guarded benchmark: the upload backlog on file-backed queues, with the split `ready` and
+/// `waiting` indexes against the single index they replaced (#49, #50). Not run in CI.
+///
+///     BENCHMARK_EXPERIMENTS=1 swift test -c release -Xswiftc -enable-testing --filter backlogIndexes
+@Test(.enabled(if: ProcessInfo.processInfo.environment["BENCHMARK_EXPERIMENTS"] == "1"))
 func backlogIndexes() throws {
     for edits in [200, 10_000, 20_000] {
         for blocked in [0, edits / 2] {

@@ -6,14 +6,19 @@ import Testing
 /// another device or app version.
 ///
 /// The suites inside group them by subject, one file each. They run one at a time, so a benchmark of each is not
-/// disturbed by the others: with `BENCHMARK=1`, every scenario runs again many times and prints how long one run
-/// takes, fresh server and devices included.
+/// disturbed by the others: with `BENCHMARK=1`, every scenario runs again many times and is checked against the
+/// committed baseline as `Scenario <name>`, fresh server and devices included. See `Tests/README.md`.
 ///
 ///     BENCHMARK=1 swift test -c release -Xswiftc -enable-testing --filter Scenarios
 @Suite(.serialized) struct Scenarios {
-    /// Plays `story` once, as a test, and when benchmarking, times it again and prints the time for one run under
-    /// the scenario's name.
-    static func play(_ name: String = #function, iterations: Int = 50, _ story: () throws -> Void) throws {
+    /// How much slower than its baseline a scenario may run before it fails. A scenario does more kinds of work than
+    /// a benchmark, file writes and server bookkeeping included, so it is noisier.
+    static let tolerance: Double = 0.35
+
+    /// Plays `story` once, as a test, and when benchmarking, times it again and checks the time for one run under
+    /// the scenario's name. A test with arguments names its `variant`, such as its seed, so each keeps its own
+    /// baseline.
+    static func play(_ name: String = #function, variant: String? = nil, iterations: Int = 50, _ story: () throws -> Void) throws {
         try story()
         guard ProcessInfo.processInfo.environment["BENCHMARK"] != nil else { return }
         let clock: ContinuousClock = ContinuousClock()
@@ -24,10 +29,10 @@ import Testing
             }
             best = min(best, elapsed)
         }
-        let components: (seconds: Int64, attoseconds: Int64) = best.components
-        let microseconds: Double = (Double(components.seconds) * 1e6 + Double(components.attoseconds) / 1e12) / Double(iterations)
-        let title: Substring = name.hasSuffix("()") ? name.dropLast(2) : Substring(name)
-        print("Scenario \(title): \(Int(microseconds.rounded())) µs")
+        // "aDeletionIsSent()" or "likesAreNeverLostOrDoubled(seed:)" lose their parentheses.
+        let title: Substring = name.prefix { (character: Character) -> Bool in character != "(" }
+        let key: String = variant.map { (variant: String) -> String in "Scenario \(title) [\(variant)]" } ?? "Scenario \(title)"
+        Benchmark.check(key, nanoseconds: Benchmark.nanoseconds(best) / Double(iterations), tolerance: tolerance)
     }
 
     /// Runs `body` with the URL of a database file in a new folder, then removes the folder and everything in it,

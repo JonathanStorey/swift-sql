@@ -34,32 +34,6 @@ private func matches(_ db: Database, key: String, value: Int) throws -> Int {
     }
 }
 
-/// Run alone with BENCHMARK=1 swift test -c release -Xswiftc -enable-testing --filter statementPressure
-@Test(.enabled(if: ProcessInfo.processInfo.environment["BENCHMARK"] == "1"))
-func statementPressure() throws {
-    for keys in [1, 16, 256, 10_000] {
-        let db = try PredicateTests.database()
-        let context = db.mainContext
-        var total = 0
-        let start = DispatchTime.now().uptimeNanoseconds
-        for i in 0..<10_000 {
-            let n = i % keys
-            let key = n == 0 ? "x" : "field\(n)"
-            total += try matches(db, key: key, value: (i / keys) % 2 + 1)
-        }
-        let ms = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
-        let (kept, bytes) = try sample(context)
-        let requests = db.indexes.withLock { $0.count }
-        var expected = 0
-        for i in stride(from: 0, to: 10_000, by: keys) {
-            let target = (i / keys) % 2 + 1
-            expected += PredicateTests.items.filter { $0.counts["x"] == target }.count
-        }
-        try #require(total == expected)
-        print("CACHE \(keys) \(kept) \(bytes) \(requests) \(ms)")
-    }
-}
-
 @Test func changingBoundValuesReusesIndexedShape() throws {
     let db = try PredicateTests.database()
     let context = db.mainContext

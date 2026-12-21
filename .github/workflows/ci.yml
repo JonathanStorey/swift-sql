@@ -16,7 +16,12 @@ jobs:
       - run: apt-get update && apt-get install -y libsqlite3-dev
       - run: swift build --build-tests
       - run: swift test --skip-build
+      # Each benchmark is compared with Tests/Benchmarks.baseline.json and fails past its tolerance (Tests/README.md).
+      - run: swift build -c release -Xswiftc -enable-testing --build-tests
       - name: Benchmarks
-        run: BENCHMARK=1 swift test -c release -Xswiftc -enable-testing --filter Benchmarks
+        run: BENCHMARK=1 swift test -c release -Xswiftc -enable-testing --skip-build --filter Benchmarks
       - name: Scenario benchmarks
-        run: BENCHMARK=1 swift test -c release -Xswiftc -enable-testing --filter Scenarios
+        run: BENCHMARK=1 swift test -c release -Xswiftc -enable-testing --skip-build --filter Scenarios
+      # Its own process, as peak memory never goes down within one.
+      - name: Save memory
+        run: BENCHMARK_MEMORY=1 swift test -c release -Xswiftc -enable-testing --skip-build --filter streamingSaveMemory

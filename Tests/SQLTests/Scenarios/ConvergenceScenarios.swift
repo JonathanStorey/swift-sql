@@ -313,7 +313,7 @@ extension Scenarios {
         /// passes and the wrapper reports it.
         @Test(arguments: [7, 19, 42, 77] as [UInt64])
         func likesAreNeverLostOrDoubled(seed: UInt64) throws {
-            try Scenarios.play(iterations: 1) {
+            try Scenarios.play(variant: "seed \(seed)", iterations: 1) {
                 var random: SeededGenerator = SeededGenerator(state: seed)
                 let server: TestServer = TestServer()
                 let devices: [TestDevice] = try (0..<3).map { (_: Int) throws -> TestDevice in try TestDevice(server) }
@@ -363,7 +363,7 @@ extension Scenarios {
         /// never dropped: whatever this version writes, the server ends with the newer version's last value.
         @Test(arguments: [3, 31, 59] as [UInt64])
         func aFieldOnlyTheNewerAppKnowsSurvivesRandomSyncs(seed: UInt64) throws {
-            try Scenarios.play(iterations: 1) {
+            try Scenarios.play(variant: "seed \(seed)", iterations: 1) {
                 var random: SeededGenerator = SeededGenerator(state: seed)
                 let server: TestServer = TestServer()
                 let devices: [TestDevice] = try (0..<2).map { (_: Int) throws -> TestDevice in try TestDevice(server) }
@@ -434,7 +434,7 @@ extension Scenarios {
         /// same version either, so every like must count exactly once today.
         @Test(arguments: [5, 23, 61] as [UInt64])
         func likesFromOneDeviceAreCountedExactly(seed: UInt64) throws {
-            try Scenarios.play(iterations: 1) {
+            try Scenarios.play(variant: "seed \(seed)", iterations: 1) {
                 try Scenarios.onFile { (url: URL) throws -> Void in
                     var random: SeededGenerator = SeededGenerator(state: seed)
                     let server: TestServer = TestServer()

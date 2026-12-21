@@ -49,6 +49,7 @@ struct MergeBenchmarks {
             }
         }
         print("Merge reconcile x10000: \(time), \(settled) settled")
+        Benchmark.check("Merge: resolve a mixed-schema server merge", nanoseconds: Benchmark.nanoseconds(time) / 10_000)
     }
 
     private func measure<T: Codable & Identifiable & SendableMetatype>(
@@ -66,5 +67,6 @@ struct MergeBenchmarks {
             }
         }
         print("Merge \(label) x\(count): \(time), \(written) writes")
+        Benchmark.check("Merge: \(label), per document", nanoseconds: Benchmark.nanoseconds(time) / Double(count))
     }
 }
