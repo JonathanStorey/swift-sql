@@ -42,6 +42,14 @@ public final class Database: Sendable {
         var settled: Set<String> = []
         /// Container revision used for settled server merges. Only a context populates this cache.
         var checked: [String: Int64] = [:]
+
+        /// Permanently discard a connection and its statement ownership.
+        mutating func dispose() {
+            listCache.clear()
+            for statement in statements.values { sqlite3_finalize(statement) }
+            sqlite3_close_v2(handle)
+            self = Connection(handle: nil)
+        }
     }
 
     /// The connection and its statements. Every statement runs while holding it.
@@ -141,14 +149,7 @@ public final class Database: Sendable {
     }()
 
     deinit {
-        // Nothing else can hold the connection now; a failure here has no one to report to.
-        // SQLite refuses to close while statements are unfinalized, so they go first.
-        connection.withLock { connection in
-            connection.listCache.clear()
-            for statement: OpaquePointer in connection.statements.values { sqlite3_finalize(statement) }
-            sqlite3_close(connection.handle)
-            connection = Connection(handle: nil)
-        }
+        connection.withLock { $0.dispose() }
     }
 
     // Context readers must not take the writer lock, even to check for closure.

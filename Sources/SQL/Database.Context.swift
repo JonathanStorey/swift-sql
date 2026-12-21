@@ -74,14 +74,16 @@ extension Database {
         private init(_ container: Database, owner: Database?) {
             self.container = container
             self.owner = owner
-            let drafts: Database
             do {
-                drafts = try Database(path: ":memory:", readOnlyURI: "")
+                drafts = try Self.makeDrafts(for: container)
             } catch {
-                // A database in memory fails to open only when memory runs out.
                 preconditionFailure("A context could not open its drafts: \(error)")
             }
-            drafts.connection.withLock { (drafts: inout Connection) -> Void in
+        }
+
+        private static func makeDrafts(for container: Database) throws -> Database {
+            let drafts = try Database(path: ":memory:", readOnlyURI: "")
+            try drafts.connection.withLock { (drafts: inout Connection) throws -> Void in
                 drafts.isDrafts = true
                 // Drafts live only as long as the context, so they need no journal to roll back to: each write is one
                 // statement, and a save or rollback clears them whole. Only `main`: the container keeps its own. The
@@ -92,10 +94,27 @@ extension Database {
                 // statement on the drafts names `main.`, `temp.` or `container.` for that reason.
                 let uri: String = container.readOnlyURI.replacingOccurrences(of: "'", with: "''")
                 let attached: Int32 = sqlite3_exec(drafts.handle, "ATTACH DATABASE '\(uri)' AS container", nil, nil, nil)
-                // The container is open, so its file or shared memory is there to attach, unless it was deleted.
-                precondition(attached == SQLITE_OK, "A context could not attach its container: \(String(cString: sqlite3_errmsg(drafts.handle)))")
+                guard attached == SQLITE_OK else { throw DatabaseError(code: attached, handle: drafts.handle!) }
             }
-            self.drafts = drafts
+            return drafts
+        }
+
+        /// Called under the draft lock only after commit, or when abandoning all
+        /// edits. A partial DELETE must never leave an old batch eligible to save.
+        func discardDrafts(_ connection: inout Connection) {
+            do {
+                try connection.removeAll()
+            } catch {
+                // Retire the entire private store, including caches and overlays.
+                // A failure to reopen cannot undo the container's commit.
+                connection.dispose()
+                if let replacement = try? Self.makeDrafts(for: container) {
+                    connection = replacement.connection.withLock { fresh in
+                        defer { fresh = Connection(handle: nil) }
+                        return fresh
+                    }
+                }
+            }
         }
     }
 
@@ -127,6 +146,9 @@ extension Database.Context {
 
     /// Merges every draft and token waiting in the context into its container in one transaction, then clears them.
     /// Saving a context with nothing waiting does nothing.
+    /// Once the transaction commits, cleanup cannot turn it into a failed save.
+    /// If the private draft store fails to clear, it is discarded. If reopening
+    /// it also fails, subsequent database operations require a new context.
     ///
     ///     try context.save()
     ///
@@ -148,13 +170,10 @@ extension Database.Context {
     /// calls when a batch fails partway, so the context can take the next one.
     public func rollback() {
         precondition(container.isOpen, "The database is closed.")
-        do {
-            try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in try drafts.removeAll() }
-        } catch {
-            // Clearing tables in memory fails only when the drafts are closed or memory runs out.
-            preconditionFailure("A context could not clear its drafts: \(error)")
+        drafts.connection.withLock { connection in
+            discardDrafts(&connection)
+            tokens.withLock { $0 = [:] }
         }
-        tokens.withLock { (tokens: inout [String: Data?]) -> Void in tokens = [:] }
     }
 
     // MARK: The app's changes
