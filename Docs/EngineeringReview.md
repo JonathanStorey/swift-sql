@@ -415,16 +415,16 @@ The table uses SQLite 3.45.3. SQLite 3.51.3 reproduced the direction at 100,000 
 | SQL-004 | Decimal field equality rounds distinct numbers | `decimalColumnsCompareExactly` | Fixed | [#45](https://github.com/JonathanStorey/swift-sql/pull/45) |
 | SQL-005 | Two failed unwraps compare equal | `twoMissingUnwrapsDoNotCompareEqual` | Fixed | [#45](https://github.com/JonathanStorey/swift-sql/pull/45) |
 | SQL-006 | Array equality ignores Swift string equivalence | `arrayEqualityUsesSwiftStringSemantics` | Fixed | [#45](https://github.com/JonathanStorey/swift-sql/pull/45) |
-| SYNC-001 | Equal independent increments collapse | `equalLikesOnTwoDevicesBothCount` | Fixed | this PR |
-| SYNC-002 | A lost acknowledgement duplicates an increment | `aLikeAfterALostAnswerCountsOnce` | Fixed | this PR |
+| SYNC-001 | Equal independent increments collapse | `equalLikesOnTwoDevicesBothCount` | Fixed | [#65](https://github.com/JonathanStorey/swift-sql/pull/65) |
+| SYNC-002 | A lost acknowledgement duplicates an increment | `aLikeAfterALostAnswerCountsOnce` | Fixed | [#65](https://github.com/JonathanStorey/swift-sql/pull/65) |
 | SYNC-003 | Deletion during the first upload is lost | `aDeletionDuringTheFirstUploadStaysDeleted` | Fixed | [#64](https://github.com/JonathanStorey/swift-sql/pull/64) |
 | SYNC-004 | Reverting during upload loses the undo | `anUndoDuringAnUploadIsSentNext` | Fixed | [#64](https://github.com/JonathanStorey/swift-sql/pull/64) |
 | SYNC-005 | A delayed receipt reverses a newer pull | `aLateAnswerDoesNotUndoANewerPull` | Fixed | [#64](https://github.com/JonathanStorey/swift-sql/pull/64) |
 | SYNC-006 | A refusal blocks a corrected revision | `aRefusalOfAnOldEditDoesNotBlockTheCorrectedOne` | Fixed | [#64](https://github.com/JonathanStorey/swift-sql/pull/64) |
 | SYNC-007 | Counting converts a download to a confirmation | `inboxReadCannotTurnDownloadIntoConfirmation` | Fixed | [#39](https://github.com/JonathanStorey/swift-sql/pull/39) |
 | SYNC-008 | A commit erases a concurrently staged cursor | `saveCannotEraseATokenStagedDuringCommit` | Fixed | [#53](https://github.com/JonathanStorey/swift-sql/pull/53) |
-| SYNC-009 | Reversed confirmations restore an older version | `answersArrivingInReverseKeepTheLastAcceptedVersion` | Fixed | [#64](https://github.com/JonathanStorey/swift-sql/pull/64), this PR |
-| SYNC-010 | A lost reply and another increment across restart produce 3 | `aLikeAfterALostAnswerAndARelaunchCountsOnce` | Fixed | this PR |
+| SYNC-009 | Reversed confirmations restore an older version | `answersArrivingInReverseKeepTheLastAcceptedVersion` | Fixed | [#64](https://github.com/JonathanStorey/swift-sql/pull/64), [#65](https://github.com/JonathanStorey/swift-sql/pull/65) |
+| SYNC-010 | A lost reply and another increment across restart produce 3 | `aLikeAfterALostAnswerAndARelaunchCountsOnce` | Fixed | [#65](https://github.com/JonathanStorey/swift-sql/pull/65) |
 
 ### Public API decisions
 
