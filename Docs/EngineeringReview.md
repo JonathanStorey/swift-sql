@@ -283,6 +283,33 @@ Save chooses each table’s schema before reading its drafts, then processes one
 
 In separate Linux debug processes with 2,500 records of 100 KiB each, peak RSS reached 542.6 MiB in the eager model and 297.9 MiB in the actual streaming save (295.2 MiB already staged). Set `PAGE_SAVE=1 PAGE_BATCH=0 PAGE_KIB=100` for the actual save in atomicPageMemory. The full save took 1.94 s versus 1.09 s for the eager model. The model omits cleanup and other save work, so this single comparison cannot establish a latency change.
 
+### Statement cache pressure · [#54](https://github.com/JonathanStorey/swift-sql/pull/54)
+
+Run [CachePressureTests](../Tests/SQLTests/CachePressureTests.swift) with `BENCHMARK=1 swift test -c release -Xswiftc -enable-testing --filter statementPressure`. Each case runs 10,000 count queries on the same five items in a fresh database, cycling through the indicated number of dictionary keys. The key is part of the SQL path. Changing a bound scalar value reuses a statement, as a separate indexed rank test verifies.
+
+The test-only policy checks the cache every 64 completed queries and clears it when the count exceeds the threshold. This permits overshoot. It runs only on an isolated context after the operation has released all statements. SQLite's busy flag alone cannot establish that a caller has released a prepared pointer.
+
+Medians of three Linux release runs on SQLite 3.45.3 follow. Peak KiB uses SQLITE_DBSTATUS_STMT_USED on the drafts connection before clearing and at completion. It excludes Swift keys and other connections. Statement counts include each cached statement once per lifetime, including helper queries and recompilations following eviction. They exclude SQLite internal reprepares. Time includes query translation, execution, periodic checks and eviction, excluding final teardown.
+
+| Keys | Clear threshold | Peak KiB | Statements created | Total ms |
+|---:|---:|---:|---:|---:|
+| 1 | Unlimited | 26 | 5 | 136.2 |
+| 1 | 128 | 26 | 5 | 137.9 |
+| 1 | 512 | 26 | 5 | 144.3 |
+| 16 | Unlimited | 76 | 20 | 153.8 |
+| 16 | 128 | 76 | 20 | 141.2 |
+| 16 | 512 | 76 | 20 | 144.4 |
+| 256 | Unlimited | 638 | 260 | 147.2 |
+| 256 | 128 | 338 | 10,238 | 243.9 |
+| 256 | 512 | 638 | 260 | 149.3 |
+| 10000 | Unlimited | 23,476 | 10,004 | 371.5 |
+| 10000 | 128 | 338 | 10,238 | 250.5 |
+| 10000 | 512 | 1,238 | 10,061 | 255.1 |
+
+All cases returned the expected aggregate and recorded 40,000 full-scan steps. The dictionary comparisons made zero automatic-index requests. This isolates statement growth and leaves index-request pressure for separate study. The 128 threshold repeatedly discarded active queries in the 256-key cycle. The 512 threshold preserved their reuse and cut measured statement memory by about 95% for unique keys.
+
+**Recommendation.** Trial a separate cache for generated list and count statements, with an initial budget near 1 MiB and 512 entries per context. Evict only after callers reset and release statements. Keep frequently reused queries and measure mixed hot and one-off queries before choosing defaults. The experiment does not cover large tables, sorted pages or contention.
+
 ### Reproduced failures
 
 | ID | Observation | Test | Status | Resolution PR |
@@ -331,7 +358,7 @@ These cases separate agreed behavior from proposals.
 | PERF-001 | Compare separate merge and upload indexes on real file workloads | File trial complete | [#49](https://github.com/JonathanStorey/swift-sql/pull/49) |
 | PERF-002 | Measure writer lock duration and peak memory with bounded batches | Atomic page trial complete | [#51](https://github.com/JonathanStorey/swift-sql/pull/51) |
 | PERF-003 | Evaluate smaller draft tables and avoid unnecessary indexes | Draft sync index removed, shared layout retained | [#52](https://github.com/JonathanStorey/swift-sql/pull/52), [#50](https://github.com/JonathanStorey/swift-sql/pull/50) |
-| PERF-004 | Bound statement caches and measure query and index pressure | Proposed | — |
+| PERF-004 | Bound statement caches and measure query and index pressure | Statement trial complete, index pressure open | [#54](https://github.com/JonathanStorey/swift-sql/pull/54) |
 | PERF-005 | Compare physical layouts for different key widths | Proposed | — |
 | DESIGN-001 | Define stable type names and enforce row invariants | Proposed | — |
 | DESIGN-002 | Isolate the sync adapter and expose actionable conflicts | Proposed | — |
