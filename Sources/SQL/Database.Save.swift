@@ -116,6 +116,7 @@ extension Database {
                                     try connection.reconcile(row, over: stored, using: schema, refusal: refusal)
                                 } else {
                                     if let refusal { row.failure = refusal }
+                                    if let schema { assert(row.stampHolds(using: schema), "A schema was stamped on \(row.id) without validating it.") }
                                     try connection.persist(row, over: stored, in: table)
                                 }
                                 return

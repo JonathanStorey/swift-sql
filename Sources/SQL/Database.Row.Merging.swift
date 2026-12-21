@@ -346,19 +346,7 @@ extension Database.Row {
             guard let ours: Data = value, let theirs: Data = theirs else {
                 preconditionFailure("An inserted or updated side has a value.")
             }
-            let encoded: Data
-            do {
-                encoded = try Self.merge(ours, theirs, from: ancestor, using: strategy)
-            } catch {
-                // Broken data is not a conflict: no choice between the sides settles an object with a key twice.
-                // Looked for only once the merge failed, so a merge that succeeds pays nothing.
-                let decoder: JSONBDecoder = JSONBDecoder()
-                let broken: Bool = [ours, theirs, ancestor].contains { (bytes: Data?) -> Bool in
-                    guard let bytes, let value = try? decoder.decode(JSONRepresentation.self, from: bytes) else { return false }
-                    return value.repeatsAKey
-                }
-                throw broken ? .invalidData : .serverMergeConflict
-            }
+            guard let encoded: Data = try? Self.merge(ours, theirs, from: ancestor, using: strategy) else { throw .serverMergeConflict }
             merged = encoded
         }
 
@@ -368,24 +356,6 @@ extension Database.Row {
         failure = nil
         // The schema described the value before; a new one waits for registering or a save to validate it.
         if value != previous { schema = nil }
-    }
-}
-
-extension JSONRepresentation {
-    /// Whether any object in the value, at any depth, holds a key twice, as SQLite's JSONB can keep one.
-    var repeatsAKey: Bool {
-        switch self {
-        case .object(let pairs):
-            var keys: Set<String> = []
-            for pair in pairs {
-                guard keys.insert(pair.key).inserted, !pair.value.repeatsAKey else { return true }
-            }
-            return false
-        case .array(let items):
-            return items.contains { (item: JSONRepresentation) -> Bool in item.repeatsAKey }
-        default:
-            return false
-        }
     }
 }
 

@@ -32,17 +32,6 @@ import Versioning
         }
     }
 
-    /// A server merge that fails over a document with a key twice reports `invalidData`, found by this scan of what
-    /// the merge read: SQLite's JSONB keeps both keys, at any depth, and so does the representation read from it.
-    @Test func aKeyTwiceIsFoundAtAnyDepth() throws {
-        let sqlite: SQLite = SQLite()
-        let decoder: JSONBDecoder = JSONBDecoder()
-        func read(_ json: String) throws -> JSONRepresentation { try decoder.decode(JSONRepresentation.self, from: sqlite.jsonb(json)) }
-        #expect(try read(#"{"a":1,"a":2}"#).repeatsAKey)
-        #expect(try read(#"{"a":{"b":[{"c":1,"c":1}]}}"#).repeatsAKey)
-        #expect(try !read(#"{"a":{"b":[{"c":1},{"c":1}]}}"#).repeatsAKey)
-    }
-
     /// The JSONB of `note`.
     func encoded(_ note: Note) throws -> Data { try JSONBEncoder().encode(note) }
 

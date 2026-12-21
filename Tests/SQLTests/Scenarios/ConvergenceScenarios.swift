@@ -60,6 +60,25 @@ extension Scenarios {
             case deliverAnswers
             /// Ends the app's process and launches it again, registering ``Note``: drafts and answers in flight are lost.
             case relaunch
+            /// A newer app on another device saves a `color` field, which ``Note`` lacks, over the server's version.
+            case newerField
+        }
+
+        /// What is wrong with each schema stamp on `device`'s rows, numbered `index`: a stamped row is read without
+        /// decoding checks, and an edit over it writes the app's type whole, so every stamp must mean the value
+        /// decodes, the app's type reads every field, and its own id is the row's key.
+        static func unprovenStamps(on device: TestDevice, _ index: Int) throws -> [String] {
+            var problems: [String] = []
+            for row: Database.Row in try device.rows() where row.schema != nil {
+                guard let bytes: Data = row.value else { continue }
+                let checked: (value: Note, readsEveryKey: Bool)? = try? JSONBDecoder().decode(Note.self, checking: bytes)
+                if checked.map({ (checked: (value: Note, readsEveryKey: Bool)) -> Database.Row.ID in .string(checked.value.id) }) != row.id {
+                    problems.append("device \(index) stamped a schema on \(try TestDevice.describe(row)), whose value is not its own")
+                } else if checked?.readsEveryKey != true {
+                    problems.append("device \(index) stamped a schema on \(try TestDevice.describe(row)), whose value has a field the app lacks")
+                }
+            }
+            return problems
         }
 
         /// Plays `steps` random changes and syncs on `count` devices over `ids`, then settles and checks them.
@@ -108,8 +127,15 @@ extension Scenarios {
                     try device.edit(note: id) { $0.likes.rawValue += 1 }
                     trace.append("\(step): device \(index) likes \(id)")
                 case .delete:
-                    try device.delete(note: id)
-                    trace.append("\(step): device \(index) deletes \(id)")
+                    do {
+                        try device.delete(note: id)
+                        trace.append("\(step): device \(index) deletes \(id)")
+                    } catch Database.Failure.localMergeConflict {
+                        // A draft held here checked the note out before a newer version arrived, and deleting it
+                        // would lose that version's edit: the app gives up its drafts.
+                        device.database.mainContext.rollback()
+                        trace.append("\(step): device \(index) cannot delete \(id) over a newer edit and drops its drafts")
+                    }
                 case .resolve:
                     try device.resolve()
                     trace.append("\(step): device \(index) resolves")
@@ -146,10 +172,22 @@ extension Scenarios {
                     try device.register()
                     inFlight[index] = []
                     trace.append("\(step): device \(index) relaunches and registers, losing its drafts and held answers")
+                case .newerField:
+                    guard let latest: String = server.json(id), case .object(var fields) = try JSONRepresentation(parsing: latest) else { continue }
+                    fields.removeAll { (field: (key: String, value: JSONRepresentation)) -> Bool in field.key == "color" }
+                    fields.append((key: "color", value: .string("Colored at \(step)")))
+                    server.write(JSONRepresentation.object(fields).description, id: id)
+                    trace.append("\(step): a newer app colors \(id), server at save \(server.saves)")
                 }
                 counts[operation, default: 0] += 1
                 if dumpsRows {
                     trace.append(contentsOf: try device.rows().map { (row: Database.Row) throws -> String in "    \(try TestDevice.describe(row))" })
+                    // Checked after every step, so a stamp a later step happens to clear is still caught.
+                    let problems: [String] = try unprovenStamps(on: device, index)
+                    guard problems.isEmpty else {
+                        Issue.record("Seed \(seed) stamped an unproven schema at step \(step):\n\(problems.joined(separator: "\n"))\nSteps:\n\(trace.joined(separator: "\n"))")
+                        return
+                    }
                 }
             }
 
@@ -207,18 +245,7 @@ extension Scenarios {
                 for row: Database.Row in try device.rows() where row.failure != nil || row.base != nil {
                     problems.append("device \(index) left \(try TestDevice.describe(row))")
                 }
-                // A stamped row is read without decoding checks, and an edit over it writes the app's type whole, so
-                // every stamp must mean the value decodes, the app's type reads every field, and its own id is the
-                // row's key, however the merges, downloads and relaunches fell.
-                for row: Database.Row in try device.rows() where row.schema != nil {
-                    guard let bytes: Data = row.value else { continue }
-                    let checked: (value: Note, readsEveryKey: Bool)? = try? JSONBDecoder().decode(Note.self, checking: bytes)
-                    if checked.map({ (checked: (value: Note, readsEveryKey: Bool)) -> Database.Row.ID in .string(checked.value.id) }) != row.id {
-                        problems.append("device \(index) stamped a schema on \(try TestDevice.describe(row)), whose value is not its own")
-                    } else if checked?.readsEveryKey != true {
-                        problems.append("device \(index) stamped a schema on \(try TestDevice.describe(row)), whose value has a field the app lacks")
-                    }
-                }
+                problems += try unprovenStamps(on: device, index)
             }
             if !problems.isEmpty {
                 Issue.record("Seed \(seed) did not converge after \(rounds) rounds:\n\(problems.joined(separator: "\n"))\nSteps:\n\(trace.joined(separator: "\n"))")
