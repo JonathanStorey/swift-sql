@@ -251,6 +251,30 @@ For 100 KiB bodies, chunks of 500 reduced peak RSS by 36% while increasing media
 
 To reproduce, build with `swift test -c release -Xswiftc -enable-testing --filter atomicPageRetry`. Run `PAGE_KIB=100 PAGE_BATCH=500 swift test -c release --skip-build --filter atomicPageMemory` separately for each combination. Use 0 for eager loading.
 
+### Draft storage and direct streaming · [#52](https://github.com/JonathanStorey/swift-sql/pull/52)
+
+**Keep the shared draft table.** Local edits use the schema stamp, checkout base, current value, modification time and failure state. The same context can stage downloads in `theirs` and receipts with `tag`. [DraftStorageBenchmarks](../Tests/SQLTests/DraftStorageBenchmarks.swift) compared the actual table with a local-only version omitting those two nullable columns. Both stored identical ID, checkout and edited data. The narrower table saved zero allocated SQLite pages in these fixtures on SQLite 3.45.3 and 3.51.3. This measures the draft database via page count times page size, excluding the rest of the context's memory. Other payload sizes may cross page boundaries.
+
+| Body bytes | 0 drafts | 1 draft | 50 drafts | 5,000 drafts |
+|---:|---:|---:|---:|---:|
+| 32 | 0 KiB | 12 KiB | 24 KiB | 1,004 KiB |
+| 1,024 | 0 KiB | 12 KiB | 212 KiB | 20,136 KiB |
+
+Run `BENCHMARK=1 swift test --filter draftStorage`. For the [atomic page experiment](../Tests/SQLTests/AtomicPageBenchmarks.swift), use the #51 commands with `PAGE_BATCH=1` to persist each decoded row before stepping the cursor again. Each row still copies its BLOBs. The page remains one transaction. The retry test interrupts after the first streamed row, checks that nothing committed, then retries from the same drafts.
+
+The following medians compare three fresh Linux release processes per configuration on SQLite 3.45.3. Each variant ran first once. See #51 for measurement definitions.
+
+| Body KiB | Rows per chunk | Staged MiB | Peak MiB | Writer ms | Total ms |
+|---:|---:|---:|---:|---:|---:|
+| 1 | Eager | 31.7 | 36.6 | 14.0 | 17.0 |
+| 1 | 1 | 31.3 | 33.3 | 12.2 | 12.2 |
+| 1 | 500 | 31.7 | 34.3 | 12.5 | 12.5 |
+| 100 | Eager | 292.2 | 539.2 | 768.9 | 872.6 |
+| 100 | 1 | 291.7 | 294.1 | 611.9 | 611.9 |
+| 100 | 500 | 291.5 | 342.8 | 775.6 | 775.6 |
+
+Streaming reduced peak RSS by 45% for 100 KiB bodies, leaving only 2.4 MiB above the staged high-water mark. Its writer times ranged from 573 to 795 ms versus 680 to 1,499 ms for eager loading. These overlap, so the timing advantage needs more evidence. Prioritize a streaming save prototype with mixed edits and downloads, token rollback, multiple tables and competing writers. Keep the current save path until those checks pass.
+
 ### Reproduced failures
 
 | ID | Observation | Test | Status | Resolution PR |
@@ -298,7 +322,7 @@ These cases separate agreed behavior from proposals.
 | TEST-001 | Make random full sync reachable and check preservation of intent | Fixed | [#48](https://github.com/JonathanStorey/swift-sql/pull/48) |
 | PERF-001 | Compare separate merge and upload indexes on real file workloads | File trial complete | [#49](https://github.com/JonathanStorey/swift-sql/pull/49) |
 | PERF-002 | Measure writer lock duration and peak memory with bounded batches | Atomic page trial complete | [#51](https://github.com/JonathanStorey/swift-sql/pull/51) |
-| PERF-003 | Evaluate smaller draft tables and avoid unnecessary indexes | Draft sync index removed, narrower rows still open | [#50](https://github.com/JonathanStorey/swift-sql/pull/50) |
+| PERF-003 | Evaluate smaller draft tables and avoid unnecessary indexes | Draft sync index removed, shared layout retained | [#52](https://github.com/JonathanStorey/swift-sql/pull/52), [#50](https://github.com/JonathanStorey/swift-sql/pull/50) |
 | PERF-004 | Bound statement caches and measure query and index pressure | Proposed | — |
 | PERF-005 | Compare physical layouts for different key widths | Proposed | — |
 | DESIGN-001 | Define stable type names and enforce row invariants | Proposed | — |
