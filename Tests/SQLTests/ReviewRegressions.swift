@@ -295,16 +295,12 @@ func reviewIssue(
         let pair = PricePair(id: 1, a: PredicateTests.big, b: PredicateTests.bigger)
         db.mainContext.insert(pair)
         try db.mainContext.save()
-        try reviewIssue("SQL-004") {
-            try PredicateTests.check(#Predicate<PricePair> { $0.a == $0.b }, among: [pair], in: db)
-        }
+        try PredicateTests.check(#Predicate<PricePair> { $0.a == $0.b }, among: [pair], in: db)
     }
 
     @Test func twoMissingUnwrapsDoNotCompareEqual() throws {
         let db = try PredicateTests.database()
-        try reviewIssue("SQL-005") {
-            try PredicateTests.check(#Predicate<Item> { $0.due! == $0.due! }, in: db)
-        }
+        try PredicateTests.check(#Predicate<Item> { $0.due! == $0.due! }, in: db)
     }
 
     @Test func arrayEqualityUsesSwiftStringSemantics() throws {
@@ -314,9 +310,7 @@ func reviewIssue(
         db.mainContext.insert(item)
         try db.mainContext.save()
         let search = ["café"]
-        try reviewIssue("SQL-006") {
-            try PredicateTests.check(#Predicate<Item> { $0.tags == search }, among: [item], in: db)
-        }
+        try PredicateTests.check(#Predicate<Item> { $0.tags == search }, among: [item], in: db)
     }
 
     @Test func wideIntegralFloatingTokenIsExact() throws {

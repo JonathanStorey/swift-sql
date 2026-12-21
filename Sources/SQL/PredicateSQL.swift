@@ -17,7 +17,7 @@ import Versioning
 ///   `rawValue`, an array's `first`,
 ///   its element at a constant index, as `$0.tags[0]`, a `[String: Value]`'s value for a constant key, as
 ///   `$0.scores["math"]` or `$0.scores["math", default: 0]`, and constants that encode as JSON.
-/// - `==` and `!=` on any values, text as `String`'s `==` says, and a list or object by its JSON, except sets and
+/// - `==` and `!=` on any values, text and nested arrays of text by Swift equality, other lists and objects by JSON, except sets and
 ///   dictionaries, whose JSON has no order.
 /// - `<`, `<=`, `>`, `>=` and a range's `contains` on numbers, `Date`s, `UUID`s, `Decimal`s and text, which SQLite
 ///   orders as Swift does.
@@ -171,7 +171,7 @@ extension PredicateSQL {
     /// which no index serves. The constant is not encoded again to look at it: the caller has left out a list or an
     /// object, which compare as JSON text.
     fileprivate mutating func column(of read: Read?, against constant: Any?, of type: Any.Type) -> String? {
-        guard let read, read.variable == variable, Self.unwrapped(type) != Decimal.self, constant.map({ (constant: Any) -> Bool in constant is any SQLConstant }) ?? true else {
+        guard let read, read.variable == variable, Self.unwrapped(type) != Decimal.self, !(Self.unwrapped(type) is any TextArray.Type), constant.map({ (constant: Any) -> Bool in constant is any SQLConstant }) ?? true else {
             return nil
         }
         return (try? sql(of: read)).map { (value: String) -> String in value + Self.collation(type) }
@@ -241,8 +241,8 @@ extension PredicateSQL {
     }
 
     /// Whether `lhs` and `rhs`, both of `type`, are equal, or are not without `isEqual`: text as `String`'s `==` says,
-    /// and anything else by its JSON. A list or object compares as the JSON text `json()` writes, alike for a stored
-    /// one, a constant, and a list's element read as JSONB. A `Decimal` against a number compares as `Decimal` does.
+    /// including strings in arrays. Compare Decimal operands using their exact text.
+    /// Other containers compare using SQLite's rendered JSON.
     fileprivate mutating func equality(_ lhs: Any, _ rhs: Any, of type: Any.Type, isEqual: Bool) throws -> String {
         guard !(Self.unwrapped(type) is any UnorderedCollection.Type) else {
             throw unsupported(because: "compares \(type) values, whose JSON lists their elements in no set order")
@@ -254,13 +254,29 @@ extension PredicateSQL {
         if unwraps, !isEqual || (type is any OptionalType.Type && !comparesWithValue) {
             return try withoutUnwrapping { (query: inout PredicateSQL) throws -> String in try query.equality(lhs, rhs, of: type, isEqual: isEqual) }
         }
-        let symbol: String = isEqual ? "IS" : "IS NOT"
-        // A `Decimal` against a number compares exactly, as `decimal_compare` reads each one's text, where SQLite's own
-        // `REAL` rounds past 15 digits. `NULL`, for a stored `nil`, is not `0`, so it differs from the number.
-        if Self.unwrapped(type) == Decimal.self, constants.contains(where: { (json: JSONRepresentation?) -> Bool in
-            if case .number? = json { true } else { false }
-        }) {
-            return "(\(try decimalComparison(lhs, rhs)) \(symbol) 0)"
+        // SQL NULL from a failed unwrap must never equal another failure. Keep
+        // null-safe IS for actual optionals and the indexed column/constant path.
+        let optional = type is any OptionalType.Type
+        let symbol = isEqual ? (optional || comparesWithValue ? "IS" : "=") : "IS NOT"
+        let hasNil = constants.contains(.null)
+        let decimal = Self.unwrapped(type) == Decimal.self
+        if !hasNil, decimal || Self.unwrapped(type) is any TextArray.Type {
+            let comparison: String
+            let match: Int
+            if decimal {
+                comparison = try decimalComparison(lhs, rhs)
+                match = 0
+            } else {
+                comparison = "swift_array_equal(json(\(try sql(lhs))), json(\(try sql(rhs))))"
+                match = 1
+            }
+            if optional, !comparesWithValue {
+                // Both functions return NULL if either argument is absent.
+                let bothNil = "(\(try sql(lhs)) IS NULL AND \(try sql(rhs)) IS NULL)"
+                let equal = "((\(comparison) IS \(match)) OR \(bothNil))"
+                return isEqual ? equal : "(NOT \(equal))"
+            }
+            return "(\(comparison) \(symbol) \(match))"
         }
         let isContainer: Bool = constants.contains { (json: JSONRepresentation?) -> Bool in
             switch json {
@@ -559,6 +575,25 @@ extension PredicateSQL {
             guard code == SQLITE_OK else { return code }
         }
 
+        // Decode JSON escapes before comparing Swift strings, including nested arrays.
+        let arrays = sqlite3_create_function_v2(handle, "swift_array_equal", 2, SQLITE_UTF8 | SQLITE_DETERMINISTIC, nil, { context, _, arguments in
+            guard let arguments, let left = sqlite3_value_text(arguments[0]),
+                  let right = sqlite3_value_text(arguments[1]) else { return sqlite3_result_null(context) }
+            let a = UnsafeBufferPointer(start: left, count: Int(sqlite3_value_bytes(arguments[0])))
+            let b = UnsafeBufferPointer(start: right, count: Int(sqlite3_value_bytes(arguments[1])))
+            if a.elementsEqual(b) { return sqlite3_result_int(context, 1) }
+            // Distinct unescaped ASCII arrays cannot differ only by Unicode normalization.
+            if a.allSatisfy({ $0 < 128 && $0 != 92 }), b.allSatisfy({ $0 < 128 && $0 != 92 }) {
+                return sqlite3_result_int(context, 0)
+            }
+            guard let lhs = try? JSONRepresentation(parsing: String(decoding: a, as: UTF8.self)),
+                  let rhs = try? JSONRepresentation(parsing: String(decoding: b, as: UTF8.self)) else {
+                return sqlite3_result_null(context)
+            }
+            sqlite3_result_int(context, lhs == rhs ? 1 : 0)
+        }, nil, nil, nil)
+        guard arrays == SQLITE_OK else { return arrays }
+
         // `Decimal`'s `<`, as -1, 0 or 1, from each side's text, such as a stored JSON number read with `->`, so prices
         // compare exactly as Swift compares them. `NULL` when either is missing or no number.
         let compare: Int32 = sqlite3_create_function_v2(handle, "decimal_compare", 2, SQLITE_UTF8 | SQLITE_DETERMINISTIC, nil, { context, _, arguments in
@@ -677,6 +712,12 @@ extension String: Counted {
     fileprivate static var isEmptyKeyPath: AnyKeyPath { \String.isEmpty }
     fileprivate static var firstKeyPath: AnyKeyPath? { nil }
 }
+
+private protocol TextElement {}
+extension String: TextElement {}
+extension Optional: TextElement where Wrapped: TextElement {}
+private protocol TextArray: TextElement {}
+extension Array: TextElement, TextArray where Element: TextElement {}
 
 extension Array: Counted {
     fileprivate static var countKeyPath: AnyKeyPath { \Self.count }

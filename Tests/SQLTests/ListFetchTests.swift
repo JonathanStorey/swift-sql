@@ -160,6 +160,12 @@ import Versioning
         #expect(try plan(#Predicate<Item> { $0.isDone == false }, []).contains { (step: String) -> Bool in step.contains("USING INDEX Item(") })
         // A lookup of text, compared as Swift compares it, through the index's collation.
         try twice(#Predicate<Item> { $0.title == title }, [])
+        // Structural comparison alone scans. A selective scalar term can still use its index.
+        let tags = ["café"]
+        let scan = try plan(#Predicate<Item> { $0.tags == tags }, [])
+        #expect(scan.contains { $0.contains("SCAN shown") })
+        let search = try plan(#Predicate<Item> { $0.title == title && $0.tags == tags }, [])
+        #expect(search.contains { $0.contains("SEARCH shown USING INDEX") })
         // A range, a stored Bool tested alone, and the constant on the left.
         try twice(#Predicate<Item> { 1 < $0.rank && $0.isDone }, [])
         // A sort alone, in reverse.
