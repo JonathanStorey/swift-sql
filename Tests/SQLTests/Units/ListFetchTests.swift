@@ -190,7 +190,7 @@ import Versioning
 
         // A later launch, which has asked for nothing yet, asks for the page's shape once, then the new shape twice:
         // an index no fetch asked for in this launch gives way, never the page's.
-        database.indexes.withLock { $0 = Database.IndexRequests() }
+        database.indexes.withLock { (requests: inout Database.IndexRequests) -> Void in requests = (asked: [:], wanted: [:]) }
         let page: [String] = built().filter { (name: String) -> Bool in name.contains("title") && name.contains("isDone") }
         _ = try context.fetch(Item.self, where: #Predicate<Item> { $0.isDone == false }, sortedBy: [SortDescriptor(\Item.title)], limit: 2)
         try twice(nil, byScore, replacing: true)

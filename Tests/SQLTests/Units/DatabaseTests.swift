@@ -484,14 +484,14 @@ import Versioning
     }
 }
 
-// MARK: Key regressions (SQL-001, SQL-002)
+// MARK: Keys
 
 extension DatabaseTests {
     struct LargeKey: Identifiable, Codable {
         var id: UInt64
     }
 
-    /// SQL-002: a text key keeps an embedded zero, so it never collides with its prefix.
+    /// A text key keeps an embedded zero, so it never collides with its prefix.
     @Test func embeddedZeroDoesNotChangeID() throws {
         let context: Database.Context = Database.Context(try Database())
         let full: Note = Note(id: "a\0b", title: "full")
@@ -501,7 +501,7 @@ extension DatabaseTests {
         #expect(try context.fetch(Note.self, id: "a") == nil)
     }
 
-    /// SQL-001: UInt64 keys above Int64.max stay distinct instead of rounding through REAL.
+    /// UInt64 keys above Int64.max stay distinct instead of rounding through REAL.
     @Test func adjacentUnsignedIDsRemainDistinct() throws {
         let context: Database.Context = Database.Context(try Database())
         context.insert(LargeKey(id: UInt64.max - 1))

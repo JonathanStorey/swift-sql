@@ -40,6 +40,7 @@ extension Database {
     public func register<each T: Codable & SendableMetatype>(_ types: repeat (each T).Type) throws {
         // As existential metatypes, so the transaction's closure captures an array rather than a pack.
         var all: [any (Codable & SendableMetatype).Type] = []
+        // Unannotated: the loop variable is each pack element in turn, which a written type would make an existential.
         for type in repeat each types { all.append(type) }
         try transaction { (connection: inout Connection) throws -> Void in
             for type: any (Codable & SendableMetatype).Type in all {
@@ -66,9 +67,9 @@ extension Database.Connection {
 
     /// A context caches type information without reconciling its drafts as durable rows.
     mutating func draftSchema<T: Codable & SendableMetatype>(for type: T.Type) -> Database.Schema {
-        let key = ObjectIdentifier(type)
-        if let kept = schemas[key] { return kept }
-        let entry = schema(for: type)
+        let key: ObjectIdentifier = ObjectIdentifier(type)
+        if let kept: Database.Schema = schemas[key] { return kept }
+        let entry: Database.Schema = schema(for: type)
         schemas[key] = entry
         return entry
     }
@@ -76,8 +77,8 @@ extension Database.Connection {
     /// In the writer transaction, refresh a type when another connection committed since
     /// the last pass. SQLite leaves main.data_version unchanged for our own commits.
     mutating func register(_ entry: Database.Schema) throws {
-        let key = ObjectIdentifier(entry.type)
-        let version = try dataVersion(of: "main")
+        let key: ObjectIdentifier = ObjectIdentifier(entry.type)
+        let version: Int64 = try dataVersion(of: "main")
         if schemas[key] != nil, reconciledVersions[key] == version { return }
         try reconcile(entry)
         schemas[key] = entry

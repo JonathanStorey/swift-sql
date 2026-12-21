@@ -76,45 +76,23 @@ extension Database {
             self.container = container
             self.owner = owner
             do {
-                drafts = try Self.makeDrafts(for: container)
+                drafts = try Database(path: ":memory:", readOnlyURI: "")
+                try drafts.connection.withLock { (drafts: inout Connection) throws -> Void in
+                    guard let handle: OpaquePointer = drafts.handle else { throw DatabaseError.closed }
+                    drafts.isDrafts = true
+                    // Drafts live only as long as the context, so they need no journal to roll back to: each write is
+                    // one statement, and a save or rollback clears them whole. Only `main`: the container keeps its
+                    // own. The rows a list fetch settles live in `temp`, kept in memory too.
+                    sqlite3_exec(handle, "PRAGMA main.journal_mode=OFF; PRAGMA temp_store=MEMORY", nil, nil, nil)
+                    // The container, read-only: each read sees its last commit, in a snapshot of the write-ahead log,
+                    // so it never waits on the container's writer, and the drafts cannot write it by mistake. Every
+                    // statement on the drafts names `main.`, `temp.` or `container.` for that reason.
+                    let uri: String = container.readOnlyURI.replacingOccurrences(of: "'", with: "''")
+                    let attached: Int32 = sqlite3_exec(handle, "ATTACH DATABASE '\(uri)' AS container", nil, nil, nil)
+                    guard attached == SQLITE_OK else { throw DatabaseError(code: attached, handle: handle) }
+                }
             } catch {
                 preconditionFailure("A context could not open its drafts: \(error)")
-            }
-        }
-
-        private static func makeDrafts(for container: Database) throws -> Database {
-            let drafts = try Database(path: ":memory:", readOnlyURI: "")
-            try drafts.connection.withLock { (drafts: inout Connection) throws -> Void in
-                drafts.isDrafts = true
-                // Drafts live only as long as the context, so they need no journal to roll back to: each write is one
-                // statement, and a save or rollback clears them whole. Only `main`: the container keeps its own. The
-                // rows a list fetch settles live in `temp`, kept in memory too.
-                _ = sqlite3_exec(drafts.handle, "PRAGMA main.journal_mode=OFF; PRAGMA temp_store=MEMORY", nil, nil, nil)
-                // The container, read-only: each read sees its last commit, in a snapshot of the write-ahead log, so
-                // it never waits on the container's writer, and the drafts cannot write it by mistake. Every
-                // statement on the drafts names `main.`, `temp.` or `container.` for that reason.
-                let uri: String = container.readOnlyURI.replacingOccurrences(of: "'", with: "''")
-                let attached: Int32 = sqlite3_exec(drafts.handle, "ATTACH DATABASE '\(uri)' AS container", nil, nil, nil)
-                guard attached == SQLITE_OK else { throw DatabaseError(code: attached, handle: drafts.handle!) }
-            }
-            return drafts
-        }
-
-        /// Called under the draft lock only after commit, or when abandoning all
-        /// edits. A partial DELETE must never leave an old batch eligible to save.
-        func discardDrafts(_ connection: inout Connection) {
-            do {
-                try connection.removeAll()
-            } catch {
-                // Retire the entire private store, including caches and overlays.
-                // A failure to reopen cannot undo the container's commit.
-                connection.dispose()
-                if let replacement = try? Self.makeDrafts(for: container) {
-                    connection = replacement.connection.withLock { fresh in
-                        defer { fresh = Connection(handle: nil) }
-                        return fresh
-                    }
-                }
             }
         }
     }
@@ -139,17 +117,29 @@ extension Database {
 }
 
 extension Database.Context {
+    /// Throws ``DatabaseError/closed`` once the container is closed, checked before every operation that reads it.
     func requireOpen() throws {
         guard container.isOpen else { throw DatabaseError.closed }
+    }
+
+    /// Throws unless `table` is safe to write between double quotes in SQL and is not one SQLite or this database
+    /// reserves (`sqlite_…` and `_…`), for a name that comes from outside the app, such as from a server.
+    func validate(_ table: String) throws {
+        // Byte by byte, as this runs for every record a server sends.
+        let bytes: String.UTF8View = table.utf8
+        // "sqlite_" in any case: each letter matches itself or, with the 0x20 bit cleared, its capital.
+        let reserved: Bool = bytes.count >= 7 && zip(bytes, "sqlite_".utf8).allSatisfy { (pair: (byte: UInt8, lower: UInt8)) -> Bool in
+            pair.byte == pair.lower || (pair.lower >= 0x61 && pair.byte == pair.lower & ~0x20)
+        }
+        guard let first: UInt8 = bytes.first, first != 0x5F, !reserved, !bytes.contains(0x22), !bytes.contains(0) else {
+            throw DatabaseError(code: SQLITE_MISUSE, message: "\"\(table)\" is not a valid table name.")
+        }
     }
 
     // MARK: Saving
 
     /// Merges every draft and token waiting in the context into its container in one transaction, then clears them.
     /// Saving a context with nothing waiting does nothing.
-    /// Once the transaction commits, cleanup cannot turn it into a failed save.
-    /// If the private draft store fails to clear, it is discarded. If reopening
-    /// it also fails, subsequent database operations require a new context.
     ///
     ///     try context.save()
     ///
@@ -171,9 +161,9 @@ extension Database.Context {
     /// calls when a batch fails partway, so the context can take the next one.
     public func rollback() {
         precondition(container.isOpen, "The database is closed.")
-        drafts.connection.withLock { connection in
-            discardDrafts(&connection)
-            tokens.withLock { $0 = [:] }
+        drafts.connection.withLock { (drafts: inout Database.Connection) -> Void in
+            drafts.removeAll()
+            tokens.withLock { (tokens: inout [String: Data?]) -> Void in tokens = [:] }
         }
     }
 
@@ -197,15 +187,13 @@ extension Database.Context {
     /// encode, a type with no schema, or a closed or failing container is a programmer error and traps.
     public func insert<T: Codable & Identifiable & SendableMetatype>(_ value: T) where T.ID: Encodable {
         precondition(container.isOpen, "The database is closed.")
-        let id: Database.Row.ID
         let ours: Data
         do {
-            id = try Database.Row.ID(id: value.id)
             ours = try JSONBEncoder().encode(value)
         } catch {
-            preconditionFailure("A \(T.self) or its id cannot be stored: \(error)")
+            preconditionFailure("A \(T.self) cannot be stored: \(error)")
         }
-        insert(ours: ours, id: id, as: T.self)
+        insert(ours: ours, id: Database.Row.ID(key: value.id, of: T.self), as: T.self)
     }
 
     /// Keeps the deletion of the value of `type` with `id` as a draft, a ``Database/Row/tombstone``, to merge into the
@@ -217,12 +205,7 @@ extension Database.Context {
     /// saved. It never throws, as ``insert(_:)`` does not, and traps as it does.
     public func delete<T: Codable & Identifiable & SendableMetatype>(_ type: T.Type, id: T.ID) where T.ID: Encodable {
         precondition(container.isOpen, "The database is closed.")
-        let key: Database.Row.ID
-        do {
-            key = try Database.Row.ID(id: id)
-        } catch {
-            preconditionFailure("The id of \(type) cannot be stored: \(error)")
-        }
+        let key: Database.Row.ID = Database.Row.ID(key: id, of: type)
         insert(ours: Database.Row.tombstone, id: key, as: type)
     }
 
@@ -241,13 +224,8 @@ extension Database.Context {
     /// - Throws: A database error reading the container or draft.
     public func fetch<T: Codable & Identifiable & SendableMetatype>(_ type: T.Type, id: T.ID) throws -> T? where T.ID: Encodable {
         try requireOpen()
-        let key: Database.Row.ID
-        do {
-            key = try Database.Row.ID(id: id)
-        } catch {
-            preconditionFailure("The id of \(type) cannot be stored: \(error)")
-        }
-        let decoded = try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> T? in
+        let key: Database.Row.ID = Database.Row.ID(key: id, of: type)
+        let decoded: T? = try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> T? in
             let schema: Database.Schema = drafts.draftSchema(for: type)
 
             if drafts.changed.contains(schema.table), let draft = try drafts.fetch(id: key, in: schema.table) {
@@ -255,7 +233,7 @@ extension Database.Context {
             }
             // Only committed rows can have a pending server merge. Settle a copy without taking
             // the writer lock or checking the result out as an edit.
-            guard let stored = try drafts.fetch(id: key, in: schema.table, of: "container") else { return nil }
+            guard let stored: Database.Row = try drafts.fetch(id: key, in: schema.table, of: "container") else { return nil }
             return stored.read(type, using: schema)
         }
         // A mismatched server envelope must never return another ID.
@@ -276,12 +254,7 @@ extension Database.Context {
     /// - Throws: A database error reading the container or draft.
     public func failure<T: Codable & Identifiable & SendableMetatype>(of type: T.Type, id: T.ID) throws -> Database.Failure? where T.ID: Encodable {
         try requireOpen()
-        let key: Database.Row.ID
-        do {
-            key = try Database.Row.ID(id: id)
-        } catch {
-            preconditionFailure("The id of \(type) cannot be stored: \(error)")
-        }
+        let key: Database.Row.ID = Database.Row.ID(key: id, of: type)
         return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Database.Failure? in
             let schema: Database.Schema = drafts.draftSchema(for: type)
             if drafts.changed.contains(schema.table), let failure: Database.Failure = try drafts.fetch(id: key, in: schema.table)?.failure {
@@ -372,11 +345,12 @@ extension Database.Context {
         }
     }
 
-    /// Only container commits invalidate the settled rows. SQL overlays the current drafts separately.
+    /// The table of `type`, with the container's rows waiting to merge settled for a list fetch, again only when the
+    /// container committed since: the drafts are read by the query itself, so they never call for settling.
     private func update<T: Codable & SendableMetatype>(_ type: T.Type, drafts: inout Database.Connection) throws -> String {
-        let schema = drafts.draftSchema(for: type)
-        let table = schema.table
-        let version = try drafts.dataVersion(of: "container")
+        let schema: Database.Schema = drafts.draftSchema(for: type)
+        let table: String = schema.table
+        let version: Int64 = try drafts.dataVersion(of: "container")
         if drafts.checked[table] != version {
             try drafts.settle(schema)
             drafts.checked[table] = version
@@ -395,7 +369,7 @@ extension Database.Context {
                 // A draft already kept: only its value changes, in one statement. A table with no drafts holds none.
                 if drafts.changed.contains(schema.table), try drafts.update(ours: ours, modified: now, id: id, in: schema.table) { return }
                 // Capture resolved bytes, including any fields the app's decoder did not consume.
-                let stored = try drafts.fetch(id: id, in: schema.table, of: "container")?.resolved(using: schema)
+                let stored: Database.Row? = try drafts.fetch(id: id, in: schema.table, of: "container")?.resolved(using: schema)
                 let draft: Database.Row = Database.Row(id: id, schema: stored?.value == nil ? nil : stored?.schema, modified: now, ours: ours, base: stored?.value)
                 try drafts.insert(draft, into: schema.table)
             } catch {

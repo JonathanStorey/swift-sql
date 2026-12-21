@@ -45,13 +45,13 @@ extension Database {
         // The context's lock first, then the database's, as every save takes them.
         try context.drafts.connection.withLock { (drafts: inout Connection) throws -> Void in
             guard drafts.handle != nil else { throw DatabaseError.closed }
-            // Keep only table metadata outside the writer lock. A context can
-            // receive downloads before an app edit supplies the table's type.
+            // Each table that holds drafts, with the type the app's drafts in it were made from; nil for a table of the
+            // server's changes alone, which saves under the type the container registered, if any.
             var received: [(table: String, local: Schema?)] = []
-            for table in drafts.changed {
-                var local = drafts.schemas.values.first { $0.table == table }
+            for table: String in drafts.changed {
+                var local: Schema? = drafts.schemas.values.first { (schema: Schema) -> Bool in schema.table == table }
                 if local != nil, try !drafts.hasLocalDraft(in: table) { local = nil }
-                received.append((table, local))
+                received.append((table: table, local: local))
             }
             let tokens: [String: Data?] = context.tokens.withLock { (tokens: inout [String: Data?]) -> [String: Data?] in tokens }
             guard !received.isEmpty || !tokens.isEmpty else { return }
@@ -60,10 +60,10 @@ extension Database {
             var failed: (table: String, id: Row.ID)? = nil
             do {
                 try transaction { (connection: inout Connection) throws -> Void in
-                    for (table, local) in received {
-                        let schema = local ?? connection.schemas.values.first { $0.table == table }
+                    for (table, local): (String, Schema?) in received {
+                        let schema: Schema? = local ?? connection.schemas.values.first { (schema: Schema) -> Bool in schema.table == table }
                         if let schema { try connection.register(schema) }
-                        try drafts.forEachRow(in: table) { draft in
+                        try drafts.forEachRow(in: table) { (draft: Row) throws -> Void in
                             let stored: Row? = try connection.fetch(id: draft.id, in: table)
                             if draft.tag == nil, draft.ours != nil {
                                 // The app's edit, merged over the stored row from the version it was made from, `base`.
@@ -171,7 +171,7 @@ extension Database {
                     // The tokens, with the changes they end. A nil zone is stored as "", as SQLite would let many NULLs
                     // share a primary key.
                     guard let handle: OpaquePointer = connection.handle else { throw DatabaseError.closed }
-                    for (zone, token) in tokens {
+                    for (zone, token): (String, Data?) in tokens {
                         let sql: String = token == nil
                             ? #"DELETE FROM "_tokens" WHERE zone = ?1"#
                             : #"INSERT INTO "_tokens" (zone, token) VALUES (?1, ?2) ON CONFLICT (zone) DO UPDATE SET token = excluded.token"#
@@ -186,8 +186,8 @@ extension Database {
                         }
                         guard let statement: OpaquePointer = compiled else { continue }
                         defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
-                        var code: Int32 = sqlite3_bind_text(statement, 1, zone, Int32(zone.utf8.count), transient)
-                        if code == SQLITE_OK, let token { code = bind(token, to: statement, at: 2) }
+                        var code: Int32 = sqlite3_bind_text(statement, 1, zone, Int32(zone.utf8.count), Database.Connection.transient)
+                        if code == SQLITE_OK, let token { code = Database.Connection.bind(token, to: statement, at: 2) }
                         guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
                         let stepped: Int32 = sqlite3_step(statement)
                         guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
@@ -202,11 +202,11 @@ extension Database {
                 throw failure
             }
 
-            // Saved: the drafts are done with.
-            context.discardDrafts(&drafts)
-            // Token staging has its own lock. Leave later changes for the next save.
-            context.tokens.withLock { pending in
-                for (zone, token) in tokens where pending[zone] == .some(token) {
+            // Saved: the drafts are done with. A token received on another thread while this saved waits for the
+            // next save, as only the tokens read above were saved.
+            drafts.removeAll()
+            context.tokens.withLock { (pending: inout [String: Data?]) -> Void in
+                for (zone, token): (String, Data?) in tokens where pending[zone] == .some(token) {
                     pending.removeValue(forKey: zone)
                 }
             }

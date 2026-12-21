@@ -13,9 +13,8 @@ extension Database.Connection {
     ///
     ///     let values: [Note] = try drafts.snapshot { (drafts: inout Database.Connection) throws -> [Note] in … }
     ///
-    /// A snapshot reads the container and user drafts. Its only writes are
-    /// disposable merge results in temp. The draft store has no main journal,
-    /// so user edits must stay outside this transaction.
+    /// It writes only the rows ``settle(_:)`` keeps in `temp`. The drafts in `main` keep no journal to roll back, so
+    /// no draft is written inside it.
     mutating func snapshot<R>(_ body: (inout Database.Connection) throws -> sending R) throws -> sending R {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
         // Deferred: the container's snapshot is taken by the first statement that reads it.
@@ -24,19 +23,17 @@ extension Database.Connection {
         sqlite3_reset(begin)
         guard begun == SQLITE_DONE else { throw DatabaseError(code: begun, handle: handle) }
         do {
-            let result = try body(&self)
-            let commit = try statement("COMMIT")
-            let committed = sqlite3_step(commit)
+            let result: R = try body(&self)
+            let commit: OpaquePointer = try statement("COMMIT")
+            let committed: Int32 = sqlite3_step(commit)
             sqlite3_reset(commit)
             guard committed == SQLITE_DONE else { throw DatabaseError(code: committed, handle: handle) }
             return result
         } catch {
-            // Swift bookkeeping does not roll back with SQLite. Never reuse a
-            // revision or overlay from a failed refresh, even if COMMIT failed.
+            // What was settled may have rolled back with it, so the next list fetch settles again.
             checked.removeAll()
             settled.removeAll()
-            // Some SQLite errors already ended the transaction. Otherwise
-            // release its snapshot without masking the original failure.
+            // Some errors end the transaction themselves. Otherwise it rolls back here, and the first error is thrown.
             if sqlite3_get_autocommit(handle) == 0 {
                 sqlite3_exec(handle, "ROLLBACK", nil, nil, nil)
             }
@@ -56,15 +53,15 @@ extension Database.Connection {
         return sqlite3_column_int64(statement, 0)
     }
 
-    /// Settles in memory each row in the schema's table waiting for a merge the server left,
-    /// and keeps its value, or NULL for a deletion, in `temp."<table>.settled"`, where a list fetch reads it in place
-    /// of the container's row. What was settled before is cleared first, as it may have merged since.
+    /// Settles in memory each row of the container's table for `schema` that waits for a merge the server left, and
+    /// keeps its value, or NULL for a deletion, in `temp."<table>.settled"`, where a list fetch reads it in place of
+    /// the container's row. What was settled before is cleared first, as it may have merged since.
     ///
-    /// Another connection can leave work even after local registration. This is usually one
-    /// look through the container's rows waiting to upload, through their index, that finds nothing and writes
-    /// nothing. A missing table means none.
+    /// Another connection, such as an extension's that downloads with no type registered, can leave such rows at any
+    /// time. Usually this is one look through the rows waiting to merge, through their index, that finds none and
+    /// writes nothing. A missing table means none.
     mutating func settle(_ schema: Database.Schema) throws {
-        let table = schema.table
+        let table: String = schema.table
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
         // Nothing settled before has no table to clear.
         if let clear: OpaquePointer = try statement(ifTablesExist: #"DELETE FROM temp."\#(table).settled""#) {
@@ -74,7 +71,7 @@ extension Database.Connection {
             settled.remove(table)
         }
 
-        // The waiting index excludes blocked rows and edits already ready to upload.
+        // Through the `waiting` index: failed rows wait for the app, and rows with no base merge nothing.
         let sql: String = #"""
             SELECT schema, modified, failure, ours, theirs, base, tag, upload, id FROM container."\#(table)"
             WHERE ours IS NOT NULL AND base IS NOT NULL AND failure IS NULL
@@ -85,7 +82,7 @@ extension Database.Connection {
             defer { sqlite3_reset(waiting) }
             var stepped: Int32 = sqlite3_step(waiting)
             while stepped == SQLITE_ROW {
-                rows.append(row(try rowID(waiting, 8), from: waiting))
+                rows.append(Self.row(try Self.rowID(waiting, 8), from: waiting))
                 stepped = sqlite3_step(waiting)
             }
             guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
@@ -97,11 +94,11 @@ extension Database.Connection {
         let created: Int32 = sqlite3_exec(handle, create, nil, nil, nil)
         guard created == SQLITE_OK else { throw DatabaseError(code: created, handle: handle) }
         let insert: OpaquePointer = try statement(#"INSERT INTO temp."\#(table).settled" (id, ours) VALUES (?1, ?2)"#)
-        for row in rows {
-            let settled = row.resolved(using: schema)
+        for row: Database.Row in rows {
+            let settled: Database.Row = row.resolved(using: schema)
             defer { sqlite3_reset(insert); sqlite3_clear_bindings(insert) }
-            var code: Int32 = try bind(settled.id, to: insert, at: 1)
-            if code == SQLITE_OK { code = bind(settled.value, to: insert, at: 2) }
+            var code: Int32 = try Self.bind(settled.id, to: insert, at: 1)
+            if code == SQLITE_OK { code = Self.bind(settled.value, to: insert, at: 2) }
             guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
             let stepped: Int32 = sqlite3_step(insert)
             guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
@@ -124,7 +121,7 @@ extension Database.Connection {
     /// shows in `table`, those `predicate` selects or all, sorted by `order` then by id, at most `limit`, in one query
     /// over the context's drafts, the rows ``settle(_:)`` kept, and the container's rows: each id's draft when
     /// it has one, otherwise its settled value, otherwise the container's, and never a deletion. Nil when no source
-    /// holds a row. The caller steps it, then returns it to the list cache.
+    /// holds a row. The caller steps it, then resets it.
     ///
     /// `predicate` and `order` read ``document``, so an index the container has on an expression they spell serves
     /// them.
@@ -139,7 +136,7 @@ extension Database.Connection {
     /// Which sources hold rows is known without reading them: the drafts' tables written since they were last
     /// cleared, ``Connection/changed``, and the tables settled, ``Connection/settled``. The container's table is read
     /// unless it is not made yet.
-    private mutating func list(_ table: String, where predicate: PredicateSQL?, orderedBy order: [String], limit: Int?, selecting: String) throws -> ListCache.Query? {
+    private mutating func list(_ table: String, where predicate: PredicateSQL?, orderedBy order: [String], limit: Int?, selecting: String) throws -> OpaquePointer? {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
         let drafted: Bool = changed.contains(table)
         let settled: Bool = self.settled.contains(table)
@@ -167,13 +164,13 @@ extension Database.Connection {
         let sql: String = arms.isEmpty
             ? "SELECT \(selecting) " + saving + sorted + limited
             : "SELECT \(selecting) FROM (" + (arms + ["SELECT * FROM (SELECT id, ours, theirs \(saving)\(limit == nil ? "" : sorted + limited))"]).joined(separator: " UNION ALL ") + ")" + sorted + limited
-        let query: ListCache.Query
-        do { query = try listQuery(sql) }
+        let statement: OpaquePointer
+        do { statement = try self.statement(listing: sql) }
         catch let error as DatabaseError where error.message.hasPrefix("no such table") {
+            // The container's table is not made yet: the other sources alone.
             guard !arms.isEmpty else { return nil }
-            query = try listQuery("SELECT \(selecting) FROM (" + arms.joined(separator: " UNION ALL ") + ")" + sorted + limited)
+            statement = try self.statement(listing: "SELECT \(selecting) FROM (" + arms.joined(separator: " UNION ALL ") + ")" + sorted + limited)
         }
-        let statement = query.statement
 
         // Each constant once, in its numbered place, then the limit. Each bind runs only while the ones before it
         // succeeded, so the first error is the one thrown.
@@ -183,18 +180,18 @@ extension Database.Connection {
             switch argument {
             case let integer as Int64: code = sqlite3_bind_int64(statement, index, integer)
             case let number as Double: code = sqlite3_bind_double(statement, index, number)
-            case let text as String: code = sqlite3_bind_text(statement, index, text, Int32(text.utf8.count), transient)
-            case let jsonb as Data: code = bind(jsonb, to: statement, at: index)
+            case let text as String: code = sqlite3_bind_text(statement, index, text, Int32(text.utf8.count), Database.Connection.transient)
+            case let jsonb as Data: code = Self.bind(jsonb, to: statement, at: index)
             default: code = sqlite3_bind_null(statement, index)
             }
         }
         if code == SQLITE_OK, let limit { code = sqlite3_bind_int64(statement, Int32(arguments.count + 1), Int64(limit)) }
         guard code == SQLITE_OK else {
-            let error = DatabaseError(code: code, handle: handle)
-            listCache.release(query)
+            let error: DatabaseError = DatabaseError(code: code, handle: handle)
+            sqlite3_clear_bindings(statement)
             throw error
         }
-        return query
+        return statement
     }
 
     /// The values of `type` a context shows in `table`, those `predicate` selects or all, sorted by `order` then by
@@ -204,29 +201,31 @@ extension Database.Connection {
     ///     let query: PredicateSQL = try PredicateSQL(predicate, on: Database.Connection.document)
     ///     let notes: [Note] = try drafts.fetch(Note.self, in: "Note", where: query, orderedBy: ["(coalesce(ours, theirs) ->> '$.title') COLLATE SWIFT"], limit: 50)
     ///
-    /// Decode each candidate at most once, directly from SQLite’s buffer before the next step.
+    /// Each value is decoded in place, from SQLite's own buffer. A value that does not decode, or decodes with another
+    /// id, takes no place in the limit: when a sorted page meets one, the query runs once more in the same snapshot,
+    /// without a limit, skipping the rows already read, as the id breaks every tie in its order.
     mutating func fetch<T: Decodable & SendableMetatype>(_ type: T.Type, in table: String, where predicate: PredicateSQL?, orderedBy order: [String], limit: Int?) throws -> sending [T] {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
         if limit == 0 { return [] }
-        // Keep SQLite's bounded sort for a normal page. Without a stable sort,
-        // stream a single cursor and stop as soon as enough values decode.
-        var bound = order.isEmpty ? nil : limit
-        var skip = 0
+        // A sorted page lets SQLite keep only the first `limit` rows as it sorts. Unsorted, one pass reads rows until
+        // enough decode, so it needs no limit.
+        var bound: Int? = order.isEmpty ? nil : limit
+        var skipped: Int = 0
         var values: [T] = []
         let decoder: JSONBDecoder = JSONBDecoder()
-        while let query = try list(table, where: predicate, orderedBy: order, limit: bound, selecting: Database.Connection.document + ", id") {
-            let statement = query.statement
-            defer { listCache.release(query) }
-            var seen = 0
-            var stepped = sqlite3_step(statement)
+        while let statement: OpaquePointer = try list(table, where: predicate, orderedBy: order, limit: bound, selecting: Database.Connection.document + ", id") {
+            defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
+            var read: Int = 0
+            var stepped: Int32 = sqlite3_step(statement)
             while stepped == SQLITE_ROW {
-                seen += 1
-                if seen > skip {
-                    let address = Int(bitPattern: sqlite3_column_blob(statement, 0))
-                    let count = Int(sqlite3_column_bytes(statement, 0))
-                    if let bytes = UnsafeRawPointer(bitPattern: address),
-                       let value = try? decoder.decode(type, from: UnsafeRawBufferPointer(start: bytes, count: count)),
-                       Database.Row.matches(value, id: try rowID(statement, 1)) {
+                read += 1
+                // Its address passes through an `Int`, so the value decoded from it does not share the statement's
+                // isolation region and can be sent to the caller.
+                let address: Int = Int(bitPattern: sqlite3_column_blob(statement, 0))
+                if read > skipped, let bytes: UnsafeRawPointer = UnsafeRawPointer(bitPattern: address) {
+                    let count: Int = Int(sqlite3_column_bytes(statement, 0))
+                    if let value: T = try? decoder.decode(type, from: UnsafeRawBufferPointer(start: bytes, count: count)),
+                       Database.Row.matches(value, id: try Self.rowID(statement, 1)) {
                         values.append(value)
                         if values.count == limit { return values }
                     }
@@ -234,11 +233,9 @@ extension Database.Connection {
                 stepped = sqlite3_step(statement)
             }
             guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
-            // A full candidate page with a decode failure may hide readable rows.
-            // Reopen at most once in this snapshot. ORDER BY includes the unique id,
-            // so skip the exact prefix already tried without decoding it again.
-            guard let page = bound, seen == page else { break }
-            skip = seen
+            // A full page short of values hid unreadable rows: read on past them, once.
+            guard let page: Int = bound, read == page else { break }
+            skipped = read
             bound = nil
         }
         return values
@@ -251,9 +248,8 @@ extension Database.Connection {
     ///     let open: Int = try drafts.count(in: "Note", where: query)
     mutating func count(in table: String, where predicate: PredicateSQL?) throws -> Int {
         guard let handle: OpaquePointer = handle else { throw DatabaseError.closed }
-        guard let query = try list(table, where: predicate, orderedBy: [], limit: nil, selecting: "count(*)") else { return 0 }
-        let statement = query.statement
-        defer { listCache.release(query) }
+        guard let statement: OpaquePointer = try list(table, where: predicate, orderedBy: [], limit: nil, selecting: "count(*)") else { return 0 }
+        defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
         let stepped: Int32 = sqlite3_step(statement)
         guard stepped == SQLITE_ROW else { throw DatabaseError(code: stepped, handle: handle) }
         return Int(sqlite3_column_int64(statement, 0))
@@ -311,7 +307,7 @@ extension Database.Context {
                     guard bound == SQLITE_OK else { throw DatabaseError(code: bound, handle: handle) }
                     var stepped: Int32 = sqlite3_step(statement)
                     while stepped == SQLITE_ROW {
-                        found.append((type: table, row: row(try rowID(statement, 8), from: statement)))
+                        found.append((type: table, row: Database.Connection.row(try Database.Connection.rowID(statement, 8), from: statement)))
                         stepped = sqlite3_step(statement)
                     }
                     guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
@@ -347,13 +343,13 @@ extension Database.Context {
             guard let handle: OpaquePointer = drafts.handle else { throw DatabaseError.closed }
             guard let statement: OpaquePointer = try drafts.statement(ifTablesExist: #"SELECT token FROM container."_tokens" WHERE zone = ?1"#) else { return nil }
             defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
-            let name = zone ?? ""
-            let bound: Int32 = sqlite3_bind_text(statement, 1, name, Int32(name.utf8.count), transient)
+            let name: String = zone ?? ""
+            let bound: Int32 = sqlite3_bind_text(statement, 1, name, Int32(name.utf8.count), Database.Connection.transient)
             guard bound == SQLITE_OK else { throw DatabaseError(code: bound, handle: handle) }
             let stepped: Int32 = sqlite3_step(statement)
             if stepped == SQLITE_DONE { return nil }
             guard stepped == SQLITE_ROW else { throw DatabaseError(code: stepped, handle: handle) }
-            return blob(statement, 0)
+            return Database.Connection.blob(statement, 0)
         }
     }
 }

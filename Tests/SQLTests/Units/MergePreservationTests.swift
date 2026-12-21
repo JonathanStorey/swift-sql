@@ -194,7 +194,7 @@ import Versioning
     }
 }
 
-// MARK: Preservation regressions (API-002)
+// MARK: Preservation
 
 extension MergePreservationTests {
     struct Contact: Identifiable, Codable {
@@ -204,7 +204,7 @@ extension MergePreservationTests {
         var address: Address
     }
 
-    /// API-002: editing a top-level field keeps a nested field this type does not model.
+    /// Editing a top-level field keeps a nested field this type does not model.
     @Test func editingNamePreservesUnknownNestedField() throws {
         let database: Database = try Database()
         let inbox: Database.Context = Database.Context(database)

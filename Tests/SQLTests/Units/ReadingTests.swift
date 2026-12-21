@@ -155,10 +155,10 @@ import Versioning
     }
 }
 
-// MARK: Lifetime regressions (API-004)
+// MARK: Lifetime
 
 extension ReadingTests {
-    /// API-004: a context reading an attached container rejects reads once the database is closed.
+    /// A context reading an attached container rejects reads once the database is closed.
     @Test func existingContextRejectsReadsAfterDatabaseClose() throws {
         let database: Database = try Database()
         let context: Database.Context = Database.Context(database)

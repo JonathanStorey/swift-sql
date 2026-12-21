@@ -8,7 +8,7 @@ extension Scenarios {
     /// cannot read. Each is kept as the server sent it, stamped, kept out of lists and uploads, and read again once a
     /// corrected version arrives.
     @Suite struct Quarantining {
-        /// SQL-003: a record whose JSON names another id is kept, stamped `schemaMismatch`, and never shown, whether
+        /// A record whose JSON names another id is kept, stamped `schemaMismatch`, and never shown, whether
         /// the type was registered before it arrived or after.
         @Test(arguments: [true, false])
         func aRecordNamingAnotherIDIsQuarantinedUntilCorrected(registeredFirst: Bool) throws {
@@ -38,7 +38,7 @@ extension Scenarios {
             }
         }
 
-        /// SQL-003: a mismatched record arriving over an edit here never merges into it: the edit and its base stay.
+        /// A mismatched record arriving over an edit here never merges into it: the edit and its base stay.
         @Test func aRecordNamingAnotherIDNeverMergesIntoAnEditHere() throws {
             try Scenarios.play {
                 let server: TestServer = TestServer()
@@ -60,7 +60,7 @@ extension Scenarios {
             }
         }
 
-        /// SQL-003: a point read of a mismatched record never returns a note with another id.
+        /// A point read of a mismatched record never returns a note with another id.
         @Test func aRecordNamingAnotherIDIsNeverReadUnderTheWrongID() throws {
             try Scenarios.play {
                 let server: TestServer = TestServer()
@@ -73,7 +73,7 @@ extension Scenarios {
             }
         }
 
-        /// API-003: an unreadable record at the head of a page does not use up the page's limit.
+        /// An unreadable record at the head of a page does not use up the page's limit.
         @Test func anUnreadableRecordDoesNotStarveAPage() throws {
             try Scenarios.play {
                 let server: TestServer = TestServer()
