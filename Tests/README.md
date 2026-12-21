@@ -257,3 +257,30 @@ later or in reverse, relaunch, a newer app saving a field this one lacks), then 
 - `SnapshotRecoveryTests`: A failed snapshot can be retried.
 - `StreamingSaveTests`: A save streamed in pages: rollback and retry, concurrent contexts, tokens.
 - `SyncTests`: Downloads, merges waiting on a type, uploads and confirmations through a context.
+
+## Plans
+
+Benchmarks, edge-case tests and scenarios for relationships that are not written yet.
+
+### Benchmarks
+- `relationships` at 10,000 shelves (100,000 references), so a query that reads every reference or every holder shows its growth.
+  On the Mac today, both predicate queries grow about tenfold from 100 to 1,000 shelves.
+- Deleting a shelf that cascades to 10 and to 1,000 books, and a save that removes a book from a `.deleteOrphans` property.
+- Downloading 1,000 references from the server, per reference, against downloading 1,000 notes.
+- Reading `$books` on 1,000 fetched shelves, to price the closure that each read captures.
+
+### Edge-case tests
+- Every kind of id through `reference_id` and back through `reference_key`: UUID, `Int`, `UInt64` above `Int64.max`, `Double`, `String` with quotes and non-ASCII characters, and composite ids.
+- A reference whose target row is missing or deleted: `fetch`, `fetchCount` and a predicate all leave it out.
+- A reference whose target type was never registered on this device.
+- Link and unlink in one context before a save, and a link followed by a rollback.
+- A cycle of friends with `.cascade`, so a cascade stops after visiting each row once.
+- A reference read by an app version that no longer has the property, and by one whose property was renamed.
+- Every misuse that throws `DatabaseError(code: 20)`, such as reading `$books` outside a context.
+
+### Scenarios
+- Two devices give one book different shelves at the same time, so the to-one side ends with a single shelf on both devices.
+- A book edited on one device while its shelf cascades on the other.
+- A link made offline to a book that another device deleted.
+- 1,000 references reaching a second device on files.
+- Many-to-many with `.deleteOrphans` on both sides, across three devices in random play.
