@@ -1,3 +1,8 @@
+#if canImport(SQLite3)
+import SQLite3
+#else
+import CSQLite
+#endif
 import Foundation
 @testable import SQL
 import Testing
@@ -180,5 +185,50 @@ private func file(containing text: String) throws -> URL {
         let merged: Asset<Drawing> = try ours.merging(with: theirs, from: base)
         #expect(merged.wrappedValue == Drawing(rawValue: Data([1, 2, 3])))
         #expect(merged.projectedValue != ours.projectedValue)
+    }
+
+    // MARK: Counting uses
+
+    private struct Page: Codable, Identifiable {
+        var id: String = "p1"
+        @Asset var scan: Data? = nil
+    }
+
+    /// How many versions name each file, as `_assets` keeps it, for the files `bytes` would name.
+    private func uses(_ bytes: [Data], in database: Database) throws -> [Int] {
+        try database.transaction { (connection: inout Database.Connection) throws -> [Int] in
+            let statement: OpaquePointer = try connection.statement(#"SELECT uses FROM main."_assets" WHERE name = ?1"#)
+            defer { sqlite3_reset(statement) }
+            return bytes.map { (data: Data) -> Int in
+                defer { sqlite3_reset(statement) }
+                sqlite3_bind_text(statement, 1, data.assetName, -1, Database.Connection.transient)
+                return sqlite3_step(statement) == SQLITE_ROW ? Int(sqlite3_column_int64(statement, 0)) : -1
+            }
+        }
+    }
+
+    /// Each write counts the files a row's versions name, so a file no version names reads 0, which is all an
+    /// open looks for.
+    @Test func eachWriteCountsTheVersionsNamingAFile() throws {
+        let url: URL = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".sqlite")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let database: Database = try Database(at: url)
+        let context: Database.Context = database.mainContext
+        let (one, two): (Data, Data) = (Data([1]), Data([2]))
+        context.insert(Page(scan: one))
+        context.insert(Page(id: "p2", scan: one))
+        try context.save()
+        #expect(try uses([one, two], in: database) == [2, -1], "Two rows name it.")
+        context.insert(Page(scan: two))
+        try context.save()
+        #expect(try uses([one, two], in: database) == [1, 1])
+        context.delete(Page.self, id: "p2")
+        context.delete(Page.self, id: "p1")
+        try context.save()
+        #expect(try uses([one, two], in: database) == [0, 0])
+        try database.close()
+        let reopened: Database = try Database(at: url)
+        #expect(try uses([one, two], in: reopened) == [-1, -1], "The open removed both, and their counts.")
+        #expect(!FileManager.default.fileExists(atPath: reopened.assetsDirectory.appending(path: one.assetName).path()))
     }
 }

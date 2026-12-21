@@ -150,7 +150,7 @@ extension Database.Connection {
                     CREATE INDEX main."\#(table).waiting" ON "\#(table)" (id)
                         WHERE ours IS NOT NULL AND base IS NOT NULL AND failure IS NULL;
                     CREATE INDEX main."\#(table).sending" ON "\#(table)" (modified) WHERE upload IS NOT NULL;
-                    """#
+                    """# + Self.assetTriggers(on: table)
             }
             let created: Int32 = sqlite3_exec(handle, create, nil, nil, nil)
             guard created == SQLITE_OK else { throw DatabaseError(code: created, handle: handle) }
