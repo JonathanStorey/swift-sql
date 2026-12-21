@@ -1,6 +1,7 @@
 # swift-sql tests
 
-Every test is in the `SQLTests` target, in four folders:
+The `SQLMacrosTests` target checks what `@Reference` and `@References` expand to and the errors they give. Every other
+test is in the `SQLTests` target, in four folders:
 
 - `SQLTests/Units`: Unit suites, one subject each, on hand-built rows and single databases. They run on every `swift test`.
 - `SQLTests/Scenarios`: Stories of devices syncing through a test server, each named as a sentence. They run on every `swift test`, and are timed with `BENCHMARK=1`.
@@ -73,6 +74,8 @@ BENCHMARK=1 BENCHMARK_BASELINE=/tmp/base.json swift test -c release -Xswiftc -en
 - `listPerson`: On a 10,000-row file: translating a predicate, filtering and sorting per row (with and without 50 drafts), the first page of 50 (also after a commit and with drafts), a page by name scanning and through its index, its second fetch and the commit that builds its index, a lookup by name, an indexed count, and a single-row save with and without the page's index.
 - `assetPages`: `@Asset` on a 1,000-row file, a 1 KiB file per row: opening, which removes the files no version names anymore without reading any row, per row and beside a file with no assets; saving one new file; the first page of 50.
 - `overheads`: An empty transaction, and making a key from a String, Int or UUID id.
+- `relationships`: Shelves of 10 books at 1,000, 10,000 and 100,000 references: linking one and saving, a shelf's books and their count, that count for each of up to 1,000 fetched shelves, shelves by a book's title and books on a shelf by predicate, deleting a shelf that cascades to 10 books, and letting go of an orphan under `.deleteOrphans`. The larger size costing more per query than its holders explain means a query reads every reference.
+- `relationshipDownloads`: Downloading 1,000 references against 1,000 books, per row.
 - `uuidKeys`: SQLite alone, UUID keys as text against 16 bytes. Printed for reference, not guarded.
 
 ### Other benchmark files
@@ -189,6 +192,20 @@ base branch as `Scenario <name>`. A test with arguments keeps one entry per argu
 - `aRecordNamingAnotherIDIsNeverReadUnderTheWrongID`
 - `anUnreadableRecordDoesNotStarveAPage`
 
+### Relationships (`@Reference` and `@References`, each reference a synced row)
+- `friendsSyncFromEitherDirectionAndSurviveRelaunch`: a property that answers itself, on a file.
+- `anIDCanMatchBeforeItsTargetArrives`
+- `twoContextsCannotGiveOneBookTwoShelves`: a to-one side claimed by two contexts.
+- `aCascadeOnOneDeviceDeletesTheBooksOnTheOther`
+- `theSameReferenceMadeOnTwoDevicesIsOneReference`
+- `anOrphanIsDeletedOnlyOnceNoDeviceHoldsIt`: `.deleteOrphans` across devices.
+- `aRelationshipPredicateSeesDraftsOverTheDatabase`
+- `twoDevicesGivingOneBookDifferentShelvesAgreeOnOne`: the newer reference wins on every device.
+- `anEditRacingACascadeWaitsForTheAppToRestoreTheBook`
+- `aLinkToABookDeletedElsewhereHoldsNothing`
+- `aThousandReferencesReachASecondDeviceOnFiles`
+- `randomTaggingOnThreeDevicesConverges(seed:)`: `.deleteOrphans` many-to-many in seeded random play.
+
 ### Sharing a file (an app and its extension, two `Database`s on one file)
 - `anExtensionsSaveAndTheAppsSaveBothLand`
 - `aDownloadByTheExtensionCannotStrandTheAppsMerge`
@@ -237,6 +254,7 @@ later or in reverse, relaunch, a newer app saving a field this one lacks), then 
 - `MergingTests`: `Row.status` and `Row.merging(_:using:)` on hand-built rows.
 - `PredicateTests`, `PredicateParityTests`, `ValueTypePredicateTests`: Predicates and sorts run by SQLite, each checked against Swift.
 - `PreservationOptimizationTests`: Reordered keys and identities do not count as edits.
+- `ReferencesTests`, `RelationshipReferenceTests`: Relationship properties, their references, context edits, delete rules and predicates. Edge cases: every kind of id (UUID, negative and unsigned integers, `Double`, quoted and non-ASCII text, composite ids declared out of sorted order), a missing, deleted or never-registered target, a link undone or rolled back before a save, a cascade around a cycle, a reference made through a property this version lacks, and misuse throwing code 20.
 - `ReadingTests`: A context's read-only view of the last commit.
 - `RegistrationTests`: Registering a type, and its recovery after a failed commit.
 - `RowTests`: `Row` built from a value, its id, and its sync states.
@@ -245,3 +263,4 @@ later or in reverse, relaunch, a newer app saving a field this one lacks), then 
 - `SnapshotRecoveryTests`: A failed snapshot can be retried.
 - `StreamingSaveTests`: A save streamed in pages: rollback and retry, concurrent contexts, tokens.
 - `SyncTests`: Downloads, merges waiting on a type, uploads and confirmations through a context.
+
