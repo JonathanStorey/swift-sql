@@ -7,12 +7,54 @@ import Foundation
 import Synchronization
 
 extension Database {
+    /// Two generations bound both the number and UTF-8 size of remembered names.
+    /// Repeated shapes move to the current generation on their next use.
+    struct IndexRequests {
+        static let capacity = 256
+        static let budget = 128 * 1024
+        private var current: [String: Bool] = [:]
+        private var previous: [String: Bool] = [:]
+        private var bytes = 0
+        private(set) var truncated = false
+        var count: Int { current.count + previous.count }
+
+        mutating func ask(_ name: String) -> Bool? {
+            if let answer = current[name] { return answer }
+            let size = name.utf8.count
+            guard size <= Self.budget else {
+                truncated = true
+                return nil
+            }
+            let answer = previous.removeValue(forKey: name)
+            if current.count == Self.capacity || bytes + size > Self.budget {
+                if !previous.isEmpty { truncated = true }
+                previous = current
+                current = [:]
+                bytes = 0
+            }
+            current[name] = answer ?? false
+            bytes += size
+            return answer
+        }
+
+        mutating func settle(_ name: String) {
+            if current[name] != nil { current[name] = true }
+            else if previous[name] != nil { previous[name] = true }
+        }
+
+        // Once history is incomplete, an absent request cannot prove that an
+        // existing index is unused. Keep it instead of churning the schema.
+        var completeHistory: [String]? {
+            truncated ? nil : Array(current.keys) + Array(previous.keys)
+        }
+    }
+
     /// The most indexes list fetches build on one table. Each index costs every save that writes a row of the table
     /// about a tenth more, so a table keeps the ones its fetches ask for, and one no longer asked for gives way.
     static let indexesPerTable: Int = 6
 
     /// Builds the index on `columns` of `table` that a list fetch of this shape reads through, the second time a fetch
-    /// asks for it in this launch: so a search run once never costs every later save an index, and the fetches an app
+    /// asks for it within the retained history: so a search run once never costs every later save an index, and the fetches an app
     /// repeats are fast from their second run. The index stays in the file, so later launches start with it.
     ///
     ///     database.index(["(coalesce(ours, theirs) ->> '$.lastName') COLLATE SWIFT ASC", "id"], on: "Person")
@@ -31,11 +73,7 @@ extension Database {
     func index(_ columns: [String], on table: String) {
         guard !columns.isEmpty, !columns.contains(where: { (column: String) -> Bool in column.contains("COLLATE LOCALIZED") }) else { return }
         let name: String = "\(table)(\(columns.joined(separator: ", ")))"
-        let asked: Bool? = indexes.withLock { (indexes: inout [String: Bool]) -> Bool? in
-            let asked: Bool? = indexes[name]
-            if asked == nil { indexes[name] = false }
-            return asked
-        }
+        let asked = indexes.withLock { $0.ask(name) }
         // Built on the second ask only: the first only counts, and a built one needs nothing.
         guard asked == false else { return }
         let settled: Bool? = connection.withLockIfAvailable { (connection: inout Connection) -> Bool in
@@ -62,7 +100,7 @@ extension Database {
             if built.count >= Database.indexesPerTable {
                 // Full: one no fetch has asked for in this launch makes room, as an index an app still reads is asked
                 // for every launch, and one it no longer reads, such as after an update changed its fetches, is not.
-                let asked: [String] = indexes.withLock { (indexes: inout [String: Bool]) -> [String] in Array(indexes.keys) }
+                guard let asked = indexes.withLock({ $0.completeHistory }) else { return true }
                 guard let unused: String = built.first(where: { (built: String) -> Bool in
                     !asked.contains { (asked: String) -> Bool in serves(built, asked) }
                 }) else { return true }
@@ -73,6 +111,6 @@ extension Database {
             sqlite3_exec(handle, #"CREATE INDEX IF NOT EXISTS main."\#(quoted)" ON "\#(table)" (\#(columns.joined(separator: ", ")))"#, nil, nil, nil)
             return true
         }
-        if settled == true { indexes.withLock { (indexes: inout [String: Bool]) -> Void in indexes[name] = true } }
+        if settled == true { indexes.withLock { $0.settle(name) } }
     }
 }
