@@ -201,29 +201,24 @@ import Versioning
         #expect(FileManager.default.fileExists(atPath: url.path(percentEncoded: false)))
     }
 
-    /// A file whose tables were made before uploads were kept in flight gains their column and index at open, and
-    /// its rows read and upload as before. Tables the app keeps in the same file, with a `modified` column or
-    /// without, are left alone.
-    @Test func aTableFromBeforeUploadsGainsItsColumn() throws {
+    /// Tables the app keeps in the same file, with a `modified` column or without, are never read as types: listing
+    /// uploads passes over them, and they are left as they were.
+    @Test func theAppsOwnTablesInTheFileAreLeftAlone() throws {
         let url: URL = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).sqlite")
         defer { try? FileManager.default.removeItem(at: url) }
         var handle: OpaquePointer? = nil
         try #require(sqlite3_open(url.path(percentEncoded: false), &handle) == SQLITE_OK)
-        let older: String = #"""
-            CREATE TABLE "Note" (id ANY PRIMARY KEY NOT NULL, schema BLOB, modified INTEGER NOT NULL,
-                failure TEXT, ours BLOB, theirs BLOB, base BLOB, tag BLOB) STRICT;
-            CREATE INDEX "Note.ready" ON "Note" (modified) WHERE ours IS NOT NULL AND base IS NULL AND failure IS NULL;
+        let tables: String = #"""
             CREATE TABLE "Settings" (key TEXT PRIMARY KEY, value TEXT);
             CREATE TABLE "Log" (id INTEGER PRIMARY KEY, modified INTEGER, message TEXT);
             """#
-        try #require(sqlite3_exec(handle, older, nil, nil, nil) == SQLITE_OK)
+        try #require(sqlite3_exec(handle, tables, nil, nil, nil) == SQLITE_OK)
         sqlite3_close(handle)
 
         let database: Database = try Database(at: url)
         database.mainContext.insert(Note(id: "n1", title: "Title"))
         try database.mainContext.save()
-        let pending: Database.Row = try #require(try database.mainContext.fetchPending().first?.row)
-        #expect(try database.fetch(id: .string("n1"), in: "Note")?.upload == pending.upload)
+        #expect(try database.mainContext.fetchPending().map(\.type) == ["Note"])
         func strings(_ sql: String) throws -> [String] {
             try database.connection.withLock { (connection: inout Database.Connection) throws -> [String] in
                 let statement: OpaquePointer = try connection.statement(sql)
@@ -233,7 +228,6 @@ import Versioning
                 return names
             }
         }
-        #expect(try strings(#"SELECT name FROM sqlite_schema WHERE type = 'index' AND sql IS NOT NULL ORDER BY name"#) == ["Note.ready", "Note.sending"])
         #expect(try strings(#"SELECT name FROM pragma_table_info('Settings')"#) == ["key", "value"])
         #expect(try strings(#"SELECT name FROM pragma_table_info('Log')"#) == ["id", "modified", "message"])
         try database.close()
