@@ -207,12 +207,16 @@ extension Scenarios {
                 for row: Database.Row in try device.rows() where row.failure != nil || row.base != nil {
                     problems.append("device \(index) left \(try TestDevice.describe(row))")
                 }
-                // A stamped row is read without decoding checks, so every stamp must mean the value decodes and its own
-                // id is the row's key, however the merges, downloads and relaunches fell.
-                for row: Database.Row in try device.rows() where row.schema != nil && row.value != nil {
-                    let note: Note? = try? row.decode(Note.self)
-                    if note.map({ (note: Note) -> Database.Row.ID in .string(note.id) }) != row.id {
+                // A stamped row is read without decoding checks, and an edit over it writes the app's type whole, so
+                // every stamp must mean the value decodes, the app's type reads every field, and its own id is the
+                // row's key, however the merges, downloads and relaunches fell.
+                for row: Database.Row in try device.rows() where row.schema != nil {
+                    guard let bytes: Data = row.value else { continue }
+                    let checked: (value: Note, readsEveryKey: Bool)? = try? JSONBDecoder().decode(Note.self, checking: bytes)
+                    if checked.map({ (checked: (value: Note, readsEveryKey: Bool)) -> Database.Row.ID in .string(checked.value.id) }) != row.id {
                         problems.append("device \(index) stamped a schema on \(try TestDevice.describe(row)), whose value is not its own")
+                    } else if checked?.readsEveryKey != true {
+                        problems.append("device \(index) stamped a schema on \(try TestDevice.describe(row)), whose value has a field the app lacks")
                     }
                 }
             }

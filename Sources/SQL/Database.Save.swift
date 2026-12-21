@@ -110,8 +110,9 @@ extension Database {
                                 // from `base`, the version before it, and otherwise the next pull brings one.
                                 // A value that changed, such as a newer version taken whole, is not yet validated.
                                 if row.value != stored?.value { row.schema = nil }
-                                // Only a version left to merge needs the type; any other answer writes as it is.
-                                if let schema, row.needsMerge {
+                                // A version left to merge, or a value no longer validated, is settled by the type
+                                // now; any other answer writes as it is.
+                                if let schema, row.needsMerge || (row.value != nil && row.schema != schema.id) {
                                     try connection.reconcile(row, over: stored, using: schema, refusal: refusal)
                                 } else {
                                     if let refusal { row.failure = refusal }

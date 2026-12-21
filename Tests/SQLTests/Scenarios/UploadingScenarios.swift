@@ -472,5 +472,29 @@ extension Scenarios {
                 #expect(try server.note("n1")?.body == "Edited")
             }
         }
+
+        /// An upload's answer arrives after a pull brought a version the app must not trust over what was sent: one
+        /// naming another note, or with a field this version cannot read. The answer takes it unstamped and settles it
+        /// at once: stamped `schemaMismatch`, never shown, and never uploaded over.
+        @Test(arguments: [
+            #"{"id":"other","title":"Sent","body":"Body","likes":0}"#,
+            #"{"id":"n1","title":"Sent","body":"Body","likes":"many"}"#,
+        ])
+        func anUntrustedVersionTakenAtAnAnswerIsQuarantined(json: String) throws {
+            try Scenarios.play(variant: json.contains("other") ? "another id" : "unreadable field") {
+                let (server, phone, _): (TestServer, TestDevice, TestDevice) = try Editing.synced()
+                try phone.register()
+                try phone.edit(note: "n1") { $0.title = "Sent" }
+                let inFlight: [TestDevice.Upload] = try phone.upload()
+                server.write(json, id: "n1")
+                try phone.pull()
+                try phone.confirm(inFlight)
+                let row: Database.Row = try #require(try phone.row("n1"))
+                #expect(row.schema == nil)
+                #expect(row.failure == .schemaMismatch)
+                #expect(try phone.note("n1") == nil)
+                #expect(try phone.waiting().isEmpty)
+            }
+        }
     }
 }
