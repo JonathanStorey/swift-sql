@@ -86,7 +86,7 @@ extension Database {
         /// `document`, JSONB, with each asset's file copied into this folder and its URL replaced by the copy's name,
         /// every other field's bytes kept exactly: what a save writes for a draft or a merge.
         ///
-        /// The copy is written under a hidden name and renamed to `<checksum>.asset` only once complete, so a file
+        /// The copy is written in the `.copies` folder and linked as `<checksum>.asset` only once complete, so a file
         /// of that name is always whole, and one already there is the same bytes, so equal files share it. A file
         /// already in this folder keeps its name, and a name stays as it is. A file that cannot be read keeps its
         /// URL, and reads as `nil`.
@@ -111,7 +111,9 @@ extension Database {
                 let copies: URL = directory.appending(path: Database.Assets.copies, directoryHint: .isDirectory)
                 try manager.createDirectory(at: copies, withIntermediateDirectories: true)
                 let copy: URL = copies.appending(path: name)
-                try data.write(to: copy, options: .atomic)
+                // A plain write: until the link below, the copy has no name a row could read, and a partial one
+                // left by a crash is overwritten here or removed by the next open.
+                try data.write(to: copy)
                 // Another save may have published the same bytes first.
                 do { try manager.linkItem(at: copy, to: file) }
                 catch { if !manager.fileExists(atPath: file.path(percentEncoded: false)) { throw error } }
@@ -258,6 +260,40 @@ extension Database.Connection {
                 }
             } else {
                 removed = copied
+            }
+            // A table whose type has not registered since its rows were written has no triggers, so its rows are
+            // not counted, and one may name a file another type's deleted row shared. Only its rows are read, and
+            // only when there is something to remove; a name held there is kept, and counted once its type registers.
+            if removed.contains(where: \.isAssetName) {
+                let names: Data = try JSONEncoder().encode(removed)
+                let list: OpaquePointer = try statement(#"SELECT name FROM main.sqlite_schema AS t WHERE type = 'table' AND name NOT LIKE 'sqlite\_%' ESCAPE '\' AND name NOT LIKE '\_%' ESCAPE '\' AND sql LIKE '%failure TEXT, ours BLOB, theirs BLOB, base BLOB, tag BLOB%' AND NOT EXISTS (SELECT 1 FROM main.sqlite_schema WHERE type = 'trigger' AND name = t.name || '.assets.insert')"#)
+                var uncounted: [String] = []
+                var code: Int32 = sqlite3_step(list)
+                while code == SQLITE_ROW {
+                    if let text: UnsafePointer<UInt8> = sqlite3_column_text(list, 0) { uncounted.append(String(cString: text)) }
+                    code = sqlite3_step(list)
+                }
+                sqlite3_reset(list)
+                guard code == SQLITE_DONE else { return }
+                for table: String in uncounted {
+                    let columns: String = ["ours", "theirs", "base", "upload_sent(upload)"].map { (column: String) -> String in
+                        #"SELECT j.value FROM main."\#(table)", json_each(\#(column)) AS j WHERE instr(\#(column == "upload_sent(upload)" ? "upload" : column), X'2E6173736574') AND j.type = 'text' AND j.value IN (SELECT value FROM json_each(?1))"#
+                    }.joined(separator: " UNION ")
+                    let held: OpaquePointer = try statement(columns)
+                    defer { sqlite3_reset(held); sqlite3_clear_bindings(held) }
+                    code = names.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) -> Int32 in
+                        sqlite3_bind_text(held, 1, bytes.baseAddress?.assumingMemoryBound(to: CChar.self), Int32(bytes.count), Self.transient)
+                    }
+                    guard code == SQLITE_OK else { return }
+                    var kept: Set<String> = []
+                    code = sqlite3_step(held)
+                    while code == SQLITE_ROW {
+                        if let text: UnsafePointer<UInt8> = sqlite3_column_text(held, 0) { kept.insert(String(cString: text)) }
+                        code = sqlite3_step(held)
+                    }
+                    guard code == SQLITE_DONE else { return }
+                    removed.removeAll(where: kept.contains)
+                }
             }
             // A name is only ever a file of this folder's own naming, never a path a document could spell.
             for name: String in removed where name.isAssetName {

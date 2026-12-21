@@ -247,4 +247,32 @@ private func file(containing text: String) throws -> URL {
         try database.register(Page.self)
         #expect(try uses([Data([3])], in: database) == [1])
     }
+
+    /// A file a deleted row of a registered type shared with a row of a type not registered since it was written,
+    /// whose table counts nothing, is kept by the next open, which reads that table for the names it would remove.
+    @Test func aFileAnUncountedRowNamesIsKept() throws {
+        struct Sheet: Codable, Identifiable {
+            var id: String = "s1"
+            @Asset var scan: Data? = nil
+        }
+        let url: URL = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".sqlite")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let database: Database = try Database(at: url)
+        let bytes: Data = Data([4])
+        let inbox: Database.Context = Database.Context(database)
+        try inbox.insert(json: #"{"id":"s1","scan":"\#(bytes.assetName)"}"#, id: .string("s1"), tag: Data([1]), type: Database.tableName(for: Sheet.self))
+        try inbox.save()
+        let context: Database.Context = database.mainContext
+        context.insert(Page(scan: bytes))
+        try context.save()
+        context.delete(Page.self, id: "p1")
+        try context.save()
+        #expect(try uses([bytes], in: database) == [0], "Only the page counted, and it is gone.")
+        try database.close()
+        let reopened: Database = try Database(at: url)
+        #expect(FileManager.default.fileExists(atPath: reopened.assetsDirectory.appending(path: bytes.assetName).path()), "The sheet still names it.")
+        #expect(try uses([bytes], in: reopened) == [-1])
+        try reopened.register(Sheet.self)
+        #expect(try uses([bytes], in: reopened) == [1], "Counted once its type registers.")
+    }
 }
