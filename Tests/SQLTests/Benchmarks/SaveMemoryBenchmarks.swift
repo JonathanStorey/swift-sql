@@ -14,11 +14,11 @@ import Versioning
 ///
 ///     BENCHMARK_MEMORY=1 swift test -c release -Xswiftc -enable-testing --filter streamingSaveMemory
 @Test(.enabled(if: ProcessInfo.processInfo.environment["BENCHMARK_MEMORY"] != nil))
-func streamingSaveMemory() throws {
+func streamingSaveMemory() async throws {
     let count: Int = 2_500
     let body: String = String(repeating: "x", count: 100 * 1_024)
     let payload: Double = Double(count * body.utf8.count)
-    try Scenarios.onFile { (url: URL) throws -> Void in
+    try await Scenarios.onFile { (url: URL) async throws -> Void in
         let database: Database = try Database(at: url)
         let inbox: Database.Context = Database.Context(database)
         for index in 0..<count {

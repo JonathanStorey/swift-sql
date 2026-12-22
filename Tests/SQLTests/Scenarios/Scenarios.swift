@@ -18,14 +18,14 @@ import Testing
     /// Plays `story` once, as a test, and when benchmarking, times it again and checks the time for one run under
     /// the scenario's name. A test with arguments names its `variant`, such as its seed, so each keeps its own
     /// baseline.
-    static func play(_ name: String = #function, variant: String? = nil, iterations: Int = 50, _ story: () throws -> Void) throws {
-        try story()
+    static func play(_ name: String = #function, variant: String? = nil, iterations: Int = 50, _ story: () async throws -> Void) async throws {
+        try await story()
         guard ProcessInfo.processInfo.environment["BENCHMARK"] != nil else { return }
         let clock: ContinuousClock = ContinuousClock()
         var best: Duration = .seconds(3_600)
         for _ in 0..<5 {
-            let elapsed: Duration = try clock.measure {
-                for _ in 0..<iterations { try story() }
+            let elapsed: Duration = try await clock.measure {
+                for _ in 0..<iterations { try await story() }
             }
             best = min(best, elapsed)
         }
@@ -37,10 +37,10 @@ import Testing
 
     /// Runs `body` with the URL of a database file in a new folder, then removes the folder and everything in it,
     /// write-ahead log included.
-    static func onFile(_ body: (URL) throws -> Void) throws {
+    static func onFile(_ body: (URL) async throws -> Void) async throws {
         let folder: URL = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
-        try body(folder.appending(path: "Notes.sqlite"))
+        try await body(folder.appending(path: "Notes.sqlite"))
     }
 }

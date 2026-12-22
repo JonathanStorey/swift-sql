@@ -32,13 +32,13 @@ extension Scenarios {
             }
         }
 
-        @Test func aListShowsDraftsOverTheLatestSync() throws {
-            try Scenarios.play {
-                let (_, phone, mac): (TestServer, TestDevice, TestDevice) = try Editing.synced()
+        @Test func aListShowsDraftsOverTheLatestSync() async throws {
+            try await Scenarios.play {
+                let (_, phone, mac): (TestServer, TestDevice, TestDevice) = try await Editing.synced()
                 try phone.insert(Note(id: "n2", title: "Apples"))
                 try phone.insert(Note(id: "n3", title: "Cherries"))
-                try phone.sync()
-                try mac.sync()
+                try await phone.sync()
+                try await mac.sync()
                 // Drafts list in their place: an edit moves a note, and a new one joins.
                 try phone.draftEdit(note: "n3") { $0.title = "Bananas" }
                 phone.draft(Note(id: "n4", title: "Dates"))
@@ -46,8 +46,8 @@ extension Scenarios {
                 // The mac retitles one note and deletes another, and the pull lands under the drafts.
                 try mac.edit(note: "n1") { $0.title = "Avocados" }
                 try mac.delete(note: "n2")
-                try mac.sync()
-                try phone.pull()
+                try await mac.sync()
+                try await phone.pull()
                 #expect(try phone.notes().map(\.title) == ["Avocados", "Bananas", "Dates"])
                 #expect(try phone.notes(limit: 2).map(\.title) == ["Avocados", "Bananas"])
                 #expect(try phone.database.mainContext.fetchCount(Note.self) == 3)
@@ -55,14 +55,14 @@ extension Scenarios {
                 try phone.save()
                 #expect(try phone.drafts().isEmpty)
                 #expect(try phone.notes().map(\.title) == ["Avocados", "Bananas", "Dates"])
-                try phone.sync()
-                try mac.sync()
+                try await phone.sync()
+                try await mac.sync()
                 #expect(try mac.notes() == phone.notes())
             }
         }
 
-        @Test func aListShownTwiceReadsThroughAnIndexAfterTheNextSave() throws {
-            try Scenarios.play(iterations: 10) {
+        @Test func aListShownTwiceReadsThroughAnIndexAfterTheNextSave() async throws {
+            try await Scenarios.play(iterations: 10) {
                 let phone: TestDevice = try TestDevice(TestServer())
                 // Titles of two digits, so their text order is their number's: n49 is titled 50, first by title.
                 for index: Int in 0..<50 { try phone.insert(Note(id: "n\(index)", title: "Title \(99 - index)")) }
@@ -81,25 +81,25 @@ extension Scenarios {
             }
         }
 
-        @Test func aSecondTypeSyncsBesideNotes() throws {
-            try Scenarios.play {
-                let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try Editing.synced()
+        @Test func aSecondTypeSyncsBesideNotes() async throws {
+            try await Scenarios.play {
+                let (server, phone, mac): (TestServer, TestDevice, TestDevice) = try await Editing.synced()
                 let chores: String = Database.tableName(for: Chore.self)
                 phone.database.mainContext.insert(Chore(id: "c1", task: "Sweep"))
                 phone.database.mainContext.insert(Chore(id: "c2", task: "Dust"))
                 // The edit's save saves the chores with it, in one transaction.
                 try phone.edit(note: "n1") { $0.title = "With chores" }
                 #expect(Set(try phone.waiting().map(\.type)) == [TestServer.table, chores])
-                try phone.sync()
-                try mac.sync()
+                try await phone.sync()
+                try await mac.sync()
                 #expect(server.json("c1", type: chores) != nil)
                 #expect(try mac.database.mainContext.fetch(Chore.self, id: "c1") == Chore(id: "c1", task: "Sweep"))
                 #expect(try mac.note("n1")?.title == "With chores")
                 // The mac checks one off, and the phone lists what is left.
                 mac.database.mainContext.insert(Chore(id: "c1", task: "Sweep", done: true))
                 try mac.save()
-                try mac.sync()
-                try phone.sync()
+                try await mac.sync()
+                try await phone.sync()
                 let left: [Chore] = try phone.database.mainContext.fetch(Chore.self, where: #Predicate<Chore> { $0.done == false })
                 #expect(left == [Chore(id: "c2", task: "Dust")])
                 #expect(try phone.database.mainContext.fetchCount(Chore.self) == 2)

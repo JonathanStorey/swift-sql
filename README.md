@@ -84,8 +84,8 @@ files as read-only and assign a new value to edit one. A missing file reads as `
 Move or back up the folder with the database. Rows store relative names, and fetching resolves them to file URLs.
 Each write counts how many versions of a row name each file: its value, the server's version, a merge's base and an unanswered upload. Reopening removes the files whose count reached zero, and copies from a save that rolled back, without reading any row. While another
 process, such as an app extension, is saving, reopening skips this rather than wait, and the next open does it. A database in
-memory removes its temporary folder when released. The schema marks each file with `x-asset` so a future sync
-adapter can transfer it as a separate record field.
+memory removes its temporary folder when released. The schema marks each file with `x-asset`, and a server sends each
+file as its own record field, as the next section describes.
 
 ## Reading values
 
@@ -217,10 +217,30 @@ that breaks these rules is a programmer error, and traps on its first use.
 
 ## Syncing
 
-The sync interface is internal while it is designed. A sync adapter receives a server's versions, deletions and
-answers through a context of its own, with each record's tag, such as an ETag or CloudKit's system fields. It collects
-what to upload with `fetchPending(type:limit:)`. Each upload carries an idempotency key the server keeps, so an upload
-whose answer was lost is sent again and answered as the first one was, and no change is ever saved twice.
+A database syncs with any `SyncableServer`, given when it opens. `Database` stays one concrete type, so a server's own
+types never reach the app: records travel as JSON text, and a server keeps its tags and change token as `Data`.
+
+```swift
+let database: Database = try Database(at: url, server: MyServer())
+try await database.sync()   // fetchChanges(into:), then sendChanges(from:)
+```
+
+A server implements `fetchChanges(into:)` and `sendChanges(from:)`, and `start(session:)` if it syncs on its own
+schedule. Both work through a `Database.Session`:
+
+- `token()` is where the last fetch ended. Each page of changes is saved by `transaction(_:)`, whose `Batch` inserts
+  each `Database.Snapshot` (type, id, JSON or nil for a deletion, and the server's tag) and then the page's token.
+- `pending(limit:)` hands out the uploads. Each carries an `upload` key the server must keep with the version it saves,
+  so an upload sent again after a lost answer is answered as the first send was, and no change is saved twice. A
+  server answers each in a transaction with `insert(_:tag:)`, `insert(_:failure:)` or `insert(conflicted:)`.
+- An upload's `theirs` is the server's version as stored here, to compute a patch against with swift-versioning's
+  `JSONRepresentation.difference(from:)`; the server's package depends on swift-versioning itself.
+- An upload's `assets` maps each `@Asset` field to its file's name, and `url(forAsset:)` is the file to send. A
+  download hands its files to `insert(_:assets:)`, and the save copies them into the database's folder.
+
+A download never merges inside the server's transaction. It merges with a change made here at the app's next save,
+or once its type registers, so a server needs no list of the app's types and syncs types it cannot read. Calls to
+`sync()` made while one runs share the next run, and `Context.refresh()` runs one for a pull to refresh. `Local`, the default server, never syncs.
 
 ## JSONB coders
 

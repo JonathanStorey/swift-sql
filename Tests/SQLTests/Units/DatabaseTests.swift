@@ -334,25 +334,20 @@ import Versioning
         try reopened.close()
     }
 
-    @Test func zeroBytesSeparateTextKeysAndZones() throws {
+    @Test func zeroBytesSeparateTextKeys() throws {
         let context = Database.Context(try Database())
         let keys = ["é", "é\0", "é\0雪", "é\0雪\0b"]
-        for (index, key) in keys.enumerated() {
+        for key in keys {
             context.insert(Note(id: key, title: key))
-            context.insert(token: Data([UInt8(index)]), zone: key)
         }
         try context.save()
-        for (index, key) in keys.enumerated() {
+        for key in keys {
             #expect(try context.fetch(Note.self, id: key)?.title == key)
-            #expect(try context.fetchToken(zone: key) == Data([UInt8(index)]))
         }
         context.delete(Note.self, id: "é\0")
-        context.insert(token: nil, zone: "é\0")
         try context.save()
         #expect(try context.fetch(Note.self, id: "é\0") == nil)
-        #expect(try context.fetchToken(zone: "é\0") == nil)
         #expect(try context.fetch(Note.self, id: "é")?.title == "é")
-        #expect(try context.fetchToken(zone: "é") == Data([0]))
     }
 
     /// A UUID id, as `uuidString` spells it, is keyed by its 16 bytes and read back as the same string. Any other

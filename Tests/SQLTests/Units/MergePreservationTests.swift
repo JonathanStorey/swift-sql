@@ -109,23 +109,23 @@ import Versioning
     }
 
     @Test(arguments: [true, false])
-    func peerControlsUnmodeledField(remove: Bool) throws {
+    func peerControlsUnmodeledField(remove: Bool) async throws {
         let server = TestServer()
         let phone = try TestDevice(server)
         server.write(#"{"id":"n1","title":"T","body":"","likes":0,"color":"red"}"#, id: "n1")
-        try phone.pull()
+        try await phone.pull()
         try phone.draftEdit(note: "n1") { $0.title = "local" }
         server.write(remove ? #"{"id":"n1","title":"T","body":"","likes":0}"# :
             #"{"id":"n1","title":"T","body":"","likes":0,"color":"blue"}"#, id: "n1")
-        try phone.pull()
+        try await phone.pull()
         try phone.save()
-        try phone.sync()
+        try await phone.sync()
         let json = try #require(server.json("n1"))
         #expect(try server.note("n1")?.title == "local")
         #expect(remove ? !json.contains("color") : json.contains(#""color":"blue""#))
     }
 
-    @Test func fieldSurvivesTenEditsAndReopen() throws {
+    @Test func fieldSurvivesTenEditsAndReopen() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -135,12 +135,12 @@ import Versioning
         for batch in 0..<2 {
             let phone = try TestDevice(server, at: url)
             try phone.register()
-            try phone.pull()
+            try await phone.pull()
             for i in 1...5 {
                 try phone.edit(note: "n1") { $0.title = String(batch * 5 + i) }
                 #expect(try phone.row("n1")?.json?.contains(#""color":"red""#) == true)
             }
-            try phone.sync()
+            try await phone.sync()
             try phone.database.close()
         }
         #expect(try server.note("n1")?.title == "10")
@@ -169,20 +169,20 @@ import Versioning
         #expect(value[["children", 0, "extra"]] == .bool(true))
     }
 
-    @Test func reinsertKeepsOriginalBytesAndModificationTime() throws {
+    @Test func reinsertKeepsOriginalBytesAndModificationTime() async throws {
         let server = TestServer()
         let phone = try TestDevice(server)
         server.write(#"{"likes":2.0,"id":"n1","body":"B","title":"T","extra":true}"#, id: "n1")
         try phone.register()
-        try phone.pull()
+        try await phone.pull()
         let before = try #require(try phone.row("n1"))
         try phone.insert(try #require(try phone.note("n1")))
         #expect(try phone.row("n1") == before)
         #expect(try phone.waiting().isEmpty)
     }
 
-    @Test func equalIndependentLocalIncrementsStillMerge() throws {
-        let (_, phone, _) = try Scenarios.Editing.synced()
+    @Test func equalIndependentLocalIncrementsStillMerge() async throws {
+        let (_, phone, _) = try await Scenarios.Editing.synced()
         let peer = Database.Context(phone.database)
         try phone.draftEdit(note: "n1") { $0.likes.rawValue += 1 }
         var note = try #require(try peer.fetch(Note.self, id: "n1"))

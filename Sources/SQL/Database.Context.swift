@@ -56,8 +56,18 @@ extension Database {
         /// Its connection's `schemas` keep each type the app touched here, inferred once and never registered, so
         /// saving knows the type of each table of app drafts.
         let drafts: Database
-        /// The change tokens waiting for ``save()``, keyed by zone, `""` for none; a nil token forgets that zone's.
-        let tokens: Mutex<[String: Data?]> = Mutex([:])
+        /// The change token waiting for ``save()``: nil when none waits, and `.some(nil)` to forget the saved one.
+        let token: Mutex<Data??> = Mutex(nil)
+        /// The `@Asset` files a server's downloads name, waiting for ``save()`` to copy them into the container's
+        /// folder under its write lock: each file's bytes, mapped, by the name its rows hold.
+        let files: Mutex<[String: Data]> = Mutex([:])
+        /// For the context a server syncs through, the number of the last ``Database/Session/transaction(_:)``,
+        /// held while one runs, so they take turns; and the number of the one running, 0 when none, which its
+        /// ``Database/Batch`` checks on every write, so a batch kept past its transaction traps; and the thread running
+        /// it, 0 when none, so one begun inside another on that thread throws rather than waiting on itself.
+        let transactions: Mutex<UInt64> = Mutex(0)
+        let running: Atomic<UInt64> = Atomic(0)
+        let runningThread: Atomic<UInt> = Atomic(0)
         /// A new, empty context for `container`, separate from its ``Database/mainContext``, as
         /// `ModelContext(container)` is: it keeps `container` alive for as long as the context lives.
         ///
@@ -66,8 +76,9 @@ extension Database {
             self.init(container, owner: container)
         }
 
-        /// The main context of `container`, which `container` owns, so it does not keep `container` alive.
-        convenience init(mainOf container: Database) {
+        /// A context `container` owns, its main context or the one its server syncs through, so it does not keep
+        /// `container` alive.
+        convenience init(ownedBy container: Database) {
             self.init(container, owner: nil)
         }
 
@@ -110,7 +121,7 @@ extension Database {
         main.withLock { (main: inout Context?) -> Context in
             if let main { return main }
             // Created on first use.
-            let context: Context = Context(mainOf: self)
+            let context: Context = Context(ownedBy: self)
             main = context
             return context
         }
@@ -158,13 +169,29 @@ extension Database.Context {
         try container.save(self)
     }
 
+    /// Brings the server's changes, and sends the database's, through its ``Database/sync()``: what a list's
+    /// pull to refresh calls. A sync already running is joined.
+    ///
+    ///     List(notes) { … }
+    ///         .refreshable { try? await context.refresh() }
+    ///
+    /// Drafts are neither saved nor dropped: a context reads the database's last commit under them, so it shows what
+    /// arrived at once, and each draft merges with it when it saves.
+    /// - Throws: What ``Database/sync()`` throws.
+    public func refresh() async throws {
+        try requireOpen()
+        try await container.sync()
+    }
+
     /// Drops every draft and token waiting in the context, as `ModelContext.rollback()` does: what a sync adapter
     /// calls when a batch fails partway, so the context can take the next one.
+    ///
+    /// The drafts are in memory, so this works on a closed database too.
     public func rollback() {
-        precondition(container.isOpen, "The database is closed.")
         drafts.connection.withLock { (drafts: inout Database.Connection) -> Void in
             drafts.removeAll()
-            tokens.withLock { (tokens: inout [String: Data?]) -> Void in tokens = [:] }
+            token.withLock { (token: inout Data??) -> Void in token = nil }
+            files.withLock { (files: inout [String: Data]) -> Void in files = [:] }
         }
     }
 
@@ -400,7 +427,10 @@ extension Database.Context {
         try requireOpen()
         try validate(type)
         let draft: Database.Row = Database.Row(id: id, schema: nil, modified: Date(), theirs: try JSONBEncoder().encode(parsing: json), tag: tag)
-        try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in try drafts.insert(draft, into: type) }
+        try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in
+            try drafts.insert(draft, into: type)
+            drafts.downloaded.insert(type)
+        }
     }
 
     /// Receives the server's deletion of the record with `id` in `type`'s table, with the server's `tag`. On save a
@@ -411,7 +441,10 @@ extension Database.Context {
         try requireOpen()
         try validate(type)
         let draft: Database.Row = Database.Row(id: id, schema: nil, modified: Date(), tag: tag)
-        try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in try drafts.insert(draft, into: type) }
+        try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in
+            try drafts.insert(draft, into: type)
+            drafts.downloaded.insert(type)
+        }
     }
 
     /// Receives the server's answer that it saved `row`'s upload, as ``fetchPending(type:limit:)`` handed it out,
@@ -454,15 +487,21 @@ extension Database.Context {
             preconditionFailure("Answer an upload that fetchPending(type:limit:) handed out.")
         }
         let draft: Database.Row = Database.Row(id: row.id, schema: nil, modified: Date(), failure: failure, tag: tag, upload: upload)
-        try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in try drafts.insert(draft, into: type) }
+        try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in
+            // The answer would replace a download of the record waiting here, and the download would be lost while the
+            // token saved with it moves past it.
+            if drafts.downloaded.contains(type), let waiting: Database.Row = try drafts.fetch(id: row.id, in: type), waiting.upload == nil {
+                throw DatabaseError(code: SQLITE_MISUSE, message: "An answer to the upload of \(row.id) in \(type) would replace its download in the same transaction: save the page of downloads first.")
+            }
+            try drafts.insert(draft, into: type)
+        }
     }
 
-    /// Receives `token`, the server's bookmark in its feed of changes for `zone`, or its loss when nil, as when
-    /// CloudKit answers `changeTokenExpired`. On save it is kept in the same transaction as the changes it ends; nil
-    /// `zone` is a feed of the whole database, the same as `""`.
-    func insert(token: Data?, zone: String? = nil) {
-        precondition(container.isOpen, "The database is closed.")
-        // `.some`, so a nil token is kept as a forgetting rather than removing the key.
-        tokens.withLock { (tokens: inout [String: Data?]) -> Void in tokens[zone ?? ""] = .some(token) }
+    /// Receives `token`, the server's bookmark in its feed of changes, or its loss when nil, as when CloudKit answers
+    /// `changeTokenExpired`. On save it is kept in the same transaction as the changes it ends.
+    /// On a closed database it is kept until the save throws.
+    func insert(token: Data?) {
+        // `.some`, so a nil token is kept as a forgetting rather than as nothing waiting.
+        self.token.withLock { (waiting: inout Data??) -> Void in waiting = .some(token) }
     }
 }

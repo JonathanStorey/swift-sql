@@ -69,7 +69,7 @@ BENCHMARK=1 BENCHMARK_BASELINE=/tmp/base.json swift test -c release -Xswiftc -en
 - `person`, `order`, `everything`, `profile`: `JSONBEncoder` and `JSONBDecoder` on four sample types, from a flat record to a large nested profile.
 - `syncPerson`: Per row: server JSON to JSONB, a download received, a download saved, fetching pending uploads.
 - `registerPerson`: A download of a new or the same version, with and without the type registered; a full reconcile and a launch with every row settled, per row.
-- `syncNotes`: Each step of a sync, per note: open a database, first use of a type, insert, fetch pending, `Row.json`, server save, confirm, download, first read, fetch every row.
+- `syncNotes`: Each step of a sync, per note: open a database, first use of a type, insert, fetch pending (now pending snapshots, with their JSON), server save, confirm, download, first read, fetch every row.
 - `savePerson`: Context insert (first touch with and without a stored row, again with the draft kept), fetch through a draft and from the container, save new, save edits, insert and save one at a time, a save that changes nothing. Each in memory and on a file.
 - `listPerson`: On a 10,000-row file: translating a predicate, filtering and sorting per row (with and without 50 drafts), the first page of 50 (also after a commit and with drafts), a page by name scanning and through its index, its second fetch and the commit that builds its index, a lookup by name, an indexed count, and a single-row save with and without the page's index.
 - `assetPages`: `@Asset` on a 1,000-row file, a 1 KiB file per row: opening, which removes the files no version names anymore without reading any row, per row and beside a file with no assets; saving one new file; the first page of 50.
@@ -86,15 +86,16 @@ BENCHMARK=1 BENCHMARK_BASELINE=/tmp/base.json swift test -c release -Xswiftc -en
 
 ## Scenarios
 
-Each scenario plays a story with a `TestServer` (in memory, versions as tags, a change feed with sequence tokens,
-injected writes from other devices or app versions, refusals) and one or more `TestDevice`s. A device holds a
-`Database` in memory or on a file, its sync adapter's context (`inbox`), and the app's main context. Its operations
-are what an app and its adapter do: `insert`, `edit`, `delete`, the drafting forms `draft`, `draftEdit`, `save`, and
-`sync`, `pull`, `push`, `upload`, `confirm`, `register`, `relaunch` (a file is closed and opened again). `pending()`
-hands out uploads, as an adapter does just before sending them, so checks use `waiting()`, which reads what the next
-push would send without handing anything out. The server keeps each save's idempotency key, so an upload sent again
-after a lost answer is answered as the first send was, and `push` sends again while an answer saved something and a
-change still waits.
+Each scenario plays a story with a `TestServer`, a `SyncableServer` in memory (versions as tags, a change feed with
+sequence tokens, injected writes from other devices or app versions, refusals, and with `carriesFiles` the files
+uploads name), and one or more `TestDevice`s. A device holds a `Database` in memory or on a file, opened with the
+server, and the app's main context. Its operations are what an app and its server do: `insert`, `edit`, `delete`, the
+drafting forms `draft`, `draftEdit`, `save`, and `sync` (the database's own `sync()`), `pull` and `push` (the
+server's `fetchChanges(into:)` and `sendChanges(from:)`), `upload`, `confirm`, `register`, `relaunch` (a file is
+closed and opened again). `pending()` hands out uploads, as a server does just before sending them, so checks use
+`waiting()`, which reads what the next push would send without handing anything out. The server keeps each save's
+idempotency key, so an upload sent again after a lost answer is answered as the first send was, and `push` sends again
+while an answer saved something and a change still waits.
 
 With `BENCHMARK=1`, each scenario is timed as a whole, fresh server and devices included, and compared with the
 base branch as `Scenario <name>`. A test with arguments keeps one entry per argument, as `Scenario <name> [seed 7]`.
@@ -220,6 +221,7 @@ base branch as `Scenario <name>`. A test with arguments keeps one entry per argu
 - `reopeningKeepsAnUploadUntilItsAnswerArrives`
 - `concurrentDrawingsMergeIntoANewManagedFile`: a `Mergeable` value merges the bytes of all three files.
 - `anAssetReachesAnotherDeviceByNameAndReadsOnceItsFileArrives`: the server stores only the name.
+- `anAssetsFileTravelsWithItsRecordThroughTheServer`: a server that carries files uploads the file the session names and hands it back with the record; the other device reads it, and keeps it across launches.
 - `aFileReplacedElsewhereMergesWithAnEditHereBeforeItArrives`: names compare without their files.
 - `aLaunchRemovesFilesNoVersionNames`: on a file, with a partial copy, a copy whose save rolled back, and a file of another name in the folder.
 - `aLaunchDuringAnotherProcesssSaveOpensWithoutWaiting`: another process holds the write lock, so nothing is removed until the next launch.
@@ -261,6 +263,7 @@ later or in reverse, relaunch, a newer app saving a field this one lacks), then 
 - `SaveTests`: `Context.save()`: merging drafts in one transaction, tombstones and change counts.
 - `SchemasTests`: Inferring a type's schema and registering it.
 - `SnapshotRecoveryTests`: A failed snapshot can be retried.
-- `StreamingSaveTests`: A save streamed in pages: rollback and retry, concurrent contexts, tokens.
+- `StreamingSaveTests`: A save streamed in pages: rollback and retry, concurrent contexts, the token.
 - `SyncTests`: Downloads, merges waiting on a type, uploads and confirmations through a context.
+- `SyncableServerTests`: `Database.sync()` with no server, calls sharing a run, starting once and again after a throw, a pending snapshot's key, JSON, assets and the server's version to patch against, a transaction that throws saving nothing, transactions taking turns, an answer over a download in one transaction throwing, a server calling `sync()` from its fetch throwing, a task the server made in `start` syncing once that sync ends, a transaction inside another throwing while a task made inside one begins its own once it ends, closing the database inside a transaction and then receiving a token, a session keeping its database, `Context.refresh()`, and a refused type waiting without blocking others.
 

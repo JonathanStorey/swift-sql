@@ -327,25 +327,21 @@ extension Database.Context {
         }
     }
 
-    /// The token last saved for `zone`, or nil when there is none, so a fetch of changes starts from the beginning.
+    /// The token last saved, or nil when there is none, so a fetch of changes starts from the beginning.
     /// Read from the container's last commit, as ``fetchPending(type:limit:)`` reads; a token waiting in this context
     /// is not saved yet.
     ///
-    ///     let token: Data? = try context.fetchToken(zone: "Notes")
+    ///     let token: Data? = try context.fetchToken()
     ///
-    /// A server hands back one token per batch rather than one per record: a `CKServerChangeToken` per CloudKit zone,
-    /// or a REST server's "changes since" cursor. `zone` names whose feed it is; nil is a feed of the whole database,
-    /// and is the same as `""`.
+    /// A server hands back one token per batch rather than one per record: a `CKServerChangeToken`, or a REST
+    /// server's "changes since" cursor.
     /// - Throws: A database error.
-    func fetchToken(zone: String? = nil) throws -> Data? {
+    func fetchToken() throws -> Data? {
         try requireOpen()
         return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Data? in
             guard let handle: OpaquePointer = drafts.handle else { throw DatabaseError.closed }
-            guard let statement: OpaquePointer = try drafts.statement(ifTablesExist: #"SELECT token FROM container."_tokens" WHERE zone = ?1"#) else { return nil }
-            defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
-            let name: String = zone ?? ""
-            let bound: Int32 = sqlite3_bind_text(statement, 1, name, Int32(name.utf8.count), Database.Connection.transient)
-            guard bound == SQLITE_OK else { throw DatabaseError(code: bound, handle: handle) }
+            guard let statement: OpaquePointer = try drafts.statement(ifTablesExist: #"SELECT token FROM container."_token""#) else { return nil }
+            defer { sqlite3_reset(statement) }
             let stepped: Int32 = sqlite3_step(statement)
             if stepped == SQLITE_DONE { return nil }
             guard stepped == SQLITE_ROW else { throw DatabaseError(code: stepped, handle: handle) }

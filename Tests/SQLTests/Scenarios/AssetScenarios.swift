@@ -1,5 +1,6 @@
 import Foundation
 @testable import SQL
+import Synchronization
 import Testing
 import Versioning
 
@@ -22,9 +23,9 @@ extension Scenarios {
             }
         }
 
-        @Test func theFileIsCopiedOnlyWhenTheDraftSaves() throws {
-            try Scenarios.play {
-                try Scenarios.onFile { (url: URL) throws -> Void in
+        @Test func theFileIsCopiedOnlyWhenTheDraftSaves() async throws {
+            try await Scenarios.play {
+                try await Scenarios.onFile { (url: URL) async throws -> Void in
                     // Release the context's attached reader before moving the SQLite file.
                     do {
                         let database: Database = try Database(at: url)
@@ -61,9 +62,9 @@ extension Scenarios {
             }
         }
 
-        @Test func aFailedCopyLeavesTheDraftReadyToRetry() throws {
-            try Scenarios.play {
-                try Scenarios.onFile { (url: URL) throws -> Void in
+        @Test func aFailedCopyLeavesTheDraftReadyToRetry() async throws {
+            try await Scenarios.play {
+                try await Scenarios.onFile { (url: URL) async throws -> Void in
                     let database: Database = try Database(at: url)
                     let context: Database.Context = database.mainContext
                     let other: Database.Context = Database.Context(database)
@@ -81,9 +82,9 @@ extension Scenarios {
             }
         }
 
-        @Test func reopeningKeepsAnUploadUntilItsAnswerArrives() throws {
-            try Scenarios.play {
-                try Scenarios.onFile { (url: URL) throws -> Void in
+        @Test func reopeningKeepsAnUploadUntilItsAnswerArrives() async throws {
+            try await Scenarios.play {
+                try await Scenarios.onFile { (url: URL) async throws -> Void in
                     let database: Database = try Database(at: url)
                     let context: Database.Context = database.mainContext
                     context.insert(Page(scan: Data([1])))
@@ -108,8 +109,8 @@ extension Scenarios {
             }
         }
 
-        @Test func concurrentDrawingsMergeIntoANewManagedFile() throws {
-            try Scenarios.play {
+        @Test func concurrentDrawingsMergeIntoANewManagedFile() async throws {
+            try await Scenarios.play {
                 let database: Database = try Database()
                 let first: Database.Context = database.mainContext
                 let second: Database.Context = Database.Context(database)
@@ -127,19 +128,19 @@ extension Scenarios {
 
         /// The server stores only the file's name. Another device reads `nil` until its adapter places the file in
         /// the database's folder, as it would download a CloudKit `CKAsset`, and then reads the bytes.
-        @Test func anAssetReachesAnotherDeviceByNameAndReadsOnceItsFileArrives() throws {
-            try Scenarios.play {
+        @Test func anAssetReachesAnotherDeviceByNameAndReadsOnceItsFileArrives() async throws {
+            try await Scenarios.play {
                 let server: TestServer = TestServer()
                 let phone: TestDevice = try TestDevice(server)
                 let tablet: TestDevice = try TestDevice(server)
                 let scan: Data = Data([1, 2, 3])
                 phone.database.mainContext.insert(Page(scan: scan))
                 try phone.save()
-                try phone.sync()
+                try await phone.sync()
                 let json: String = try #require(server.json("p1", type: Self.table))
                 #expect(json.contains(scan.assetName))
                 #expect(!json.contains("file:"))
-                try tablet.pull()
+                try await tablet.pull()
                 let arrived: Page = try #require(try tablet.database.mainContext.fetch(Page.self, id: "p1"))
                 let file: URL = tablet.database.assetsDirectory.appending(path: scan.assetName)
                 #expect(arrived.$scan == file)
@@ -150,32 +151,57 @@ extension Scenarios {
             }
         }
 
+        /// A server that carries files takes an asset's file from the session as it uploads the record, and hands it
+        /// back with the record to another device, whose save copies it into its folder: that device reads the bytes,
+        /// and keeps the file across a launch.
+        @Test func anAssetsFileTravelsWithItsRecordThroughTheServer() async throws {
+            try await Scenarios.play {
+                let server: TestServer = TestServer(carriesFiles: true)
+                let phone: TestDevice = try TestDevice(server)
+                let scan: Data = Data([4, 5, 6])
+                phone.database.mainContext.insert(Page(title: "Scanned", scan: scan))
+                try phone.save()
+                try await phone.sync()
+                #expect(server.state.withLock { (state: inout TestServer.State) -> Data? in state.files[scan.assetName] } == scan)
+                try await Scenarios.onFile { (url: URL) async throws -> Void in
+                    let tablet: TestDevice = try TestDevice(server, at: url)
+                    try await tablet.sync()
+                    #expect(try tablet.database.mainContext.fetch(Page.self, id: "p1")?.scan == scan)
+                    try tablet.relaunch()
+                    #expect(try tablet.database.mainContext.fetch(Page.self, id: "p1")?.scan == scan, "The launch kept the downloaded file.")
+                    try tablet.database.register(Page.self)
+                    try tablet.relaunch()
+                    #expect(try tablet.database.mainContext.fetch(Page.self, id: "p1")?.scan == scan, "Counted once registered, and kept.")
+                }
+            }
+        }
+
         /// A file replaced on one device merges with a title edited on another that never received the new file:
         /// names compare without their files, so the merge keeps both changes and uploads the new file's name.
-        @Test func aFileReplacedElsewhereMergesWithAnEditHereBeforeItArrives() throws {
-            try Scenarios.play {
+        @Test func aFileReplacedElsewhereMergesWithAnEditHereBeforeItArrives() async throws {
+            try await Scenarios.play {
                 let server: TestServer = TestServer()
                 let phone: TestDevice = try TestDevice(server)
                 let tablet: TestDevice = try TestDevice(server)
                 phone.database.mainContext.insert(Page(title: "A", scan: Data([1])))
                 try phone.save()
-                try phone.sync()
-                try tablet.pull()
+                try await phone.sync()
+                try await tablet.pull()
                 var replaced: Page = try #require(try tablet.database.mainContext.fetch(Page.self, id: "p1"))
                 replaced.scan = Data([2])
                 tablet.database.mainContext.insert(replaced)
                 try tablet.save()
-                try tablet.sync()
+                try await tablet.sync()
                 var edited: Page = try #require(try phone.database.mainContext.fetch(Page.self, id: "p1"))
                 edited.title = "B"
                 phone.database.mainContext.insert(edited)
                 try phone.save()
-                try phone.sync()
+                try await phone.sync()
                 let merged: Page = try #require(try phone.database.mainContext.fetch(Page.self, id: "p1"))
                 #expect(merged.title == "B")
                 #expect(merged.$scan?.lastPathComponent == Data([2]).assetName)
                 #expect(merged.scan == nil, "The new file has not reached this device.")
-                try tablet.pull()
+                try await tablet.pull()
                 let settled: Page = try #require(try tablet.database.mainContext.fetch(Page.self, id: "p1"))
                 #expect(settled.title == "B")
                 #expect(settled.scan == Data([2]))
@@ -184,19 +210,19 @@ extension Scenarios {
 
         /// A launch removes the file no version names anymore, a copy a rolled-back save left, and a partial copy, and keeps
         /// the current file and any other file in the folder, without reading any row.
-        @Test func aLaunchRemovesFilesNoVersionNames() throws {
-            try Scenarios.play {
-                try Scenarios.onFile { (url: URL) throws -> Void in
+        @Test func aLaunchRemovesFilesNoVersionNames() async throws {
+            try await Scenarios.play {
+                try await Scenarios.onFile { (url: URL) async throws -> Void in
                     let server: TestServer = TestServer()
                     let phone: TestDevice = try TestDevice(server, at: url)
                     phone.database.mainContext.insert(Page(scan: Data([1])))
                     try phone.save()
-                    try phone.sync()
+                    try await phone.sync()
                     var page: Page = try #require(try phone.database.mainContext.fetch(Page.self, id: "p1"))
                     page.scan = Data([2])
                     phone.database.mainContext.insert(page)
                     try phone.save()
-                    try phone.sync()
+                    try await phone.sync()
                     let folder: URL = phone.database.assetsDirectory
                     let partial: URL = folder.appending(path: ".copies/." + UUID().uuidString)
                     let other: URL = folder.appending(path: "notes.txt")
@@ -218,9 +244,9 @@ extension Scenarios {
 
         /// A launch while another process holds the write lock, such as the app's extension saving, opens at once
         /// and removes nothing; the next launch removes the unused file.
-        @Test func aLaunchDuringAnotherProcesssSaveOpensWithoutWaiting() throws {
-            try Scenarios.play {
-                try Scenarios.onFile { (url: URL) throws -> Void in
+        @Test func aLaunchDuringAnotherProcesssSaveOpensWithoutWaiting() async throws {
+            try await Scenarios.play {
+                try await Scenarios.onFile { (url: URL) async throws -> Void in
                     let app: Database = try Database(at: url)
                     app.mainContext.insert(Page(scan: Data([9])))
                     try app.mainContext.save()
