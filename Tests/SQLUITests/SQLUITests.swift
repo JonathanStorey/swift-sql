@@ -20,6 +20,7 @@ import Testing
         var listRuns: Int = 0
         var rowRuns: [String: Int] = [:]
         var detail: String = ""
+        var hasChanges: Bool?
     }
 
     struct NoteList: View {
@@ -44,6 +45,16 @@ import Testing
         var body: some View {
             seen.rowRuns[note.id, default: 0] += 1
             return Text(note.title + note.body)
+        }
+    }
+
+    struct SaveButton: View {
+        @Environment(\.databaseContext) private var context: Database.Context?
+        let seen: Seen
+
+        var body: some View {
+            seen.hasChanges = context?.hasChanges
+            return Button("Save") { try? context?.save() }
         }
     }
 
