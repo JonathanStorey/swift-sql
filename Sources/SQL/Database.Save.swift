@@ -48,8 +48,8 @@ extension Database {
         var written: Set<String> = []
         var stamped: [Context.Dependency] = []
         defer {
-            notifyCommits(to: written)
-            context.notify(stamped)
+            commits.notify(written)
+            context.changes.notify(stamped)
         }
         // The context's lock first, then the database's, as every save takes them.
         try context.drafts.connection.withLock { (drafts: inout Connection) throws -> Void in

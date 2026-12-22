@@ -4,7 +4,6 @@ import SQLite3
 import CSQLite
 #endif
 public import Foundation
-import Observation
 import Synchronization
 import Versioning
 
@@ -89,11 +88,9 @@ public final class Database: Sendable {
     /// The main context, created the first time it is asked for.
     let main: Mutex<Context?> = Mutex(nil)
     /// Tells whoever read a table, such as a view, that a transaction committed to it: see ``changeCounts``.
-    let registrar: ObservationRegistrar = ObservationRegistrar()
+    let commits: Signals<String> = Signals()
     /// The file's `data_version` when ``noticeOtherConnectionsCommits()`` last looked, nil before.
     let otherCommits: Mutex<Int64?> = Mutex(nil)
-    /// The key path each table's commits are observed through, built once: see ``observeCommits(to:)``.
-    let commitPaths: Mutex<[String: any KeyPath<Database, Int> & Sendable]> = Mutex([:])
     /// The URI a context attaches this database by, read-only: its file's, or its shared database in memory's.
     let readOnlyURI: String
     /// The folder a save copies `@Asset` files into: `Notes.sqlite.assets` beside `Notes.sqlite`, or a temporary

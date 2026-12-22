@@ -4,43 +4,53 @@ import SQLite3
 import CSQLite
 #endif
 package import Foundation
-public import Observation
+import Observation
 import Synchronization
 package import Versioning
 
 // What a read depends on, and telling its reader when that changes, through Observation, which ships with Swift on
 // every platform: a view's body, `withObservationTracking`, or `Observations` hears it alike.
 
-extension Database: Observable {
-    /// The key path each table's commits are observed through, never read for its value: ``changeCounts`` keeps it.
-    subscript(committed table: String) -> Int { 0 }
+/// One key's readers, for ``Signals``. Not nested in it, since a key path in a generic type is built on every use.
+private final class Signal: Observable, Sendable {
+    let registrar: ObservationRegistrar = ObservationRegistrar()
+    /// What readers observe, never read for its value: whoever notifies keeps a count of its own.
+    var change: Void { () }
+}
 
-    /// Makes whoever is reading depend on the commits to `table`.
-    func observeCommits(to table: String) {
-        registrar.access(self, keyPath: commitPaths.withLock { (paths: inout [String: any KeyPath<Database, Int> & Sendable]) -> any KeyPath<Database, Int> & Sendable in
-            if let path: any KeyPath<Database, Int> & Sendable = paths[table] { return path }
-            // A key path with a subscript's argument is built afresh each time, which costs microseconds: kept.
-            let path: any KeyPath<Database, Int> & Sendable = \.[committed: table]
-            paths[table] = path
-            return path
-        })
+/// Tells whoever read something, such as a view's body, when it changes, by the key each reads it under.
+///
+/// Observation needs an `Observable` object to track, and a key path on it. Each key has an object of its own,
+/// kept here and never handed out, so ``Database`` and ``Database/Context`` need not claim that all of their
+/// properties are observed, and the key path is a constant: one with the key as a subscript's argument takes
+/// microseconds to build.
+final class Signals<Key: Hashable & Sendable>: Sendable {
+    private let signals: Mutex<[Key: Signal]> = Mutex([:])
+
+    /// Makes whoever is reading depend on `key`.
+    func observe(_ key: Key) {
+        let signal: Signal = signals.withLock { (signals: inout [Key: Signal]) -> Signal in
+            if let signal: Signal = signals[key] { return signal }
+            let signal: Signal = Signal()
+            signals[key] = signal
+            return signal
+        }
+        signal.registrar.access(signal, keyPath: \.change)
     }
 
-    /// Tells whoever read each of `tables` that a transaction committed to it. Called after the connection's lock is
-    /// released, so an observer that reads the database at once does not wait on itself.
-    func notifyCommits(to tables: Set<String>) {
-        guard !tables.isEmpty else { return }
-        // A table nobody ever read has no key path kept, and no reader to tell.
-        let paths: [any KeyPath<Database, Int> & Sendable] = commitPaths.withLock { (paths: inout [String: any KeyPath<Database, Int> & Sendable]) -> [any KeyPath<Database, Int> & Sendable] in
-            tables.compactMap { (table: String) -> (any KeyPath<Database, Int> & Sendable)? in paths[table] }
+    /// Tells whoever read each of `keys` that it changed. Called with no lock held that a reader takes, so an observer
+    /// that reads at once does not wait on itself.
+    func notify(_ keys: some Collection<Key>) {
+        guard !keys.isEmpty else { return }
+        // A key nobody ever read has no signal, and no reader to tell.
+        let read: [Signal] = signals.withLock { (signals: inout [Key: Signal]) -> [Signal] in
+            keys.compactMap { (key: Key) -> Signal? in signals[key] }
         }
-        for path: any KeyPath<Database, Int> & Sendable in paths {
-            registrar.withMutation(of: self, keyPath: path) {}
-        }
+        for signal: Signal in read { signal.registrar.withMutation(of: signal, keyPath: \.change) {} }
     }
 }
 
-extension Database.Context: Observable {
+extension Database.Context {
     /// What a read through a context depends on, which a view observes and keeps the version of, so it reads again
     /// only what moved.
     package enum Dependency: Hashable, Sendable {
@@ -53,9 +63,6 @@ extension Database.Context: Observable {
         case drafts
     }
 
-    /// The key path each dependency is observed through, never read for its value: the drafts' `versions` keep it.
-    subscript(changes dependency: Dependency) -> Int { 0 }
-
     /// Whether the context holds drafts that ``save()`` would write, as `ModelContext.hasChanges`, observed, so a Save
     /// button reading it enables with the first draft and disables after a save or rollback.
     public var hasChanges: Bool {
@@ -65,37 +72,16 @@ extension Database.Context: Observable {
 
     /// Makes whoever is reading depend on `dependency`, and on the commits that move it.
     package func observe(_ dependency: Dependency) {
+        changes.observe(dependency)
         switch dependency {
         case .table(let table):
-            registrar.access(self, keyPath: path(of: dependency))
-            container.observeCommits(to: table)
+            container.commits.observe(table)
         case .row(let table, _):
-            // Both key paths under one lock, as a single fetch reads them on every call.
-            let (row, all): (any KeyPath<Database.Context, Int> & Sendable, any KeyPath<Database.Context, Int> & Sendable) = paths.withLock { (paths: inout [Dependency: any KeyPath<Database.Context, Int> & Sendable]) in
-                (Self.path(of: dependency, in: &paths), Self.path(of: .table(table), in: &paths))
-            }
-            registrar.access(self, keyPath: row)
-            registrar.access(self, keyPath: all)
-            container.observeCommits(to: table)
+            changes.observe(.table(table))
+            container.commits.observe(table)
         case .drafts:
-            registrar.access(self, keyPath: path(of: dependency))
+            break
         }
-    }
-
-    /// The key path `dependency` is observed through. One with a subscript's argument is built afresh each time,
-    /// which costs microseconds, so each is kept: a key path is equal to another built from the same argument, so
-    /// one built afresh to tell readers reaches them.
-    private func path(of dependency: Dependency) -> any KeyPath<Database.Context, Int> & Sendable {
-        paths.withLock { (paths: inout [Dependency: any KeyPath<Database.Context, Int> & Sendable]) -> any KeyPath<Database.Context, Int> & Sendable in
-            Self.path(of: dependency, in: &paths)
-        }
-    }
-
-    private static func path(of dependency: Dependency, in paths: inout [Dependency: any KeyPath<Database.Context, Int> & Sendable]) -> any KeyPath<Database.Context, Int> & Sendable {
-        if let path: any KeyPath<Database.Context, Int> & Sendable = paths[dependency] { return path }
-        let path: any KeyPath<Database.Context, Int> & Sendable = \.[changes: dependency]
-        paths[dependency] = path
-        return path
     }
 
     /// How many times each of `dependencies` has changed, in order, which a reader keeps beside what it read: a
@@ -118,20 +104,6 @@ extension Database.Context: Observable {
         return zip(own, commits).map { (pair: (own: Int, commits: Int)) -> Int in pair.own + pair.commits }
     }
 
-    /// Tells whoever read each of `dependencies`, whose versions the caller moved under the drafts' lock, that it
-    /// changed. Called after that lock is released, so an observer that reads the context at once does not wait on
-    /// itself.
-    func notify(_ dependencies: [Dependency]) {
-        guard !dependencies.isEmpty else { return }
-        // A dependency nobody ever observed has no key path kept, and no reader to tell.
-        let kept: [any KeyPath<Database.Context, Int> & Sendable] = paths.withLock { (paths: inout [Dependency: any KeyPath<Database.Context, Int> & Sendable]) -> [any KeyPath<Database.Context, Int> & Sendable] in
-            dependencies.compactMap { (dependency: Dependency) -> (any KeyPath<Database.Context, Int> & Sendable)? in paths[dependency] }
-        }
-        for path: any KeyPath<Database.Context, Int> & Sendable in kept {
-            registrar.withMutation(of: self, keyPath: path) {}
-        }
-    }
-
     /// How many drafts' changes the context has told of, which moves with every one, so a reader that read
     /// several things in turn can tell whether any changed along the way.
     func edits() -> Int {
@@ -140,7 +112,7 @@ extension Database.Context: Observable {
 }
 
 extension Database.Connection {
-    /// Moves the version of each of `dependencies`, under the drafts' lock, before ``Database/Context/notify(_:)``
+    /// Moves the version of each of `dependencies`, under the drafts' lock, before ``Database/Context/changes``
     /// tells their readers.
     mutating func move(_ dependencies: [Database.Context.Dependency]) {
         for dependency: Database.Context.Dependency in dependencies { versions[dependency, default: 0] += 1 }
@@ -211,7 +183,7 @@ extension Database {
             }
             return Set(tables)
         }
-        if !tables.isEmpty { notifyCommits(to: tables) }
+        commits.notify(tables)
     }
 }
 

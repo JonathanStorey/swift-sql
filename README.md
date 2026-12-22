@@ -195,7 +195,9 @@ and where both changed the same field, the later save wins.
 Every read through a context tells its reader when what it read changes, through Observation, which ships with Swift
 on every platform: a SwiftUI view's body, `withObservationTracking`, and `Observations` hear it alike. A list hears of
 values added or removed and of edits to the keys its predicate and sort read, a value read by id hears of its own
-changes, and every read hears of commits to its table, such as another context's save or the server's.
+changes, and every read hears of commits to its table, such as another context's save or the server's. A change
+another thread makes during the read itself may go untold, since Observation starts watching once the read ends, and
+the next read shows it.
 
 `Database.Records` and `Database.Record` keep a list or one value up to date, reading again only what changed, in a
 view model, a test, or anywhere else:
@@ -243,9 +245,10 @@ struct NoteList: View {
 
 `@Records` and `@Record` take the context from the environment and hold a `Database.Records` or `Database.Record`.
 `ForEach($notes)` hands each row a binding that edits its note as a draft, and an edit redraws that row alone.
-`.database(_:)` and `.databaseContext(_:)` put a database's main context, or another context, in the environment, and
-`onDatabaseError(perform:)` hears an autosave or autosync that failed. When the file cannot open, `onSetup` hears the
-error and the views show nothing, rather than keeping changes in memory that would be lost.
+`.database(_:)` and `.databaseContext(_:)` put a database's main context, or another context, in the environment, where
+a Save button finds it with `@Environment(\.databaseContext)`. `onDatabaseError(perform:)` hears an autosave or autosync
+that failed. When the file cannot open, `onSetup` hears the error and the views show nothing, rather than keeping
+changes in memory that would be lost.
 
 ## When a save cannot merge
 

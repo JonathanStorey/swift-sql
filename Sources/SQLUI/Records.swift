@@ -24,7 +24,7 @@ public import SwiftUI
 /// console says so once.
 @MainActor @propertyWrapper
 public struct Records<Value: Codable & Identifiable & Sendable>: DynamicProperty where Value.ID: Encodable {
-    @Environment(Database.Context.self) private var environment: Database.Context?
+    @Environment(\.databaseContext) private var environment: Database.Context?
     /// The wrapper for the context and query read last, kept as long as the view.
     @State private var kept: Kept = Kept()
     private let predicate: Predicate<Value>?

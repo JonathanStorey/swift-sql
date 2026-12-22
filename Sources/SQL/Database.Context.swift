@@ -4,7 +4,6 @@ import SQLite3
 import CSQLite
 #endif
 public import Foundation
-import Observation
 import Synchronization
 import Versioning
 
@@ -71,9 +70,8 @@ extension Database {
         let running: Atomic<UInt64> = Atomic(0)
         let runningThread: Atomic<UInt> = Atomic(0)
         /// Tells whoever read through the context, such as a view, that what it read changed: see ``Dependency``.
-        let registrar: ObservationRegistrar = ObservationRegistrar()
-        /// The key path each dependency is observed through, built once.
-        let paths: Mutex<[Dependency: any KeyPath<Database.Context, Int> & Sendable]> = Mutex([:])
+        let changes: Signals<Dependency> = Signals()
+
         /// A new, empty context for `container`, separate from its ``Database/mainContext``, as
         /// `ModelContext(container)` is: it keeps `container` alive for as long as the context lives.
         ///
@@ -177,7 +175,7 @@ extension Database.Context {
         // What the drafts showed is now committed, which tells their readers; only whether any wait is new.
         if hadChanges {
             drafts.connection.withLock { (drafts: inout Database.Connection) -> Void in drafts.move([.drafts]) }
-            notify([.drafts])
+            changes.notify([.drafts])
         }
     }
 
@@ -209,7 +207,7 @@ extension Database.Context {
             files.withLock { (files: inout [String: Data]) -> Void in files = [:] }
             return dropped
         }
-        notify(dropped)
+        changes.notify(dropped)
     }
 
     // MARK: The app's changes
@@ -460,7 +458,7 @@ extension Database.Context {
                 preconditionFailure("A context could not keep a draft: \(error)")
             }
         }
-        notify(changes)
+        self.changes.notify(changes)
     }
 
     // MARK: Receiving from a server

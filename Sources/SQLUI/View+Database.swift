@@ -4,6 +4,19 @@ import os
 public import SQL
 public import SwiftUI
 
+extension EnvironmentValues {
+    /// The context `@Records` and `@Record` read and draft in, and a view saves or rolls back, as `modelContext` is
+    /// for SwiftData; nil where no `database` modifier put one, or its file could not open.
+    ///
+    /// ```swift
+    /// @Environment(\.databaseContext) private var context
+    ///
+    /// Button("Save") { try? context?.save() }
+    ///     .disabled(context?.hasChanges != true)
+    /// ```
+    @Entry public var databaseContext: Database.Context? = nil
+}
+
 extension View {
     /// Opens the database at `url` that syncs with `server`, once, and puts its `mainContext` in the environment for
     /// these views and their `@Records` and `@Record` properties, as `modelContainer(for:)` does for SwiftData.
@@ -37,7 +50,7 @@ extension View {
     /// Puts `database.mainContext` in the environment, for a database the app opened itself, as `modelContainer(_:)`
     /// does for SwiftData. It neither saves nor syncs on its own.
     public func database(_ database: Database) -> some View {
-        environment(database.mainContext)
+        environment(\.databaseContext, database.mainContext)
     }
 
     /// Puts `context` in the environment in place of the main context, for views whose drafts are kept apart, such
@@ -50,7 +63,7 @@ extension View {
     ///     .databaseContext(editor)   // Save calls editor.save(), Cancel editor.rollback()
     /// ```
     public func databaseContext(_ context: Database.Context) -> some View {
-        environment(context)
+        environment(\.databaseContext, context)
     }
 
     /// Hands `action` each error that no call of the app's could throw, an autosave or autosync that failed, while
@@ -70,7 +83,7 @@ extension Scene {
     /// neither saves nor syncs on its own: give the root view `database(at:server:autosave:autosync:onSetup:)` for
     /// that.
     public func database(_ database: Database) -> some Scene {
-        environment(database.mainContext)
+        environment(\.databaseContext, database.mainContext)
     }
 }
 
@@ -152,7 +165,7 @@ private struct DatabaseHost: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .environment(database?.mainContext)
+            .environment(\.databaseContext, database?.mainContext)
             .onChange(of: phase, initial: true) { (_: ScenePhase, phase: ScenePhase) -> Void in
                 guard let database else { return }
                 if phase == .active {
@@ -200,7 +213,7 @@ private struct DatabaseHost: ViewModifier {
 
 /// Adds a handler for the environment's context while the view is shown, for `onDatabaseError(perform:)`.
 private struct DatabaseErrorHandler: ViewModifier {
-    @Environment(Database.Context.self) private var context: Database.Context?
+    @Environment(\.databaseContext) private var context: Database.Context?
     /// Names this view's handler, kept as long as the view.
     @State private var view: UUID = UUID()
     let action: (any Error) -> Void

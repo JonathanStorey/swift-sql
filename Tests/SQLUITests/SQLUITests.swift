@@ -114,6 +114,23 @@ import Testing
         #expect(seen.detail == "Figs")
     }
 
+    @Test func aViewReadsTheContextFromTheEnvironment() throws {
+        let database: Database = try database()
+        let seen: Seen = Seen()
+        let editor: Database.Context = Database.Context(database)
+        let host: NSHostingView<AnyView> = host(SaveButton(seen: seen).databaseContext(editor).database(database))
+        #expect(seen.hasChanges == false)
+        database.mainContext.insert(Note(id: "n1", title: "Figs"))
+        settle(host)
+        #expect(seen.hasChanges == false, "The inner modifier's context is the one read.")
+        editor.insert(Note(id: "n1", title: "Dates"))
+        settle(host)
+        #expect(seen.hasChanges == true)
+        editor.rollback()
+        settle(host)
+        #expect(seen.hasChanges == false)
+    }
+
     @Test func aViewWithoutADatabaseShowsNothing() throws {
         let seen: Seen = Seen()
         _ = host(NoteList(seen: seen))

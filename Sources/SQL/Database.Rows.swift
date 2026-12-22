@@ -47,7 +47,7 @@ extension Database {
     func transaction<R: Sendable>(immediate: Bool = false, _ body: (inout Connection) throws -> R) throws -> R {
         // The tables the transaction wrote, whose readers hear of it once the lock is released.
         var written: Set<String> = []
-        defer { notifyCommits(to: written) }
+        defer { commits.notify(written) }
         return try transaction(immediate: immediate, written: &written, body)
     }
 

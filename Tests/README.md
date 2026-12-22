@@ -248,6 +248,7 @@ Views hosted in an `NSHostingView`, laid out after each change, counting body ru
 - `aListShowsTheContextsValuesAndFollowsThem`: `@Records` shows the saved notes and an insert.
 - `anEditToOneRowRedrawsThatRowAlone`: an edit to a note's body redraws its row, not the list or another row.
 - `aRecordShowsTheNewestValue`: `@Record` shows the context's value over the handed one, and follows an edit.
+- `aViewReadsTheContextFromTheEnvironment`: `@Environment(\.databaseContext)` is the innermost modifier's context, and a view reading its `hasChanges` follows a draft and a rollback.
 - `aViewWithoutADatabaseShowsNothing`: with no context in the environment, a list is empty.
 - `openingTheSameFileTwiceSharesOneDatabase`: two `database(at:)` modifiers for one file open it once.
 
