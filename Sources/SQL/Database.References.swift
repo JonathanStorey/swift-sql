@@ -15,9 +15,11 @@ extension Database.Context {
     /// of `types` as a list fetch does, and hands the statement to `read` to step.
     private func query<R: Sendable>(_ sql: String, binding arguments: [String?], settling types: [any Relationship.Model.Type], _ read: (OpaquePointer) throws -> R) throws -> R {
         try requireOpen()
+        // Any change to a table it reads may change what it returns.
+        for type: any Relationship.Model.Type in types { observe(.table(Database.tableName(for: type))) }
         return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> R in
             try drafts.snapshot { (drafts: inout Database.Connection) throws -> R in
-                for type: any Relationship.Model.Type in types { _ = try update(type, drafts: &drafts) }
+                for type: any Relationship.Model.Type in types { drafts.watch(nil, in: try update(type, drafts: &drafts)) }
                 guard let handle: OpaquePointer = drafts.handle else { throw DatabaseError.closed }
                 let statement: OpaquePointer = try drafts.statement(listing: try drafts.expandingSources(sql))
                 defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }

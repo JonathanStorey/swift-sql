@@ -19,6 +19,9 @@ let package = Package(
     platforms: [.macOS(.v26), .iOS(.v26), .tvOS(.v26), .watchOS(.v26), .visionOS(.v26)],
     products: [
         .library(name: "SQL", targets: ["SQL"]),
+        // Property wrappers and modifiers for SwiftUI. Every file is inside `#if canImport(SwiftUI)`, so it builds
+        // empty on Linux, and SQL never imports SwiftUI.
+        .library(name: "SQLUI", targets: ["SQLUI"]),
     ],
     dependencies: [
         .package(url: "https://github.com/swiftlang/swift-syntax", from: "602.0.0"),
@@ -47,6 +50,11 @@ let package = Package(
         ),
         // The system SQLite on Linux (libsqlite3-dev). Apple platforms use the SDK's SQLite3 module, which ships
         // with the OS (the 26 releases have 3.51).
+        .target(
+            name: "SQLUI",
+            dependencies: ["SQL"],
+            swiftSettings: swiftSettings
+        ),
         .systemLibrary(
             name: "CSQLite",
             pkgConfig: "sqlite3",
@@ -60,6 +68,11 @@ let package = Package(
                 .product(name: "SwiftSyntaxMacroExpansion", package: "swift-syntax"),
                 .product(name: "SwiftSyntaxMacrosGenericTestSupport", package: "swift-syntax"),
             ],
+            swiftSettings: swiftSettings
+        ),
+        .testTarget(
+            name: "SQLUITests",
+            dependencies: ["SQLUI", "SQL"],
             swiftSettings: swiftSettings
         ),
         .testTarget(

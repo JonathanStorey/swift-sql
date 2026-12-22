@@ -85,8 +85,12 @@ extension Scenarios {
         ///
         /// With `onFile`, each device keeps its database in a file, as an app does, so contexts read through the
         /// write-ahead log and ``TestDevice/relaunch()`` closes and opens the file; otherwise each is in memory.
+        ///
+        /// With `watching`, each device's main context also has a list and a record watching it, as a view's
+        /// `@Records` and `@Record` would, and after every step each must show what a fresh fetch shows: a change
+        /// that tells nobody leaves them behind.
         static func converge(
-            seed: UInt64, devices count: Int, ids: [String], steps: Int, onFile: Bool = false, counts: inout [Operation: Int]
+            seed: UInt64, devices count: Int, ids: [String], steps: Int, onFile: Bool = false, watching: Bool = false, counts: inout [Operation: Int]
         ) async throws {
             var random: SeededGenerator = SeededGenerator(state: seed)
             let server: TestServer = TestServer()
@@ -99,6 +103,9 @@ extension Scenarios {
             }
             // Each device's uploads whose answers have not arrived yet.
             var inFlight: [[TestDevice.Upload]] = Array(repeating: [], count: count)
+            // Each device's list and record, as views keep them, made again for the database a relaunch opens.
+            let sort: [SortDescriptor<Note>] = [SortDescriptor(\Note.title), SortDescriptor(\Note.id)]
+            var watchers: [(database: ObjectIdentifier, list: Database.Records<Note>, record: Database.Record<Note>)?] = Array(repeating: nil, count: count)
 
             // What happened, step by step, to print when the devices do not converge. Rows are dumped only outside
             // benchmarks, which would otherwise time the dumps.
@@ -180,6 +187,21 @@ extension Scenarios {
                     trace.append("\(step): a newer app colors \(id), server at save \(server.saves)")
                 }
                 counts[operation, default: 0] += 1
+                if watching {
+                    for (number, watched) in devices.enumerated() {
+                        let context: Database.Context = watched.database.mainContext
+                        if watchers[number]?.database != ObjectIdentifier(watched.database) {
+                            watchers[number] = (ObjectIdentifier(watched.database), Database.Records(in: context, sortedBy: sort), Database.Record(wrappedValue: Note(id: ids[0], title: "Missing"), in: context))
+                        }
+                        guard let (_, list, record) = watchers[number] else { continue }
+                        let fresh: [Note] = try context.fetch(Note.self, sortedBy: sort)
+                        let shown: Note = try context.fetch(Note.self, id: ids[0]) ?? Note(id: ids[0], title: "Missing")
+                        guard list.wrappedValue == fresh, record.wrappedValue == shown else {
+                            Issue.record("Seed \(seed): device \(number)'s watchers fell behind at step \(step).\nList: \(list.wrappedValue.map(\.title))\nFresh: \(fresh.map(\.title))\nRecord: \(record.wrappedValue.title), fresh: \(shown.title)\nSteps:\n\(trace.joined(separator: "\n"))")
+                            return
+                        }
+                    }
+                }
                 if dumpsRows {
                     trace.append(contentsOf: try device.rows().map { (row: Database.Row) throws -> String in "    \(try TestDevice.describe(row))" })
                     // Checked after every step, so a stamp a later step happens to clear is still caught.
@@ -235,7 +257,6 @@ extension Scenarios {
                 }
             }
             // Every device lists what the server holds, in the same order, and counts it.
-            let sort: [SortDescriptor<Note>] = [SortDescriptor(\Note.title), SortDescriptor(\Note.id)]
             let served: [Note] = try server.noteIDs.compactMap { (id: String) throws -> Note? in try server.note(id) }.sorted(using: sort)
             for (index, device) in devices.enumerated() {
                 if try device.notes() != served { problems.append("device \(index) lists \(try device.notes().map(\.id)), the server \(served.map(\.id))") }
@@ -314,6 +335,15 @@ extension Scenarios {
                 for operation in Operation.allCases {
                     #expect(counts[operation, default: 0] > 0, "Never executed \(operation) before settlement")
                 }
+            }
+        }
+
+        /// The same random play with a list and a record watching each device, which must always show what a fresh
+        /// fetch shows.
+        @Test func viewsWatchingThreeDevicesStayCurrent() async throws {
+            var counts: [Operation: Int] = [:]
+            for seed: UInt64 in 1...5 {
+                try await Converging.converge(seed: seed, devices: 3, ids: ["n0", "n1", "n2", "n3", "n4"], steps: 200, watching: true, counts: &counts)
             }
         }
 

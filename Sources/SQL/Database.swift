@@ -57,6 +57,15 @@ public final class Database: Sendable {
         /// On a context's drafts, the container's `data_version` when each table's rows were last settled, so a list
         /// fetch settles again only after the container commits.
         var checked: [String: Int64] = [:]
+        /// On a context's drafts, the top-level keys a list fetch's predicate and sort read in each table, or nil for
+        /// a list that reads the whole value, so an edit changing one of them tells the table's lists: see
+        /// ``Database/Context/Dependency/table(_:)``.
+        var watched: [String: Set<String>?] = [:]
+        /// On a context's drafts, how many times each of its dependencies changed, which a view keeps beside what it
+        /// read, so it reads again only what moved.
+        var versions: [Database.Context.Dependency: Int] = [:]
+        /// On a context's drafts, how many times any of `versions` moved.
+        var edits: Int = 0
 
         /// Finalizes every kept statement and closes the connection, which is then closed for good.
         mutating func close() {
@@ -78,6 +87,10 @@ public final class Database: Sendable {
     let indexes: Mutex<IndexRequests> = Mutex((asked: [:], wanted: [:]))
     /// The main context, created the first time it is asked for.
     let main: Mutex<Context?> = Mutex(nil)
+    /// Tells whoever read a table, such as a view, that a transaction committed to it: see ``changeCounts``.
+    let commits: Signals<String> = Signals()
+    /// The file's `data_version` when ``noticeOtherConnectionsCommits()`` last looked, nil before.
+    let otherCommits: Mutex<Int64?> = Mutex(nil)
     /// The URI a context attaches this database by, read-only: its file's, or its shared database in memory's.
     let readOnlyURI: String
     /// The folder a save copies `@Asset` files into: `Notes.sqlite.assets` beside `Notes.sqlite`, or a temporary
