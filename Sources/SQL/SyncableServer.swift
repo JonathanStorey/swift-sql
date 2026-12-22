@@ -166,22 +166,30 @@ extension Database {
         ///         batch.insert(token: page.token)
         ///     }
         public func transaction(_ body: (Batch) throws -> Void) throws {
-            let identifier: ObjectIdentifier = ObjectIdentifier(context)
-            guard Database.transacting != identifier else {
+            // The body is synchronous, so a transaction inside another runs on its thread, while one from another
+            // thread, such as a task made inside it, waits its turn.
+            #if canImport(Darwin)
+            let thread: UInt = UInt(bitPattern: pthread_self())
+            #else
+            let thread: UInt = UInt(pthread_self())
+            #endif
+            guard context.runningThread.load(ordering: .acquiring) != thread else {
                 throw DatabaseError(code: SQLITE_MISUSE, message: "A transaction was begun inside another on the same session, which would wait on itself.")
             }
-            try Database.$transacting.withValue(identifier) { () throws -> Void in
-                try context.transactions.withLock { (last: inout UInt64) throws -> Void in
-                    last &+= 1
-                    context.running.store(last, ordering: .releasing)
-                    defer { context.running.store(0, ordering: .releasing) }
-                    do {
-                        try body(Batch(context: context, number: last))
-                        try context.save()
-                    } catch {
-                        context.rollback()
-                        throw error
-                    }
+            try context.transactions.withLock { (last: inout UInt64) throws -> Void in
+                last &+= 1
+                context.running.store(last, ordering: .releasing)
+                context.runningThread.store(thread, ordering: .releasing)
+                defer {
+                    context.runningThread.store(0, ordering: .releasing)
+                    context.running.store(0, ordering: .releasing)
+                }
+                do {
+                    try body(Batch(context: context, number: last))
+                    try context.save()
+                } catch {
+                    context.rollback()
+                    throw error
                 }
             }
         }
@@ -285,10 +293,6 @@ extension Database {
     /// The database whose ``sync()`` the current task runs, and the number of that run, so a server that calls it
     /// from its own methods throws rather than waiting on itself, while a task they made calls it once the run ends.
     @TaskLocal static var syncing: (database: ObjectIdentifier, run: UInt64)? = nil
-
-    /// The context whose ``Session/transaction(_:)`` the current task runs, so one inside another throws rather than
-    /// waiting on itself.
-    @TaskLocal static var transacting: ObjectIdentifier? = nil
 
     /// Fetches the server's changes, then sends this database's, through its ``SyncableServer``.
     ///

@@ -263,6 +263,23 @@ import Versioning
         #expect(try session.token() == Data([2]))
     }
 
+    /// A task made inside a transaction begins its own once that transaction ends, as a server that asks to sync
+    /// again once a page saves does, also when the task starts while the first still runs.
+    @Test func aTaskMadeInsideATransactionBeginsItsOwnLater() async throws {
+        let session: Database.Session = try Database().session
+        var later: Task<Void, any Error>? = nil
+        try session.transaction { (batch: Database.Batch) throws -> Void in
+            batch.insert(token: Data([1]))
+            later = Task { () async throws -> Void in
+                try session.transaction { (batch: Database.Batch) -> Void in batch.insert(token: Data([3])) }
+            }
+            // Time for the task to start and wait its turn.
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        try await later?.value
+        #expect(try session.token() == Data([3]))
+    }
+
     /// Closing the database inside a transaction makes its save throw, and the transaction rolls back without trapping.
     @Test func closingTheDatabaseInsideATransactionThrows() throws {
         let database: Database = try Database()

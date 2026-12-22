@@ -63,9 +63,11 @@ extension Database {
         let files: Mutex<[String: Data]> = Mutex([:])
         /// For the context a server syncs through, the number of the last ``Database/Session/transaction(_:)``,
         /// held while one runs, so they take turns; and the number of the one running, 0 when none, which its
-        /// ``Database/Batch`` checks on every write, so a batch kept past its transaction traps.
+        /// ``Database/Batch`` checks on every write, so a batch kept past its transaction traps; and the thread running
+        /// it, 0 when none, so one begun inside another on that thread throws rather than waiting on itself.
         let transactions: Mutex<UInt64> = Mutex(0)
         let running: Atomic<UInt64> = Atomic(0)
+        let runningThread: Atomic<UInt> = Atomic(0)
         /// A new, empty context for `container`, separate from its ``Database/mainContext``, as
         /// `ModelContext(container)` is: it keeps `container` alive for as long as the context lives.
         ///
