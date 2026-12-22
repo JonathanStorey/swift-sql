@@ -43,6 +43,14 @@ extension Database {
     ///
     /// All or nothing: on any error nothing is written, the drafts stay, and the error is thrown.
     func save(_ context: Context) throws {
+        // The tables the save wrote, and the draft a failure was stamped on, whose readers hear of it once both locks
+        // are released, so they may read the context at once.
+        var written: Set<String> = []
+        var stamped: [Context.Dependency] = []
+        defer {
+            notifyCommits(to: written)
+            context.notify(stamped)
+        }
         // The context's lock first, then the database's, as every save takes them.
         try context.drafts.connection.withLock { (drafts: inout Connection) throws -> Void in
             guard drafts.handle != nil else { throw DatabaseError.closed }
@@ -66,7 +74,7 @@ extension Database {
                 // Reserve the writer before copying files so another connection opening the store cannot
                 // reclaim them before the rows that name them commit.
                 let copiesFiles: Bool = !files.isEmpty || received.contains { $0.local?.assets != nil }
-                try transaction(immediate: copiesFiles) { (connection: inout Connection) throws -> Void in
+                try transaction(immediate: copiesFiles, written: &written) { (connection: inout Connection) throws -> Void in
                     for (name, data): (String, Data) in files {
                         try Assets.store(data, named: name, in: assetsDirectory)
                     }
@@ -213,6 +221,8 @@ extension Database {
                 if let failed, var draft: Row = try drafts.fetch(id: failed.id, in: failed.table) {
                     draft.failure = failure
                     try drafts.insert(draft, into: failed.table)
+                    stamped = [.row(failed.table, id: failed.id)]
+                    drafts.move(stamped)
                 }
                 throw failure
             }

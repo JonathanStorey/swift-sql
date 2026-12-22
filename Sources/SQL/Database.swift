@@ -65,6 +65,8 @@ public final class Database: Sendable {
         /// On a context's drafts, how many times each of its dependencies changed, which a view keeps beside what it
         /// read, so it reads again only what moved.
         var versions: [Database.Context.Dependency: Int] = [:]
+        /// On a context's drafts, how many times any of `versions` moved.
+        var edits: Int = 0
 
         /// Finalizes every kept statement and closes the connection, which is then closed for good.
         mutating func close() {
@@ -88,9 +90,9 @@ public final class Database: Sendable {
     let main: Mutex<Context?> = Mutex(nil)
     /// Tells whoever read a table, such as a view, that a transaction committed to it: see ``changeCounts``.
     let registrar: ObservationRegistrar = ObservationRegistrar()
-    /// The key path each table's commits are observed through, built once: see ``observeCommits(to:)``.
     /// The file's `data_version` when ``noticeOtherConnectionsCommits()`` last looked, nil before.
     let otherCommits: Mutex<Int64?> = Mutex(nil)
+    /// The key path each table's commits are observed through, built once: see ``observeCommits(to:)``.
     let commitPaths: Mutex<[String: any KeyPath<Database, Int> & Sendable]> = Mutex([:])
     /// The URI a context attaches this database by, read-only: its file's, or its shared database in memory's.
     let readOnlyURI: String

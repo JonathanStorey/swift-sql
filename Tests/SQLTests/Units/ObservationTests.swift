@@ -140,7 +140,45 @@ import Versioning
         #expect(read.withLock { (read: inout String?) -> String? in read } == "Apples")
     }
 
+    /// An observer may read the context it heard from during that context's save, which tells it after both locks
+    /// are released.
+    @Test func anObserverMayReadDuringASave() throws {
+        let context: Database.Context = try context()
+        context.insert(Note(id: "n3", title: "Plums"))
+        let read: Mutex<Int?> = Mutex(nil)
+        withObservationTracking { _ = context.hasChanges } onChange: {
+            read.withLock { (read: inout Int?) -> Void in read = try? context.fetchCount(Note.self) }
+        }
+        try context.save()
+        #expect(read.withLock { (read: inout Int?) -> Int? in read } == 3)
+    }
+
+    /// A save that fails tells whoever read the failed value's failure.
+    @Test func aFailedSaveTellsTheFailuresReaders() throws {
+        let context: Database.Context = try context()
+        let deleting: Database.Context = Database.Context(context.container)
+        deleting.delete(Note.self, id: "n1")
+        context.insert(Note(id: "n1", title: "Figs"))
+        try context.save()
+        let failure: () -> Void = { _ = try? deleting.failure(of: Note.self, id: "n1") }
+        #expect(tells(failure) { #expect(throws: Database.Failure.localMergeConflict) { try deleting.save() } })
+        #expect(try deleting.failure(of: Note.self, id: "n1") == .localMergeConflict)
+    }
+
     // MARK: Database.Records
+
+    /// An edit made while `Database.Records` first reads its list is not counted as read: reading again shows it.
+    @Test func recordsDoNotMissAnEditDuringTheirFirstRead() async throws {
+        for attempt: Int in 0..<50 {
+            let context: Database.Context = try context()
+            let records: Database.Records<Note> = Database.Records(in: context, sortedBy: [SortDescriptor(\.title)])
+            let title: String = "Edited \(attempt)"
+            async let edit: Void = { context.insert(Note(id: "n2", title: "Pears", body: title)) }()
+            _ = records.wrappedValue
+            await edit
+            #expect(records.wrappedValue.first { (note: Note) -> Bool in note.id == "n2" }?.body == title)
+        }
+    }
 
     /// `Database.Records` shows drafts and commits, and reads a value alone again after an edit no list reads: its
     /// `$` does not hear of that edit, while its values do.

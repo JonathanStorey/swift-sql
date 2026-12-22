@@ -55,14 +55,17 @@ public struct Records<Value: Codable & Identifiable & Sendable>: DynamicProperty
     }
 
     /// Makes the wrapper again when the context or what the query reads changed since, before each body.
-    public func update() {
-        let context: Database.Context = environment ?? Database.scratch(warning: "@Records of \(Value.self)")
-        // A query SQLite cannot run never matches, so its error shows each time.
-        let key: [String] = (context.key(of: Value.self, where: predicate, sortedBy: sort) ?? [UUID().uuidString]) + [String(describing: batchSize)]
-        guard kept.context !== context || kept.key != key else { return }
-        kept.context = context
-        kept.key = key
-        kept.records = Database.Records(in: context, where: predicate, sortedBy: sort, batchSize: batchSize)
+    /// SwiftUI calls it on the main actor, though `DynamicProperty` declares it nonisolated.
+    nonisolated public func update() {
+        MainActor.assumeIsolated {
+            let context: Database.Context = environment ?? Database.scratch(warning: "@Records of \(Value.self)")
+            // A query SQLite cannot run never matches, so its error shows each time.
+            let key: [String] = (context.key(of: Value.self, where: predicate, sortedBy: sort) ?? [UUID().uuidString]) + [String(describing: batchSize)]
+            guard kept.context !== context || kept.key != key else { return }
+            kept.context = context
+            kept.key = key
+            kept.records = Database.Records(in: context, where: predicate, sortedBy: sort, batchSize: batchSize)
+        }
     }
 
     /// What a ``Records`` property keeps across its view's updates.

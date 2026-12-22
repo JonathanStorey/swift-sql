@@ -212,7 +212,8 @@ view model, a test, or anywhere else:
 
 `$notes` is the list's collection, with `totalCount`, `loadMore()`, `insert(_:)` and `delete(atOffsets:)`. Reading
 `notes` depends on each value too, and reading `$notes` on the list alone, so a row that reads its own value redraws
-alone. A `Database.Record` shows the context's value with the handed value's id, and setting it drafts the change
+alone. Without a batch size, a list of thousands reads fastest through `$notes`. A wrapper on a context made with
+`Context(_:)` keeps its database open; one on `mainContext` does not, so keep the database while it is read. A `Database.Record` shows the context's value with the handed value's id, and setting it drafts the change
 unless it is what it shows.
 
 ## SwiftUI

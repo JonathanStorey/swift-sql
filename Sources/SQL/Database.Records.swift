@@ -37,6 +37,12 @@ extension Database {
 
         /// The values of `Value` in `context` that `predicate` selects, sorted by `sort`, read `batchSize` at a time, or
         /// all at once without one.
+        ///
+        /// Reading the values themselves checks each one's version, so a list of thousands without a batch size is
+        /// best shown through its `$` collection, as `ForEach($notes)` does, which checks only the list's.
+        ///
+        /// A context made with `Context(_:)` keeps its database open while the wrapper holds it. A database's
+        /// `mainContext` does not, so keep the database itself while the wrapper is read.
         public init(in context: Context, where predicate: Predicate<Value>? = nil, sortedBy sort: [SortDescriptor<Value>] = [], batchSize: Int? = nil) {
             self.context = context
             self.predicate = predicate
@@ -75,9 +81,13 @@ extension Database {
                     if state.versions != versions || state.read != state.batches {
                         let table: String = Database.tableName(for: Value.self)
                         let limit: Int? = batchSize.map { (size: Int) -> Int in size * state.batches }
+                        // Drafts edited between the fetch and noting each row's version would count as read: if any
+                        // were, every row's version is left unknown, so the next read fetches each one again.
+                        let edits: Int = context.edits()
                         state.values = try context.fetch(Value.self, where: predicate, sortedBy: sort, limit: limit)
                         state.ids = state.values.map { (value: Value) -> Context.Dependency in .row(table, id: Database.Row.ID(key: value.id, of: Value.self)) }
                         state.rows = context.versions(of: state.ids)
+                        if context.edits() != edits { state.rows = Array(repeating: -1, count: state.rows.count) }
                         state.total = batchSize == nil ? state.values.count : try context.fetchCount(Value.self, where: predicate)
                         state.versions = versions
                         state.read = state.batches

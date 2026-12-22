@@ -48,12 +48,15 @@ public struct Record<Value: Codable & Identifiable & Sendable>: DynamicProperty 
     }
 
     /// Makes the wrapper again when the context or the handed value's id changed since, before each body.
-    public func update() {
-        let context: Database.Context = environment ?? Database.scratch(warning: "@Record of \(Value.self)")
-        guard kept.context !== context || kept.id != handed.id else { return }
-        kept.context = context
-        kept.id = handed.id
-        kept.record = Database.Record(wrappedValue: handed, in: context)
+    /// SwiftUI calls it on the main actor, though `DynamicProperty` declares it nonisolated.
+    nonisolated public func update() {
+        MainActor.assumeIsolated {
+            let context: Database.Context = environment ?? Database.scratch(warning: "@Record of \(Value.self)")
+            guard kept.context !== context || kept.id != handed.id else { return }
+            kept.context = context
+            kept.id = handed.id
+            kept.record = Database.Record(wrappedValue: handed, in: context)
+        }
     }
 
     /// What a ``Record`` property keeps across its view's updates.

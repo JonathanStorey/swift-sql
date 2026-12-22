@@ -120,7 +120,7 @@ import Testing
         #expect(seen.titles.isEmpty)
     }
 
-    @Test func openingTheSameFileTwiceSharesOneDatabase() throws {
+    @Test func openingTheSameFileTwiceSharesOneDatabase() async throws {
         let url: URL = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).sqlite")
         defer { for suffix: String in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: url.path(percentEncoded: false) + suffix) } }
         var opened: [Database] = []
@@ -134,7 +134,8 @@ import Testing
                 if case .success(let database) = result { opened.append(database) }
             }
         })
-        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        // onSetup runs in a main-actor task, which starts once the test suspends.
+        try await Task.sleep(for: .milliseconds(100))
         #expect(opened.count == 1, "Only the first call reports the open.")
     }
 }

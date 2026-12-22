@@ -34,6 +34,9 @@ extension Database {
         private let last: Last
 
         /// The value with `wrappedValue`'s id in `context`, or `wrappedValue` while there is none.
+        ///
+        /// A database's `mainContext` does not keep its database open, so keep the database itself while the wrapper
+        /// is read.
         public init(wrappedValue: Value, in context: Context) {
             self.context = context
             handed = wrappedValue

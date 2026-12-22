@@ -47,8 +47,14 @@ extension Database {
     func transaction<R: Sendable>(immediate: Bool = false, _ body: (inout Connection) throws -> R) throws -> R {
         // The tables the transaction wrote, whose readers hear of it once the lock is released.
         var written: Set<String> = []
-        defer { if !written.isEmpty { notifyCommits(to: written) } }
-        return try connection.withLock { (connection: inout Connection) throws -> R in
+        defer { notifyCommits(to: written) }
+        return try transaction(immediate: immediate, written: &written, body)
+    }
+
+    /// Runs `body` in a transaction as ``transaction(immediate:_:)`` does, adding the tables it wrote to `written`
+    /// for the caller to tell their readers of, once it has released every lock it holds, such as a context's.
+    func transaction<R: Sendable>(immediate: Bool, written: inout Set<String>, _ body: (inout Connection) throws -> R) throws -> R {
+        try connection.withLock { (connection: inout Connection) throws -> R in
             guard let handle: OpaquePointer = connection.handle else { throw DatabaseError.closed }
             // Prepared once and kept, as every other statement is, so neither is parsed again per transaction.
             let begin: OpaquePointer = try connection.statement(immediate ? "BEGIN IMMEDIATE" : "BEGIN")
@@ -69,7 +75,7 @@ extension Database {
                 if let commitError { throw commitError }
                 if !connection.changed.isEmpty {
                     let changed: Set<String> = connection.changed
-                    written = changed
+                    written.formUnion(changed)
                     connection.changed.removeAll(keepingCapacity: true)
                     changeCounts.withLock { (counts: inout [String: Int]) -> Void in
                         for table: String in changed { counts[table, default: 0] += 1 }
