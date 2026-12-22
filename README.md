@@ -240,7 +240,7 @@ schedule. Both work through a `Database.Session`:
 
 A download never merges inside the server's transaction. It merges with a change made here at the app's next save,
 or once its type registers, so a server needs no list of the app's types and syncs types it cannot read. Calls to
-`sync()` made while one runs share the next run. `Local`, the default server, never syncs.
+`sync()` made while one runs share the next run, and `Context.refresh()` runs one for a pull to refresh. `Local`, the default server, never syncs.
 
 ## JSONB coders
 

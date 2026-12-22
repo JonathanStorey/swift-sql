@@ -169,4 +169,89 @@ import Versioning
         #expect(server.noteIDs == ["n1", "n2"])
         #expect(server.json("c1", type: chores) == nil, "The refused chore waits for the app.")
     }
+
+    /// Transactions on one database take turns: one that throws while another is open drops only its own writes.
+    @Test func transactionsTakeTurns() throws {
+        struct Abandon: Error {}
+        let database: Database = try Database()
+        let session: Database.Session = database.session
+        DispatchQueue.concurrentPerform(iterations: 2) { (index: Int) -> Void in
+            do {
+                try session.transaction { (batch: Database.Batch) throws -> Void in
+                    try batch.insert(Database.Snapshot(type: TestServer.table, id: .string("n\(index)"), json: #"{"id":"n\#(index)","title":"T","body":"","likes":0}"#, tag: Data([1])))
+                    batch.insert(token: Data([UInt8(index)]))
+                    Thread.sleep(forTimeInterval: 0.02)
+                    if index == 1 { throw Abandon() }
+                }
+            } catch {
+                #expect(index == 1)
+            }
+        }
+        #expect(try database.mainContext.fetch(Note.self, id: "n0") != nil)
+        #expect(try database.mainContext.fetch(Note.self, id: "n1") == nil)
+        #expect(try session.token() == Data([0]))
+    }
+
+    /// An answer to an upload would replace a download of the same record waiting in the transaction, losing it while
+    /// the token moves past it: it throws instead, and the transaction saves nothing.
+    @Test func anAnswerOverADownloadInOneTransactionThrows() async throws {
+        let server: TestServer = TestServer()
+        let phone: TestDevice = try TestDevice(server)
+        try phone.insert(Note(id: "n1", title: "Mine"))
+        let upload: Database.Snapshot = try #require(try phone.pending().first)
+        #expect(throws: DatabaseError.self) {
+            try phone.session.transaction { (batch: Database.Batch) throws -> Void in
+                try batch.insert(Database.Snapshot(type: TestServer.table, id: .string("n1"), json: #"{"id":"n1","title":"Theirs","body":"","likes":0}"#, tag: Data("1".utf8)))
+                batch.insert(token: Data("1".utf8))
+                try batch.insert(upload, tag: Data("2".utf8))
+            }
+        }
+        #expect(try phone.session.token() == nil)
+        #expect(try phone.row("n1")?.upload != nil, "Still in flight.")
+    }
+
+    /// A server that calls `sync()` from its own fetch would wait on itself: it throws.
+    @Test func aServerCallingSyncFromItsFetchThrows() async throws {
+        final class Recursive: SyncableServer {
+            func fetchChanges(into session: Database.Session) async throws { try await session.database.sync() }
+            func sendChanges(from session: Database.Session) async throws {}
+        }
+        let database: Database = try Database(server: Recursive())
+        await #expect(throws: DatabaseError.self) { try await database.sync() }
+    }
+
+    /// Closing the database inside a transaction makes its save throw, and the transaction rolls back without trapping.
+    @Test func closingTheDatabaseInsideATransactionThrows() throws {
+        let database: Database = try Database()
+        let session: Database.Session = database.session
+        #expect(throws: DatabaseError.self) {
+            try session.transaction { (batch: Database.Batch) throws -> Void in
+                batch.insert(token: Data([1]))
+                try database.close()
+            }
+        }
+    }
+
+    /// A session keeps its database, so a server that keeps one can still use it after the app let the database go.
+    @Test func aSessionKeepsItsDatabase() throws {
+        var database: Database? = try Database()
+        let session: Database.Session = try #require(database?.session)
+        database = nil
+        try session.transaction { (batch: Database.Batch) -> Void in batch.insert(token: Data([4])) }
+        #expect(try session.token() == Data([4]))
+    }
+
+    /// A context's refresh syncs its database: what another device saved shows at once, and a draft stays a draft.
+    @Test func aContextRefreshSyncsItsDatabase() async throws {
+        let server: TestServer = TestServer()
+        let phone: TestDevice = try TestDevice(server)
+        let mac: TestDevice = try TestDevice(server)
+        try phone.insert(Note(id: "n1", title: "From the phone"))
+        try await phone.sync()
+        mac.draft(Note(id: "n2", title: "Drafted"))
+        try await mac.database.mainContext.refresh()
+        #expect(try mac.note("n1")?.title == "From the phone")
+        #expect(server.json("n2") == nil, "The draft was not saved.")
+        #expect(try mac.note("n2")?.title == "Drafted")
+    }
 }

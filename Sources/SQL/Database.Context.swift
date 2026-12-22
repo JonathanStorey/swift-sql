@@ -61,6 +61,11 @@ extension Database {
         /// The `@Asset` files a server's downloads name, waiting for ``save()`` to copy them into the container's
         /// folder under its write lock: each file's bytes, mapped, by the name its rows hold.
         let files: Mutex<[String: Data]> = Mutex([:])
+        /// For the context a server syncs through, the number of the last ``Database/Session/transaction(_:)``,
+        /// held while one runs, so they take turns; and the number of the one running, 0 when none, which its
+        /// ``Database/Batch`` checks on every write, so a batch kept past its transaction traps.
+        let transactions: Mutex<UInt64> = Mutex(0)
+        let running: Atomic<UInt64> = Atomic(0)
         /// A new, empty context for `container`, separate from its ``Database/mainContext``, as
         /// `ModelContext(container)` is: it keeps `container` alive for as long as the context lives.
         ///
@@ -162,10 +167,25 @@ extension Database.Context {
         try container.save(self)
     }
 
+    /// Brings the server's changes, and sends the database's, through its ``Database/sync()``: what a list's
+    /// pull to refresh calls. A sync already running is joined.
+    ///
+    ///     List(notes) { … }
+    ///         .refreshable { try? await context.refresh() }
+    ///
+    /// Drafts are neither saved nor dropped: a context reads the database's last commit under them, so it shows what
+    /// arrived at once, and each draft merges with it when it saves.
+    /// - Throws: What ``Database/sync()`` throws.
+    public func refresh() async throws {
+        try requireOpen()
+        try await container.sync()
+    }
+
     /// Drops every draft and token waiting in the context, as `ModelContext.rollback()` does: what a sync adapter
     /// calls when a batch fails partway, so the context can take the next one.
+    ///
+    /// The drafts are in memory, so this works on a closed database too.
     public func rollback() {
-        precondition(container.isOpen, "The database is closed.")
         drafts.connection.withLock { (drafts: inout Database.Connection) -> Void in
             drafts.removeAll()
             token.withLock { (token: inout Data??) -> Void in token = nil }
@@ -459,7 +479,14 @@ extension Database.Context {
             preconditionFailure("Answer an upload that fetchPending(type:limit:) handed out.")
         }
         let draft: Database.Row = Database.Row(id: row.id, schema: nil, modified: Date(), failure: failure, tag: tag, upload: upload)
-        try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in try drafts.insert(draft, into: type) }
+        try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in
+            // The answer would replace a download of the record waiting here, and the download would be lost while the
+            // token saved with it moves past it.
+            if drafts.changed.contains(type), let waiting: Database.Row = try drafts.fetch(id: row.id, in: type), waiting.upload == nil {
+                throw DatabaseError(code: SQLITE_MISUSE, message: "An answer to the upload of \(row.id) in \(type) would replace its download in the same transaction: save the page of downloads first.")
+            }
+            try drafts.insert(draft, into: type)
+        }
     }
 
     /// Receives `token`, the server's bookmark in its feed of changes, or its loss when nil, as when CloudKit answers

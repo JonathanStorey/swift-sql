@@ -265,5 +265,5 @@ later or in reverse, relaunch, a newer app saving a field this one lacks), then 
 - `SnapshotRecoveryTests`: A failed snapshot can be retried.
 - `StreamingSaveTests`: A save streamed in pages: rollback and retry, concurrent contexts, the token.
 - `SyncTests`: Downloads, merges waiting on a type, uploads and confirmations through a context.
-- `SyncableServerTests`: `Database.sync()` with no server, calls sharing a run, starting once and again after a throw, a pending snapshot's key, JSON, assets and the server's version to patch against, a transaction that throws saving nothing, and a refused type waiting without blocking others.
+- `SyncableServerTests`: `Database.sync()` with no server, calls sharing a run, starting once and again after a throw, a pending snapshot's key, JSON, assets and the server's version to patch against, a transaction that throws saving nothing, transactions taking turns, an answer over a download in one transaction throwing, a server calling `sync()` from its fetch throwing, closing the database inside a transaction, a session keeping its database, `Context.refresh()`, and a refused type waiting without blocking others.
 

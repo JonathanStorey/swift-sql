@@ -1,3 +1,8 @@
+#if canImport(SQLite3)
+import SQLite3
+#else
+import CSQLite
+#endif
 public import Foundation
 public import Versioning
 import Synchronization
@@ -15,9 +20,11 @@ import Synchronization
 /// whose key it already took with that version's tag, saving nothing again: so an upload sent again after a lost
 /// answer is answered as the first send was.
 ///
-/// The database never merges inside the server's transaction: a download is stored as the server's version and
-/// merges with the app's change at the app's next save, or as its type registers. So a server needs no list of the
-/// app's types, and syncs types this version of the app cannot read as plain JSON.
+/// A server never merges: it inserts the server's version, and the database merges it with the app's change, in the
+/// same transaction for a registered type, or as its type registers. So a server needs no list of the app's types,
+/// and syncs types this version of the app cannot read as plain JSON.
+///
+/// A server must not call ``Database/sync()`` from its own methods, which would wait on itself: it throws.
 public protocol SyncableServer: Sendable {
     /// Starts a server that syncs on its own schedule, such as one on `CKSyncEngine`: the first ``Database/sync()``
     /// calls it, and again only after it throws.
@@ -116,7 +123,12 @@ extension Database {
 
     /// What a server works through during ``Database/sync()``: the uploads to send, the token to fetch from, the
     /// files assets name, and the transactions it saves into.
+    ///
+    /// A session keeps its database open, so a server that keeps one, as one that syncs on its own schedule does,
+    /// keeps the database until it lets the session go.
     public struct Session: Sendable {
+        /// The database, kept alive for as long as the session is.
+        let database: Database
         /// The database's own context for the server's changes.
         let context: Context
 
@@ -141,23 +153,29 @@ extension Database {
         /// The file that `name`, an ``Snapshot/assets`` value, names: what to upload, such as a `CKAsset(fileURL:)`.
         /// A file another device made may not have arrived yet.
         public func url(forAsset name: String) -> URL {
-            context.container.assetsDirectory.appending(path: name)
+            database.assetsDirectory.appending(path: name)
         }
 
         /// Runs `body`, then saves what it inserted in one transaction, the token with the page it ends; or, when
-        /// `body` or the save throws, saves nothing and throws.
+        /// `body` or the save throws, saves nothing and throws. Transactions on one database take turns, and the
+        /// batch works only inside its own: one kept past it traps. A transaction inside another waits forever.
         ///
         ///     try session.transaction { (batch: Database.Batch) throws -> Void in
         ///         for record in page { try batch.insert(record) }
         ///         batch.insert(token: page.token)
         ///     }
         public func transaction(_ body: (Batch) throws -> Void) throws {
-            do {
-                try body(Batch(context: context))
-                try context.save()
-            } catch {
-                context.rollback()
-                throw error
+            try context.transactions.withLock { (last: inout UInt64) throws -> Void in
+                last &+= 1
+                context.running.store(last, ordering: .releasing)
+                defer { context.running.store(0, ordering: .releasing) }
+                do {
+                    try body(Batch(context: context, number: last))
+                    try context.save()
+                } catch {
+                    context.rollback()
+                    throw error
+                }
             }
         }
     }
@@ -166,12 +184,20 @@ extension Database {
     /// A later write to a record replaces an earlier one in the same transaction.
     public struct Batch {
         let context: Context
+        /// The number of the batch's transaction, which must still be running.
+        let number: UInt64
+
+        /// Traps when the batch is used outside its transaction.
+        private func checkRunning() {
+            precondition(context.running.load(ordering: .acquiring) == number, "A Batch was used outside its transaction.")
+        }
 
         /// The server's record, or its deletion when `snapshot.json` is nil, as the version `snapshot.tag` names.
-        /// It merges with a change made here at the app's next save, or once its type registers.
+        /// It merges with a change made here as the transaction saves, or once its type registers.
         /// - Throws: `DecodingError` when the JSON is not JSON, or a ``DatabaseError`` for a type that is empty,
         ///   holds a double quote, or begins with `sqlite_` or `_`.
         public func insert(_ snapshot: Snapshot) throws {
+            checkRunning()
             let tag: Data = snapshot.tag ?? Data()
             if let json: String = snapshot.json {
                 try context.insert(json: json, id: snapshot.id, tag: tag, type: snapshot.type)
@@ -185,6 +211,7 @@ extension Database {
         /// under its write lock. A file the service owns, such as a `CKAsset`'s, can go once the transaction ends.
         /// - Throws: An error reading a file, or as ``insert(_:)`` throws.
         public func insert(_ snapshot: Snapshot, assets: [String: URL]) throws {
+            checkRunning()
             guard let json: String = snapshot.json, !assets.isEmpty else { return try insert(snapshot) }
             guard case .object(var fields) = try JSONRepresentation(parsing: json) else { return try insert(snapshot) }
             for (key, url): (String, URL) in assets {
@@ -201,14 +228,17 @@ extension Database {
         }
 
         /// The server saved `snapshot`, an upload, as the version `tag` names.
-        /// - Throws: A ``DatabaseError`` for a type that is not a valid table name.
+        /// - Throws: A ``DatabaseError`` for a type that is not a valid table name, or when this transaction already
+        ///   holds a download of the record, which the answer would replace: save downloads and answers apart.
         public func insert(_ snapshot: Snapshot, tag: Data) throws {
+            checkRunning()
             try context.insert(uploaded: row(snapshot), tag: tag, type: snapshot.type)
         }
 
         /// The server refused `snapshot`, an upload, for `failure`: the row is stamped and waits for the app.
         /// - Throws: A ``DatabaseError`` for a type that is not a valid table name.
         public func insert(_ snapshot: Snapshot, failure: Database.Failure) throws {
+            checkRunning()
             try context.insert(failure: failure, uploaded: row(snapshot), type: snapshot.type)
         }
 
@@ -216,12 +246,14 @@ extension Database {
         /// the next fetch brings that version, it merges with the change, and the change is pending again.
         /// - Throws: A ``DatabaseError`` for a type that is not a valid table name.
         public func insert(conflicted snapshot: Snapshot) throws {
+            checkRunning()
             try context.insert(conflicted: row(snapshot), type: snapshot.type)
         }
 
         /// The server's bookmark in its feed of changes, saved with this transaction's records; nil forgets it, so the
         /// next fetch starts from the beginning.
         public func insert(token: Data?) {
+            checkRunning()
             context.insert(token: token)
         }
 
@@ -240,8 +272,12 @@ extension Database {
             inbox = context
             return context
         }
-        return Session(context: context)
+        return Session(database: self, context: context)
     }
+
+    /// The database whose ``sync()`` the current task runs, so a server that calls it from its own methods throws
+    /// rather than waiting on itself.
+    @TaskLocal static var syncing: ObjectIdentifier? = nil
 
     /// Fetches the server's changes, then sends this database's, through its ``SyncableServer``.
     ///
@@ -250,8 +286,12 @@ extension Database {
     /// Calls made while a sync runs share the next one, so ten calls at once sync at most twice, and every call
     /// returns after a sync that began after it was made. The first sync starts the server, and so does the next
     /// after a start throws.
-    /// - Throws: What the server threw.
+    /// - Throws: What the server threw, or a ``DatabaseError`` when called from the server's own methods. Cancelling
+    ///   a caller does not cancel a run that others share.
     public func sync() async throws {
+        guard Database.syncing != ObjectIdentifier(self) else {
+            throw DatabaseError(code: SQLITE_MISUSE, message: "A server called sync() on the database it is syncing, which would wait on itself.")
+        }
         let run: Task<Void, any Error> = runs.withLock { (runs: inout (last: Task<Void, any Error>?, waiting: Task<Void, any Error>?, started: Bool)) -> Task<Void, any Error> in
             if let waiting: Task<Void, any Error> = runs.waiting { return waiting }
             let previous: Task<Void, any Error>? = runs.last
@@ -263,12 +303,14 @@ extension Database {
                     return !runs.started
                 }
                 let session: Session = self.session
-                if starts {
-                    try await server.start(session: session)
-                    self.runs.withLock { (runs: inout (last: Task<Void, any Error>?, waiting: Task<Void, any Error>?, started: Bool)) -> Void in runs.started = true }
+                try await Database.$syncing.withValue(ObjectIdentifier(self)) { () async throws -> Void in
+                    if starts {
+                        try await server.start(session: session)
+                        self.runs.withLock { (runs: inout (last: Task<Void, any Error>?, waiting: Task<Void, any Error>?, started: Bool)) -> Void in runs.started = true }
+                    }
+                    try await server.fetchChanges(into: session)
+                    try await server.sendChanges(from: session)
                 }
-                try await server.fetchChanges(into: session)
-                try await server.sendChanges(from: session)
             }
             runs.last = run
             runs.waiting = run
