@@ -44,6 +44,9 @@ public final class Database: Sendable {
         /// under way wrote, whose change counts move when it commits. On a context's drafts, the tables holding
         /// drafts, emptied when the drafts are cleared, so saving and listing read no table that holds none.
         var changed: Set<String> = []
+        /// On a context's drafts, the tables holding a server's download, emptied with the drafts, so an answer to an
+        /// upload looks for a download it would replace only where one may be.
+        var downloaded: Set<String> = []
         /// Targets released by a deleteOrphans property in this context, checked at save.
         var released: [Relationship.Endpoint: any Relationship.Model.Type] = [:]
         /// On a context's drafts, the tables whose rows waiting to merge in the container are settled for a list
@@ -84,9 +87,11 @@ public final class Database: Sendable {
     private let removesAssetsDirectory: Bool
     /// The server ``sync()`` syncs with.
     let server: any SyncableServer
-    /// The runs of ``sync()``: the last one started, which the next waits for, and the one waiting to start, which a
-    /// call joins rather than adding another; and whether ``SyncableServer/start(session:)`` has returned.
-    let runs: Mutex<(last: Task<Void, any Error>?, waiting: Task<Void, any Error>?, started: Bool)> = Mutex((last: nil, waiting: nil, started: false))
+    /// The runs of ``sync()``: the last one made, which the next waits for; the one waiting to start, which a call
+    /// joins rather than adding another; whether ``SyncableServer/start(session:)`` has returned; how many runs were
+    /// made; and the number of the one under way, 0 when none.
+    typealias Runs = (last: Task<Void, any Error>?, waiting: Task<Void, any Error>?, started: Bool, made: UInt64, running: UInt64)
+    let runs: Mutex<Runs> = Mutex((last: nil, waiting: nil, started: false, made: 0, running: 0))
     /// The context the server's changes and answers are saved through, created the first time ``sync()`` runs.
     let inbox: Mutex<Context?> = Mutex(nil)
 

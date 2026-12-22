@@ -24,7 +24,8 @@ import Synchronization
 /// same transaction for a registered type, or as its type registers. So a server needs no list of the app's types,
 /// and syncs types this version of the app cannot read as plain JSON.
 ///
-/// A server must not call ``Database/sync()`` from its own methods, which would wait on itself: it throws.
+/// A server must not call ``Database/sync()`` from its own methods, which would wait on itself: it throws, and so does
+/// a task those methods make while the sync that made it runs. A detached task is not seen and waits forever.
 public protocol SyncableServer: Sendable {
     /// Starts a server that syncs on its own schedule, such as one on `CKSyncEngine`: the first ``Database/sync()``
     /// calls it, and again only after it throws.
@@ -158,23 +159,29 @@ extension Database {
 
         /// Runs `body`, then saves what it inserted in one transaction, the token with the page it ends; or, when
         /// `body` or the save throws, saves nothing and throws. Transactions on one database take turns, and the
-        /// batch works only inside its own: one kept past it traps. A transaction inside another waits forever.
+        /// batch works only inside its own: one kept past it traps, and a transaction inside another throws.
         ///
         ///     try session.transaction { (batch: Database.Batch) throws -> Void in
         ///         for record in page { try batch.insert(record) }
         ///         batch.insert(token: page.token)
         ///     }
         public func transaction(_ body: (Batch) throws -> Void) throws {
-            try context.transactions.withLock { (last: inout UInt64) throws -> Void in
-                last &+= 1
-                context.running.store(last, ordering: .releasing)
-                defer { context.running.store(0, ordering: .releasing) }
-                do {
-                    try body(Batch(context: context, number: last))
-                    try context.save()
-                } catch {
-                    context.rollback()
-                    throw error
+            let identifier: ObjectIdentifier = ObjectIdentifier(context)
+            guard Database.transacting != identifier else {
+                throw DatabaseError(code: SQLITE_MISUSE, message: "A transaction was begun inside another on the same session, which would wait on itself.")
+            }
+            try Database.$transacting.withValue(identifier) { () throws -> Void in
+                try context.transactions.withLock { (last: inout UInt64) throws -> Void in
+                    last &+= 1
+                    context.running.store(last, ordering: .releasing)
+                    defer { context.running.store(0, ordering: .releasing) }
+                    do {
+                        try body(Batch(context: context, number: last))
+                        try context.save()
+                    } catch {
+                        context.rollback()
+                        throw error
+                    }
                 }
             }
         }
@@ -275,9 +282,13 @@ extension Database {
         return Session(database: self, context: context)
     }
 
-    /// The database whose ``sync()`` the current task runs, so a server that calls it from its own methods throws
-    /// rather than waiting on itself.
-    @TaskLocal static var syncing: ObjectIdentifier? = nil
+    /// The database whose ``sync()`` the current task runs, and the number of that run, so a server that calls it
+    /// from its own methods throws rather than waiting on itself, while a task they made calls it once the run ends.
+    @TaskLocal static var syncing: (database: ObjectIdentifier, run: UInt64)? = nil
+
+    /// The context whose ``Session/transaction(_:)`` the current task runs, so one inside another throws rather than
+    /// waiting on itself.
+    @TaskLocal static var transacting: ObjectIdentifier? = nil
 
     /// Fetches the server's changes, then sends this database's, through its ``SyncableServer``.
     ///
@@ -289,24 +300,28 @@ extension Database {
     /// - Throws: What the server threw, or a ``DatabaseError`` when called from the server's own methods. Cancelling
     ///   a caller does not cancel a run that others share.
     public func sync() async throws {
-        guard Database.syncing != ObjectIdentifier(self) else {
-            throw DatabaseError(code: SQLITE_MISUSE, message: "A server called sync() on the database it is syncing, which would wait on itself.")
-        }
-        let run: Task<Void, any Error> = runs.withLock { (runs: inout (last: Task<Void, any Error>?, waiting: Task<Void, any Error>?, started: Bool)) -> Task<Void, any Error> in
+        let run: Task<Void, any Error> = try runs.withLock { (runs: inout Runs) throws -> Task<Void, any Error> in
+            if let syncing: (database: ObjectIdentifier, run: UInt64) = Database.syncing, syncing.database == ObjectIdentifier(self), syncing.run == runs.running {
+                throw DatabaseError(code: SQLITE_MISUSE, message: "A server called sync() on the database it is syncing, which would wait on itself.")
+            }
             if let waiting: Task<Void, any Error> = runs.waiting { return waiting }
+            runs.made += 1
+            let number: UInt64 = runs.made
             let previous: Task<Void, any Error>? = runs.last
             let run: Task<Void, any Error> = Task { [self] () async throws -> Void in
                 _ = await previous?.result
-                let starts: Bool = self.runs.withLock { (runs: inout (last: Task<Void, any Error>?, waiting: Task<Void, any Error>?, started: Bool)) -> Bool in
+                let starts: Bool = self.runs.withLock { (runs: inout Runs) -> Bool in
                     // Under way: a call from now on waits for the next run.
                     runs.waiting = nil
+                    runs.running = number
                     return !runs.started
                 }
+                defer { self.runs.withLock { (runs: inout Runs) -> Void in runs.running = 0 } }
                 let session: Session = self.session
-                try await Database.$syncing.withValue(ObjectIdentifier(self)) { () async throws -> Void in
+                try await Database.$syncing.withValue((database: ObjectIdentifier(self), run: number)) { () async throws -> Void in
                     if starts {
                         try await server.start(session: session)
-                        self.runs.withLock { (runs: inout (last: Task<Void, any Error>?, waiting: Task<Void, any Error>?, started: Bool)) -> Void in runs.started = true }
+                        self.runs.withLock { (runs: inout Runs) -> Void in runs.started = true }
                     }
                     try await server.fetchChanges(into: session)
                     try await server.sendChanges(from: session)

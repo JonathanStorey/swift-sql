@@ -111,14 +111,15 @@ final class TestServer: SyncableServer {
         let token: Int = try session.token().map { (token: Data) -> Int in TestServer.version(token) } ?? 0
         let page: (changes: [(key: Key, record: Record)], token: Int) = changes(since: token)
         // Each file a record names, written where a download would leave it, and removed once the page is saved.
-        let folder: URL = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
-        defer { try? FileManager.default.removeItem(at: folder) }
+        // Only a server that carries files makes the folder, which costs about 25 µs a pull.
         let files: [String: Data] = carriesFiles ? state.withLock { (state: inout State) -> [String: Data] in state.files } : [:]
+        let folder: URL? = files.isEmpty ? nil : FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { if let folder { try? FileManager.default.removeItem(at: folder) } }
         try session.transaction { (batch: Database.Batch) throws -> Void in
             for change: (key: Key, record: Record) in page.changes {
                 let snapshot: Database.Snapshot = Database.Snapshot(type: change.key.type, id: change.key.id, json: change.record.json, tag: TestServer.tag(change.record.version))
                 var assets: [String: URL] = [:]
-                if !files.isEmpty, let json: String = change.record.json, case .object(let fields) = try JSONRepresentation(parsing: json) {
+                if let folder, let json: String = change.record.json, case .object(let fields) = try JSONRepresentation(parsing: json) {
                     for (key, value): (String, JSONRepresentation) in fields {
                         guard case .string(let name) = value, let data: Data = files[name] else { continue }
                         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

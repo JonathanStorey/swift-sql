@@ -425,7 +425,10 @@ extension Database.Context {
         try requireOpen()
         try validate(type)
         let draft: Database.Row = Database.Row(id: id, schema: nil, modified: Date(), theirs: try JSONBEncoder().encode(parsing: json), tag: tag)
-        try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in try drafts.insert(draft, into: type) }
+        try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in
+            try drafts.insert(draft, into: type)
+            drafts.downloaded.insert(type)
+        }
     }
 
     /// Receives the server's deletion of the record with `id` in `type`'s table, with the server's `tag`. On save a
@@ -436,7 +439,10 @@ extension Database.Context {
         try requireOpen()
         try validate(type)
         let draft: Database.Row = Database.Row(id: id, schema: nil, modified: Date(), tag: tag)
-        try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in try drafts.insert(draft, into: type) }
+        try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in
+            try drafts.insert(draft, into: type)
+            drafts.downloaded.insert(type)
+        }
     }
 
     /// Receives the server's answer that it saved `row`'s upload, as ``fetchPending(type:limit:)`` handed it out,
@@ -482,7 +488,7 @@ extension Database.Context {
         try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in
             // The answer would replace a download of the record waiting here, and the download would be lost while the
             // token saved with it moves past it.
-            if drafts.changed.contains(type), let waiting: Database.Row = try drafts.fetch(id: row.id, in: type), waiting.upload == nil {
+            if drafts.downloaded.contains(type), let waiting: Database.Row = try drafts.fetch(id: row.id, in: type), waiting.upload == nil {
                 throw DatabaseError(code: SQLITE_MISUSE, message: "An answer to the upload of \(row.id) in \(type) would replace its download in the same transaction: save the page of downloads first.")
             }
             try drafts.insert(draft, into: type)
@@ -491,8 +497,8 @@ extension Database.Context {
 
     /// Receives `token`, the server's bookmark in its feed of changes, or its loss when nil, as when CloudKit answers
     /// `changeTokenExpired`. On save it is kept in the same transaction as the changes it ends.
+    /// On a closed database it is kept until the save throws.
     func insert(token: Data?) {
-        precondition(container.isOpen, "The database is closed.")
         // `.some`, so a nil token is kept as a forgetting rather than as nothing waiting.
         self.token.withLock { (waiting: inout Data??) -> Void in waiting = .some(token) }
     }

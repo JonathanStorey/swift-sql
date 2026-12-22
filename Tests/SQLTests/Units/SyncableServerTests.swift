@@ -220,14 +220,57 @@ import Versioning
         await #expect(throws: DatabaseError.self) { try await database.sync() }
     }
 
+    /// A task the server makes in `start`, which keeps the syncing mark, may call `sync()` once the sync that made it
+    /// ends, as a server that syncs on its own schedule does; while that sync runs, the call throws.
+    @Test func aTaskTheServerMadeSyncsOnceItsSyncEnds() async throws {
+        final class Scheduling: SyncableServer {
+            let task: Mutex<Task<Void, any Error>?> = Mutex(nil)
+            let during: Mutex<Bool> = Mutex(false)
+            func start(session: Database.Session) async throws {
+                let database: Database = session.database
+                // Made inside the sync, and started only once it ended.
+                let gate: AsyncStream<Void>.Continuation
+                let stream: AsyncStream<Void>
+                (stream, gate) = AsyncStream<Void>.makeStream()
+                task.withLock { (task: inout Task<Void, any Error>?) -> Void in
+                    task = Task { () async throws -> Void in
+                        for await _ in stream { break }
+                        try await database.sync()
+                    }
+                }
+                do { try await database.sync() } catch { during.withLock { (during: inout Bool) -> Void in during = true } }
+                gate.yield()
+                gate.finish()
+            }
+            func fetchChanges(into session: Database.Session) async throws {}
+            func sendChanges(from session: Database.Session) async throws {}
+        }
+        let server: Scheduling = Scheduling()
+        let database: Database = try Database(server: server)
+        try await database.sync()
+        #expect(server.during.withLock { (during: inout Bool) -> Bool in during }, "A call inside the run throws.")
+        let task: Task<Void, any Error> = try #require(server.task.withLock { (task: inout Task<Void, any Error>?) -> Task<Void, any Error>? in task })
+        try await task.value
+    }
+
+    /// A transaction begun inside another on the same session throws rather than waiting on itself.
+    @Test func aTransactionInsideAnotherThrows() throws {
+        let session: Database.Session = try Database().session
+        try session.transaction { (batch: Database.Batch) throws -> Void in
+            #expect(throws: DatabaseError.self) { try session.transaction { (_: Database.Batch) -> Void in } }
+            batch.insert(token: Data([2]))
+        }
+        #expect(try session.token() == Data([2]))
+    }
+
     /// Closing the database inside a transaction makes its save throw, and the transaction rolls back without trapping.
     @Test func closingTheDatabaseInsideATransactionThrows() throws {
         let database: Database = try Database()
         let session: Database.Session = database.session
         #expect(throws: DatabaseError.self) {
             try session.transaction { (batch: Database.Batch) throws -> Void in
-                batch.insert(token: Data([1]))
                 try database.close()
+                batch.insert(token: Data([1]))
             }
         }
     }
