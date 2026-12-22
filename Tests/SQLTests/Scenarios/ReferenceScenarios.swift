@@ -15,9 +15,9 @@ extension Scenarios {
             }
         }
 
-        @Test func friendsSyncFromEitherDirectionAndSurviveRelaunch() throws {
-            try Scenarios.play {
-                try Scenarios.onFile { (url: URL) throws -> Void in
+        @Test func friendsSyncFromEitherDirectionAndSurviveRelaunch() async throws {
+            try await Scenarios.play {
+                try await Scenarios.onFile { (url: URL) async throws -> Void in
                     let server: TestServer = TestServer()
                     let phone: TestDevice = try TestDevice(server, at: url)
                     let mac: TestDevice = try TestDevice(server)
@@ -25,8 +25,8 @@ extension Scenarios {
                     let grace: Person = Person("Grace")
                     try phone.database.mainContext.insert(grace, into: ada.friends)
                     try phone.database.mainContext.save()
-                    try phone.sync()
-                    try mac.sync()
+                    try await phone.sync()
+                    try await mac.sync()
                     let context: Database.Context = mac.database.mainContext
                     #expect(try context.fetch(grace.friends) == [ada])
                     #expect(try !context.insert(ada, into: grace.friends))
@@ -35,15 +35,15 @@ extension Scenarios {
                     #expect(try phone.database.mainContext.fetch(\Person.friends, of: ada.id) == [grace])
                     try context.remove(ada, from: grace.friends)
                     try context.save()
-                    try mac.sync()
-                    try phone.sync()
+                    try await mac.sync()
+                    try await phone.sync()
                     #expect(try phone.database.mainContext.fetchCount(Person.self, where: #Predicate { $0.friends.isEmpty }) == 2)
                 }
             }
         }
 
-        @Test func anIDCanMatchBeforeItsTargetArrives() throws {
-            try Scenarios.play {
+        @Test func anIDCanMatchBeforeItsTargetArrives() async throws {
+            try await Scenarios.play {
                 let database: Database = try Database()
                 let context: Database.Context = database.mainContext
                 let ada: Person = Person("Ada")
@@ -66,8 +66,8 @@ extension Scenarios {
 }
 
 extension Scenarios.Relationships {
-    @Test func twoContextsCannotGiveOneBookTwoShelves() throws {
-        try Scenarios.play {
+    @Test func twoContextsCannotGiveOneBookTwoShelves() async throws {
+        try await Scenarios.play {
             typealias Book = ReferencesTests.Book
             typealias Shelf = ReferencesTests.Shelf
             let database: Database = try Database()
@@ -98,8 +98,8 @@ extension Scenarios.Relationships {
 
     /// Deleting a shelf deletes its books, by `.cascade`, and the other device receives every deletion: the shelf, its
     /// books, and their references, each a synced row of its own.
-    @Test func aCascadeOnOneDeviceDeletesTheBooksOnTheOther() throws {
-        try Scenarios.play {
+    @Test func aCascadeOnOneDeviceDeletesTheBooksOnTheOther() async throws {
+        try await Scenarios.play {
             let server: TestServer = TestServer()
             let phone: TestDevice = try TestDevice(server)
             let mac: TestDevice = try TestDevice(server)
@@ -107,14 +107,14 @@ extension Scenarios.Relationships {
             try phone.database.mainContext.insert(Book(id: "b1"), into: shelf.books)
             try phone.database.mainContext.insert(Book(id: "b2"), into: shelf.books)
             try phone.save()
-            try phone.sync()
-            try mac.sync()
+            try await phone.sync()
+            try await mac.sync()
             #expect(try mac.database.mainContext.fetch(shelf.books).map(\.id) == ["b1", "b2"])
             #expect(try mac.database.mainContext.fetch(Book(id: "b1").shelf)?.id == "history")
             phone.database.mainContext.delete(Shelf.self, id: "history")
             try phone.save()
-            try phone.sync()
-            try mac.sync()
+            try await phone.sync()
+            try await mac.sync()
             let context: Database.Context = mac.database.mainContext
             #expect(try context.fetch(Shelf.self).isEmpty)
             #expect(try context.fetch(Book.self).isEmpty)
@@ -125,8 +125,8 @@ extension Scenarios.Relationships {
 
     /// Both devices putting the same book on the same shelf offline make the same reference, by its id, so the shelf
     /// holds the book once.
-    @Test func theSameReferenceMadeOnTwoDevicesIsOneReference() throws {
-        try Scenarios.play {
+    @Test func theSameReferenceMadeOnTwoDevicesIsOneReference() async throws {
+        try await Scenarios.play {
             let server: TestServer = TestServer()
             let phone: TestDevice = try TestDevice(server)
             let mac: TestDevice = try TestDevice(server)
@@ -135,9 +135,9 @@ extension Scenarios.Relationships {
                 try device.database.mainContext.insert(Book(id: "b1"), into: shelf.books)
                 try device.save()
             }
-            try phone.sync()
-            try mac.sync()
-            try phone.sync()
+            try await phone.sync()
+            try await mac.sync()
+            try await phone.sync()
             for device: TestDevice in [phone, mac] {
                 #expect(try device.database.mainContext.fetch(shelf.books).map(\.id) == ["b1"])
                 #expect(try device.database.mainContext.fetch(Relationship.Reference.self).count == 1)
@@ -147,31 +147,31 @@ extension Scenarios.Relationships {
 
     /// A tag let go of under `.deleteOrphans` stays while a book on another device holds it, once that device's
     /// reference has arrived, and goes when the last book lets go of it.
-    @Test func anOrphanIsDeletedOnlyOnceNoDeviceHoldsIt() throws {
-        try Scenarios.play {
+    @Test func anOrphanIsDeletedOnlyOnceNoDeviceHoldsIt() async throws {
+        try await Scenarios.play {
             let server: TestServer = TestServer()
             let phone: TestDevice = try TestDevice(server)
             let mac: TestDevice = try TestDevice(server)
             let tag: Tag = Tag(id: "rock")
             try phone.database.mainContext.insert(tag, into: Book(id: "b1").tags)
             try phone.save()
-            try phone.sync()
-            try mac.sync()
+            try await phone.sync()
+            try await mac.sync()
             try mac.database.mainContext.insert(tag, into: Book(id: "b2").tags)
             try mac.save()
-            try mac.sync()
-            try phone.sync()
+            try await mac.sync()
+            try await phone.sync()
             try phone.database.mainContext.remove(tag, from: Book(id: "b1").tags)
             try phone.save()
             #expect(try phone.database.mainContext.fetch(Tag.self, id: "rock") != nil, "b2 still holds it.")
-            try phone.sync()
-            try mac.sync()
+            try await phone.sync()
+            try await mac.sync()
             #expect(try mac.database.mainContext.fetch(Book(id: "b2").tags).map(\.id) == ["rock"])
             try mac.database.mainContext.remove(tag, from: Book(id: "b2").tags)
             try mac.save()
             #expect(try mac.database.mainContext.fetch(Tag.self, id: "rock") == nil)
-            try mac.sync()
-            try phone.sync()
+            try await mac.sync()
+            try await phone.sync()
             #expect(try phone.database.mainContext.fetch(Tag.self, id: "rock") == nil)
             #expect(try phone.database.mainContext.fetch(Book(id: "b1").tags).isEmpty)
         }
@@ -179,8 +179,8 @@ extension Scenarios.Relationships {
 
     /// A predicate over a relationship reads the shelf's references through the index on their holder's end: the
     /// same answer from drafts, the database, and both, before and after a save.
-    @Test func aRelationshipPredicateSeesDraftsOverTheDatabase() throws {
-        try Scenarios.play {
+    @Test func aRelationshipPredicateSeesDraftsOverTheDatabase() async throws {
+        try await Scenarios.play {
             let database: Database = try Database()
             let context: Database.Context = database.mainContext
             var dune: Book = Book(id: "b1")
@@ -204,23 +204,23 @@ extension Scenarios.Relationships {
 extension Scenarios.Relationships {
     /// Each device gives the same book a different shelf offline. Two references arrive, one per shelf, and every
     /// device reads the same one shelf for the book, the newer reference's, and the book on that shelf alone.
-    @Test func twoDevicesGivingOneBookDifferentShelvesAgreeOnOne() throws {
-        try Scenarios.play {
+    @Test func twoDevicesGivingOneBookDifferentShelvesAgreeOnOne() async throws {
+        try await Scenarios.play {
             let server: TestServer = TestServer()
             let phone: TestDevice = try TestDevice(server)
             let mac: TestDevice = try TestDevice(server)
             let book: Book = Book(id: "b1")
             phone.database.mainContext.insert(book)
             try phone.save()
-            try phone.sync()
-            try mac.sync()
+            try await phone.sync()
+            try await mac.sync()
             try phone.database.mainContext.insert(Shelf(id: "phone"), into: book.shelf)
             try phone.save()
             try mac.database.mainContext.insert(Shelf(id: "mac"), into: book.shelf)
             try mac.save()
-            try phone.sync()
-            try mac.sync()
-            try phone.sync()
+            try await phone.sync()
+            try await mac.sync()
+            try await phone.sync()
             let shelves: [String?] = try [phone, mac].map { (device: TestDevice) -> String? in
                 try device.database.mainContext.fetch(book.shelf)?.id
             }
@@ -236,33 +236,33 @@ extension Scenarios.Relationships {
     /// A book edited on one device while its shelf is deleted on the other, which cascades to it: the deletion
     /// meets the edit as any deletion does. The edit waits for the app, which restores the book, and both devices
     /// end with the edited book on no shelf.
-    @Test func anEditRacingACascadeWaitsForTheAppToRestoreTheBook() throws {
-        try Scenarios.play {
+    @Test func anEditRacingACascadeWaitsForTheAppToRestoreTheBook() async throws {
+        try await Scenarios.play {
             let server: TestServer = TestServer()
             let phone: TestDevice = try TestDevice(server)
             let mac: TestDevice = try TestDevice(server)
             let shelf: Shelf = Shelf(id: "history")
             try phone.database.mainContext.insert(Book(id: "b1"), into: shelf.books)
             try phone.save()
-            try phone.sync()
-            try mac.sync()
+            try await phone.sync()
+            try await mac.sync()
             phone.database.mainContext.delete(Shelf.self, id: "history")
             try phone.save()
             #expect(try phone.database.mainContext.fetch(Book.self, id: "b1") == nil, "Cascaded.")
-            try phone.sync()
+            try await phone.sync()
             var edited: Book = try #require(try mac.database.mainContext.fetch(Book.self, id: "b1"))
             edited.title = "Edited on the mac"
             mac.database.mainContext.insert(edited)
             try mac.save()
-            try mac.sync()
+            try await mac.sync()
             let context: Database.Context = mac.database.mainContext
             #expect(try context.failure(of: Book.self, id: "b1") == .deletedOnServer)
             #expect(try context.fetch(shelf.books).isEmpty, "The shelf and its reference are gone.")
 
             context.insert(try #require(try context.fetch(Book.self, id: "b1")))
             try mac.save()
-            try mac.sync()
-            try phone.sync()
+            try await mac.sync()
+            try await phone.sync()
             for device: TestDevice in [phone, mac] {
                 let context: Database.Context = device.database.mainContext
                 #expect(try context.fetch(Book.self).map(\.title) == ["Edited on the mac"])
@@ -274,8 +274,8 @@ extension Scenarios.Relationships {
 
     /// The mac links a book the phone deleted while the mac was offline. The reference syncs, as a row of its own,
     /// and every device reads it as holding nothing.
-    @Test func aLinkToABookDeletedElsewhereHoldsNothing() throws {
-        try Scenarios.play {
+    @Test func aLinkToABookDeletedElsewhereHoldsNothing() async throws {
+        try await Scenarios.play {
             let server: TestServer = TestServer()
             let phone: TestDevice = try TestDevice(server)
             let mac: TestDevice = try TestDevice(server)
@@ -284,15 +284,15 @@ extension Scenarios.Relationships {
             phone.database.mainContext.insert(dune)
             phone.database.mainContext.insert(Shelf(id: "s1"))
             try phone.save()
-            try phone.sync()
-            try mac.sync()
+            try await phone.sync()
+            try await mac.sync()
             phone.database.mainContext.delete(Book.self, id: "b1")
             try phone.save()
-            try phone.sync()
+            try await phone.sync()
             try mac.database.mainContext.insert(dune, into: Shelf(id: "s1").books)
             try mac.save()
-            try mac.sync()
-            try phone.sync()
+            try await mac.sync()
+            try await phone.sync()
             for device: TestDevice in [phone, mac] {
                 let context: Database.Context = device.database.mainContext
                 #expect(try context.fetch(Shelf(id: "s1").books).isEmpty)
@@ -303,9 +303,9 @@ extension Scenarios.Relationships {
     }
 
     /// 100 shelves of 10 books, 1,000 references, saved, uploaded and downloaded once, on files.
-    @Test func aThousandReferencesReachASecondDeviceOnFiles() throws {
-        try Scenarios.play(iterations: 3) {
-            try Scenarios.onFile { (url: URL) throws -> Void in
+    @Test func aThousandReferencesReachASecondDeviceOnFiles() async throws {
+        try await Scenarios.play(iterations: 3) {
+            try await Scenarios.onFile { (url: URL) async throws -> Void in
                 let server: TestServer = TestServer()
                 let phone: TestDevice = try TestDevice(server, at: url)
                 let mac: TestDevice = try TestDevice(server, at: url.deletingLastPathComponent().appending(path: "Mac.sqlite"))
@@ -315,8 +315,8 @@ extension Scenarios.Relationships {
                     }
                 }
                 try phone.save()
-                try phone.sync()
-                try mac.sync()
+                try await phone.sync()
+                try await mac.sync()
                 #expect(try phone.waiting().isEmpty)
                 let context: Database.Context = mac.database.mainContext
                 #expect(try context.fetchCount(Relationship.Reference.self) == 1_000)
@@ -330,8 +330,8 @@ extension Scenarios.Relationships {
     /// Random tagging and untagging on three devices under `.deleteOrphans`, with syncs in between, then syncing
     /// until quiet: every device ends with the same books, tags, references, and tags read through each book.
     @Test(arguments: [1, 2, 3, 4, 5] as [UInt64])
-    func randomTaggingOnThreeDevicesConverges(seed: UInt64) throws {
-        try Scenarios.play {
+    func randomTaggingOnThreeDevicesConverges(seed: UInt64) async throws {
+        try await Scenarios.play {
             let server: TestServer = TestServer()
             let devices: [TestDevice] = try (0..<3).map { (_: Int) -> TestDevice in try TestDevice(server) }
             var random: SeededGenerator = SeededGenerator(state: seed)
@@ -343,13 +343,13 @@ extension Scenarios.Relationships {
                 switch Int.random(in: 0..<4, using: &random) {
                 case 0: try context.insert(tag, into: book.tags)
                 case 1: try context.remove(tag, from: book.tags)
-                case 2: try device.sync()
-                default: try device.pull()
+                case 2: try await device.sync()
+                default: try await device.pull()
                 }
                 try device.save()
             }
             for _: Int in 0..<4 {
-                for device: TestDevice in devices { try device.sync() }
+                for device: TestDevice in devices { try await device.sync() }
             }
             func state(of device: TestDevice) throws -> [String: [String]] {
                 let context: Database.Context = device.database.mainContext

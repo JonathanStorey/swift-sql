@@ -5,7 +5,7 @@ import Versioning
 
 extension MergePreservationTests {
 
-    @Test func unknownFieldsFollowTheCheckoutAndServerAncestor() throws {
+    @Test func unknownFieldsFollowTheCheckoutAndServerAncestor() async throws {
         let server = TestServer()
         let phone = try TestDevice(server)
         func color(_ data: Data?) throws -> JSONRepresentation? {
@@ -15,7 +15,7 @@ extension MergePreservationTests {
 
         server.write(#"{"id":"n1","title":"T","body":"","likes":0,"color":"red"}"#, id: "n1")
         try phone.register()
-        try phone.pull()
+        try await phone.pull()
         let downloaded = try #require(try phone.row("n1"))
         #expect(try color(downloaded.theirs) == .string("red"))
         #expect(downloaded.base == nil && downloaded.ours == nil)
@@ -33,7 +33,7 @@ extension MergePreservationTests {
         // Download before registration so we can inspect the pending three-way merge.
         try phone.relaunch()
         server.write(#"{"id":"n1","title":"T","body":"","likes":0,"color":"blue"}"#, id: "n1")
-        try phone.pull()
+        try await phone.pull()
         let waiting = try #require(try phone.row("n1"))
         #expect(waiting.base == downloaded.theirs)
         #expect(waiting.ours == pending.ours)
@@ -45,7 +45,7 @@ extension MergePreservationTests {
         #expect(merged.theirs == waiting.theirs)
         #expect(try color(merged.ours) == .string("blue"))
         #expect(try phone.note("n1")?.title == "edited")
-        try phone.push()
+        try await phone.push()
         let confirmed = try #require(try phone.row("n1"))
         #expect(confirmed.theirs == merged.ours)
         #expect(confirmed.ours == nil && confirmed.base == nil)
@@ -54,7 +54,7 @@ extension MergePreservationTests {
         #expect(try phone.drafts().first?.base == confirmed.theirs)
     }
 
-    @Test func checkoutSchemaFollowsBaseUntilSave() throws {
+    @Test func checkoutSchemaFollowsBaseUntilSave() async throws {
         let server = TestServer()
         let phone = try TestDevice(server)
         let known = try Database.schema(for: Note.self).id
@@ -63,12 +63,12 @@ extension MergePreservationTests {
         #expect(created.base == nil && created.schema == nil)
         try phone.save()
         #expect(try phone.row("n1")?.schema == known)
-        try phone.push()
+        try await phone.push()
         try phone.draftEdit(note: "n1") { $0.title = "Edited" }
         let original = try #require(try phone.drafts().first)
         #expect(original.schema == known)
         server.write(#"{"id":"n1","title":"Local","body":"","likes":0,"color":"red"}"#, id: "n1")
-        try phone.pull()
+        try await phone.pull()
         try phone.draftEdit(note: "n1") { $0.body = "Again" }
         let repeated = try #require(try phone.drafts().first)
         #expect(repeated.schema == known && repeated.base == original.base)

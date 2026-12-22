@@ -87,7 +87,7 @@ extension Scenarios {
         /// write-ahead log and ``TestDevice/relaunch()`` closes and opens the file; otherwise each is in memory.
         static func converge(
             seed: UInt64, devices count: Int, ids: [String], steps: Int, onFile: Bool = false, counts: inout [Operation: Int]
-        ) throws {
+        ) async throws {
             var random: SeededGenerator = SeededGenerator(state: seed)
             let server: TestServer = TestServer()
             let folder: URL = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
@@ -155,7 +155,7 @@ extension Scenarios {
                     try device.forgetToken()
                     trace.append("\(step): device \(index) forgets its token")
                 case .sync:
-                    try device.sync()
+                    try await device.sync()
                     trace.append("\(step): device \(index) syncs, server at save \(server.saves)")
                 case .holdAnswers:
                     inFlight[index] += try device.upload()
@@ -209,7 +209,7 @@ extension Scenarios {
                 for (index, device) in devices.enumerated() {
                     try device.save()
                     try device.resolve()
-                    try device.sync()
+                    try await device.sync()
                     trace.append("settle \(rounds): device \(index) saves, resolves and syncs, server at save \(server.saves)")
                     if dumpsRows {
                         trace.append(contentsOf: try device.rows().map { (row: Database.Row) throws -> String in "    \(try TestDevice.describe(row))" })
@@ -223,7 +223,7 @@ extension Scenarios {
                 }
                 quiet = server.saves == before && !waiting
             }
-            for device: TestDevice in devices { try device.pull() }
+            for device: TestDevice in devices { try await device.pull() }
 
             var problems: [String] = []
             for id: String in ids {
@@ -255,18 +255,18 @@ extension Scenarios {
         /// Each field has one writer, so concurrent edits have an unambiguous outcome.
         /// Compute expectations from commands alone, never from a device or the server.
         @Test(arguments: [11, 27, 83] as [UInt64])
-        func independentEditsSurviveRandomSyncs(seed: UInt64) throws {
+        func independentEditsSurviveRandomSyncs(seed: UInt64) async throws {
             var random = SeededGenerator(state: seed)
             let server = TestServer()
             let devices = try (0..<3).map { _ in try TestDevice(server) }
             var published = Note(id: "n1", title: "Initial")
             var intended = published
             try devices[0].insert(published)
-            try devices[0].sync()
-            for device in devices { try device.pull() }
+            try await devices[0].sync()
+            for device in devices { try await device.pull() }
 
-            func publish(_ index: Int, step: Int) throws {
-                try devices[index].sync()
+            func publish(_ index: Int, step: Int) async throws {
+                try await devices[index].sync()
                 switch index {
                 case 0: published.title = intended.title
                 case 1: published.body = intended.body
@@ -281,8 +281,8 @@ extension Scenarios {
                 let index = Int.random(in: 0..<3, using: &random)
                 let device = devices[index]
                 switch Int.random(in: 0..<4, using: &random) {
-                case 0: try publish(index, step: step)
-                case 1: try device.pull()
+                case 0: try await publish(index, step: step)
+                case 1: try await device.pull()
                 default:
                     switch index {
                     case 0:
@@ -297,19 +297,19 @@ extension Scenarios {
                     }
                 }
             }
-            for index in devices.indices { try publish(index, step: 90 + index) }
+            for index in devices.indices { try await publish(index, step: 90 + index) }
             for device in devices {
-                try device.pull()
+                try await device.pull()
                 #expect(try device.note("n1") == intended)
                 #expect(try device.waiting().isEmpty)
             }
         }
 
-        @Test func threeDevicesMakingRandomChangesToFiveNotesConverge() throws {
-            try Scenarios.play(iterations: 3) {
+        @Test func threeDevicesMakingRandomChangesToFiveNotesConverge() async throws {
+            try await Scenarios.play(iterations: 3) {
                 var counts: [Operation: Int] = [:]
                 for seed: UInt64 in 1...10 {
-                    try Converging.converge(seed: seed, devices: 3, ids: ["n0", "n1", "n2", "n3", "n4"], steps: 200, counts: &counts)
+                    try await Converging.converge(seed: seed, devices: 3, ids: ["n0", "n1", "n2", "n3", "n4"], steps: 200, counts: &counts)
                 }
                 for operation in Operation.allCases {
                     #expect(counts[operation, default: 0] > 0, "Never executed \(operation) before settlement")
@@ -317,11 +317,11 @@ extension Scenarios {
             }
         }
 
-        @Test func twoDevicesFightingOverOneNoteConverge() throws {
-            try Scenarios.play(iterations: 3) {
+        @Test func twoDevicesFightingOverOneNoteConverge() async throws {
+            try await Scenarios.play(iterations: 3) {
                 var counts: [Operation: Int] = [:]
                 for seed: UInt64 in 100...109 {
-                    try Converging.converge(seed: seed, devices: 2, ids: ["n0"], steps: 100, counts: &counts)
+                    try await Converging.converge(seed: seed, devices: 2, ids: ["n0"], steps: 100, counts: &counts)
                 }
                 for operation in Operation.allCases {
                     #expect(counts[operation, default: 0] > 0, "Never executed \(operation) before settlement")
@@ -331,11 +331,11 @@ extension Scenarios {
 
         /// The same random play with each device's database in a file, as an app keeps it: contexts read through the
         /// write-ahead log, and a relaunch closes and opens the file.
-        @Test func threeDevicesWithFilesConverge() throws {
-            try Scenarios.play(iterations: 1) {
+        @Test func threeDevicesWithFilesConverge() async throws {
+            try await Scenarios.play(iterations: 1) {
                 var counts: [Operation: Int] = [:]
                 for seed: UInt64 in 200...204 {
-                    try Converging.converge(seed: seed, devices: 3, ids: ["n0", "n1", "n2"], steps: 150, onFile: true, counts: &counts)
+                    try await Converging.converge(seed: seed, devices: 3, ids: ["n0", "n1", "n2"], steps: 150, onFile: true, counts: &counts)
                 }
                 for operation in Operation.allCases {
                     #expect(counts[operation, default: 0] > 0, "Never executed \(operation) before settlement")
@@ -350,14 +350,14 @@ extension Scenarios {
         /// from the same version, likes after lost or late answers, and answers repeated when an
         /// upload is sent again.
         @Test(arguments: [7, 19, 42, 77] as [UInt64])
-        func likesAreNeverLostOrDoubled(seed: UInt64) throws {
-            try Scenarios.play(variant: "seed \(seed)", iterations: 1) {
+        func likesAreNeverLostOrDoubled(seed: UInt64) async throws {
+            try await Scenarios.play(variant: "seed \(seed)", iterations: 1) {
                 var random: SeededGenerator = SeededGenerator(state: seed)
                 let server: TestServer = TestServer()
                 let devices: [TestDevice] = try (0..<3).map { (_: Int) throws -> TestDevice in try TestDevice(server) }
                 try devices[0].insert(Note(id: "n1", title: "Likes"))
-                try devices[0].sync()
-                for device: TestDevice in devices { try device.pull() }
+                try await devices[0].sync()
+                for device: TestDevice in devices { try await device.pull() }
                 var inFlight: [[TestDevice.Upload]] = Array(repeating: [], count: devices.count)
                 var likes: Int = 0
                 var lostAnswers: Int = 0
@@ -372,8 +372,8 @@ extension Scenarios {
                         try device.draftEdit(note: "n1") { $0.likes.rawValue += 1 }
                         try device.save()
                         likes += 1
-                    case 3: try device.sync()
-                    case 4: try device.pull()
+                    case 3: try await device.sync()
+                    case 4: try await device.pull()
                     case 5: inFlight[index] += try device.upload()
                     case 6:
                         try device.confirm(inFlight[index])
@@ -385,7 +385,7 @@ extension Scenarios {
                     }
                 }
                 for (index, device) in devices.enumerated() { try device.confirm(inFlight[index]) }
-                for _ in 0..<3 { for device: TestDevice in devices { try device.sync() } }
+                for _ in 0..<3 { for device: TestDevice in devices { try await device.sync() } }
                 let counted: Int? = try server.note("n1")?.likes.rawValue
                 for device: TestDevice in devices {
                     #expect(try device.note("n1")?.likes.rawValue == counted, "Seed \(seed): a device disagrees with the server")
@@ -398,13 +398,13 @@ extension Scenarios {
         /// A field only a newer version of the app knows, written between this version's random edits and syncs, is
         /// never dropped: whatever this version writes, the server ends with the newer version's last value.
         @Test(arguments: [3, 31, 59] as [UInt64])
-        func aFieldOnlyTheNewerAppKnowsSurvivesRandomSyncs(seed: UInt64) throws {
-            try Scenarios.play(variant: "seed \(seed)", iterations: 1) {
+        func aFieldOnlyTheNewerAppKnowsSurvivesRandomSyncs(seed: UInt64) async throws {
+            try await Scenarios.play(variant: "seed \(seed)", iterations: 1) {
                 var random: SeededGenerator = SeededGenerator(state: seed)
                 let server: TestServer = TestServer()
                 let devices: [TestDevice] = try (0..<2).map { (_: Int) throws -> TestDevice in try TestDevice(server) }
                 try devices[0].insert(Note(id: "n1", title: "Title"))
-                try devices[0].sync()
+                try await devices[0].sync()
                 var color: String? = nil
                 for step: Int in 0..<120 {
                     let index: Int = Int.random(in: 0..<devices.count, using: &random)
@@ -436,20 +436,20 @@ extension Scenarios {
                         guard try device.note("n1") != nil else { continue }
                         try device.draftEdit(note: "n1") { $0.title = "Drafted \(step)" }
                     case 5: try device.save()
-                    case 6: try device.pull()
+                    case 6: try await device.pull()
                     case 7:
                         try device.relaunch()
                         try device.register()
-                    default: try device.sync()
+                    default: try await device.sync()
                     }
                 }
                 for _ in 0..<2 {
                     for device: TestDevice in devices {
                         try device.save()
-                        try device.sync()
+                        try await device.sync()
                     }
                 }
-                for device: TestDevice in devices { try device.pull() }
+                for device: TestDevice in devices { try await device.pull() }
                 #expect(color != nil, "Seed \(seed) never ran the newer app")
                 let document: JSONRepresentation = try JSONRepresentation(parsing: try #require(server.json("n1")))
                 guard case .object(let fields) = document else {
@@ -469,15 +469,15 @@ extension Scenarios {
         /// other likes test covers answers that arrive after a pull, or never. No two likes start from the same
         /// version either.
         @Test(arguments: [5, 23, 61] as [UInt64])
-        func likesFromOneDeviceAreCountedExactly(seed: UInt64) throws {
-            try Scenarios.play(variant: "seed \(seed)", iterations: 1) {
-                try Scenarios.onFile { (url: URL) throws -> Void in
+        func likesFromOneDeviceAreCountedExactly(seed: UInt64) async throws {
+            try await Scenarios.play(variant: "seed \(seed)", iterations: 1) {
+                try await Scenarios.onFile { (url: URL) async throws -> Void in
                     var random: SeededGenerator = SeededGenerator(state: seed)
                     let server: TestServer = TestServer()
                     let liker: TestDevice = try TestDevice(server, at: url)
                     let readers: [TestDevice] = try (0..<2).map { (_: Int) throws -> TestDevice in try TestDevice(server) }
                     try liker.insert(Note(id: "n1", title: "Likes"))
-                    try liker.sync()
+                    try await liker.sync()
                     var inFlight: [TestDevice.Upload] = []
                     var likes: Int = 0
                     for _ in 0..<120 {
@@ -488,7 +488,7 @@ extension Scenarios {
                         case 2:
                             try liker.confirm(inFlight)
                             inFlight = []
-                            try liker.sync()
+                            try await liker.sync()
                         case 3: inFlight += try liker.upload()
                         case 4:
                             try liker.confirm(Bool.random(using: &random) ? inFlight.reversed() : inFlight)
@@ -499,12 +499,12 @@ extension Scenarios {
                             try liker.register()
                             inFlight = []
                         default:
-                            try readers[Int.random(in: 0..<readers.count, using: &random)].sync()
+                            try await readers[Int.random(in: 0..<readers.count, using: &random)].sync()
                         }
                     }
                     try liker.confirm(inFlight)
-                    try liker.sync()
-                    for reader: TestDevice in readers { try reader.sync() }
+                    try await liker.sync()
+                    for reader: TestDevice in readers { try await reader.sync() }
                     #expect(try server.note("n1")?.likes.rawValue == likes, "Seed \(seed)")
                     #expect(try liker.note("n1")?.likes.rawValue == likes)
                     for reader: TestDevice in readers { #expect(try reader.note("n1")?.likes.rawValue == likes) }

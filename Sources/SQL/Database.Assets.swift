@@ -83,6 +83,30 @@ extension Database {
             })
         }
 
+        /// Writes `data` into `directory` as the file `name`, its ``Foundation/Data/assetName``, unless a file of
+        /// that name, the same bytes, is already there: a save's copy of an app's file, or of one a server downloaded.
+        /// Called under the container's write lock, so no other process's open removes it before its row commits.
+        ///
+        /// An empty file in `.copies` names the copy for the next open to check, whether the save commits, rolls back
+        /// or never finishes. The bytes are written under a temporary name in the same folder, which that open clears
+        /// too, then renamed into place, so the folder's name appears only once complete. A rename, not a second link:
+        /// a link costs macOS three times as much.
+        /// - Throws: An error creating the folder or writing the copy.
+        static func store(_ data: Data, named name: String, in directory: URL) throws {
+            let manager: FileManager = FileManager.default
+            let file: URL = directory.appending(path: name)
+            if manager.fileExists(atPath: file.path(percentEncoded: false)) { return }
+            let copies: URL = directory.appending(path: Database.Assets.copies, directoryHint: .isDirectory)
+            try manager.createDirectory(at: copies, withIntermediateDirectories: true)
+            try Data().write(to: copies.appending(path: name))
+            let partial: URL = copies.appending(path: UUID().uuidString)
+            defer { try? manager.removeItem(at: partial) }
+            try data.write(to: partial)
+            // Another save may have published the same bytes first.
+            do { try manager.moveItem(at: partial, to: file) }
+            catch { if !manager.fileExists(atPath: file.path(percentEncoded: false)) { throw error } }
+        }
+
         /// `document`, JSONB, with each asset's file copied into this folder and its URL replaced by the copy's name,
         /// every other field's bytes kept exactly: what a save writes for a draft or a merge.
         ///
@@ -95,7 +119,6 @@ extension Database {
         /// committed, rolled back, or never finished, and removes it if no row names it.
         /// - Throws: An error reading `document`, or creating the folder or writing a copy into it.
         func adopting(_ document: Data) throws -> Data {
-            let manager: FileManager = FileManager.default
             /// The name of the copy of the file `text` names, or `text` itself when it names none to copy.
             func adopt(_ text: String) throws -> String {
                 guard !text.isAssetName, let url: URL = URL(string: text), url.isFileURL else { return text }
@@ -104,21 +127,7 @@ extension Database {
                 }
                 guard let data: Data = try? Data(contentsOf: url, options: .alwaysMapped) else { return text }
                 let name: String = data.assetName
-                let file: URL = directory.appending(path: name)
-                if manager.fileExists(atPath: file.path(percentEncoded: false)) { return name }
-                // An empty file in `.copies` names the copy for the next open to check, whether this save commits,
-                // rolls back or never finishes. The bytes are written under a temporary name in the same folder, which
-                // that open clears too, then renamed into place, so the folder's name appears only once complete.
-                // A rename, not a second link: a link costs macOS three times as much.
-                let copies: URL = directory.appending(path: Database.Assets.copies, directoryHint: .isDirectory)
-                try manager.createDirectory(at: copies, withIntermediateDirectories: true)
-                try Data().write(to: copies.appending(path: name))
-                let partial: URL = copies.appending(path: UUID().uuidString)
-                defer { try? manager.removeItem(at: partial) }
-                try data.write(to: partial)
-                // Another save may have published the same bytes first.
-                do { try manager.moveItem(at: partial, to: file) }
-                catch { if !manager.fileExists(atPath: file.path(percentEncoded: false)) { throw error } }
+                try Self.store(data, named: name, in: directory)
                 return name
             }
             return try document.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) throws -> Data in

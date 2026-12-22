@@ -77,8 +77,8 @@ import Versioning
 
 extension RegistrationTests {
     /// A save that fails and rolls back keeps the types registered before it.
-    @Test func registrationSurvivesUnrelatedSaveFailure() throws {
-        let (_, phone, mac): (TestServer, TestDevice, TestDevice) = try Scenarios.Editing.synced()
+    @Test func registrationSurvivesUnrelatedSaveFailure() async throws {
+        let (_, phone, mac): (TestServer, TestDevice, TestDevice) = try await Scenarios.Editing.synced()
         try phone.register()
         let stale: Database.Context = Database.Context(phone.database)
         stale.delete(Note.self, id: "n1")
@@ -86,8 +86,8 @@ extension RegistrationTests {
         #expect(throws: Database.Failure.localMergeConflict) { try stale.save() }
         stale.rollback()
         try mac.edit(note: "n1") { $0.body = "remote" }
-        try mac.sync()
-        try phone.sync()
+        try await mac.sync()
+        try await phone.sync()
         #expect(try mac.server.note("n1")?.title == "mine")
         #expect(try phone.row("n1")?.needsMerge == false)
     }

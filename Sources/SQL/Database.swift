@@ -82,30 +82,41 @@ public final class Database: Sendable {
     let assetsDirectory: URL
     /// Whether ``assetsDirectory`` is a database in memory's temporary folder, removed when the database is released.
     private let removesAssetsDirectory: Bool
+    /// The server ``sync()`` syncs with.
+    let server: any SyncableServer
+    /// The runs of ``sync()``: the last one started, which the next waits for, and the one waiting to start, which a
+    /// call joins rather than adding another; and whether ``SyncableServer/start(session:)`` has returned.
+    let runs: Mutex<(last: Task<Void, any Error>?, waiting: Task<Void, any Error>?, started: Bool)> = Mutex((last: nil, waiting: nil, started: false))
+    /// The context the server's changes and answers are saved through, created the first time ``sync()`` runs.
+    let inbox: Mutex<Context?> = Mutex(nil)
 
-    /// Opens the database file at `url`, creating it if it does not exist.
-    public convenience init(at url: URL) throws {
+    /// Opens the database file at `url`, creating it if it does not exist, to sync with `server`.
+    ///
+    ///     let database: Database = try Database(at: url, server: MyServer())
+    public convenience init(at url: URL, server: any SyncableServer = Local()) throws {
         let path: String = url.path(percentEncoded: false)
         // A URI's path is percent-encoded, so a `?` or `#` in a file's name stays part of it.
         let encoded: String = path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? path
-        try self.init(path: path, readOnlyURI: "file:\(encoded)?mode=ro")
+        try self.init(path: path, readOnlyURI: "file:\(encoded)?mode=ro", server: server)
     }
 
-    /// Opens an empty database in memory, which lasts until it and every context made for it are gone.
+    /// Opens an empty database in memory, to sync with `server`, which lasts until it and every context made for it
+    /// are gone.
     ///
     /// It is shared under a name no other database has, through SQLite's `memdb`, which shares a database in memory
     /// among the process's connections when its name begins with `/`: so a context attaches it as it attaches a
     /// file, and reads it in the same queries as its drafts. Unlike a file, it has no write-ahead log, so a context's
     /// read waits while a transaction writes it.
-    public convenience init() throws {
+    public convenience init(server: any SyncableServer = Local()) throws {
         let name: String = "/\(UUID().uuidString)"
-        try self.init(path: "file:\(name)?vfs=memdb", readOnlyURI: "file:\(name)?vfs=memdb&mode=ro")
+        try self.init(path: "file:\(name)?vfs=memdb", readOnlyURI: "file:\(name)?vfs=memdb&mode=ro", server: server)
     }
 
     /// Opens the database at `path`, a file's path or a `file:` URI, which a context attaches by `readOnlyURI`; a
     /// context's own drafts open at `":memory:"`, private to their connection, with no URI to attach them by.
-    init(path: String, readOnlyURI: String) throws {
+    init(path: String, readOnlyURI: String, server: any SyncableServer = Local()) throws {
         self.readOnlyURI = readOnlyURI
+        self.server = server
         var handle: OpaquePointer? = nil
         // URIs so a database in memory can be shared and a context can attach its container read-only; a plain path,
         // as every `init(at:)` passes, never begins with `file:`, so it opens as a path.

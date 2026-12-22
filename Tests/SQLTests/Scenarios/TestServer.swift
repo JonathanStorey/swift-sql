@@ -35,15 +35,15 @@ struct Note: Codable, Equatable, Identifiable, Sendable {
 ///     let phone: TestDevice = try TestDevice(server)
 ///     let mac: TestDevice = try TestDevice(server)
 ///     try phone.insert(Note(id: "n1", title: "Groceries"))
-///     try phone.sync()
-///     try mac.sync()   // the mac now has the note
+///     try await phone.sync()
+///     try await mac.sync()   // the mac now has the note
 ///
 /// It behaves as a real service does: each record has a version, and its tag names it; a save is accepted only when
 /// it names the live version, or none for a new record, so a device that missed a change must fetch and merge it
 /// first; a save sent again under a key it already saved is answered as before; and the feed hands each device every change since its token, its own uploads included. A deleted record
 /// stays in the feed, with no JSON, so devices hear of it. Tests can also write as another device or app version
 /// would, with ``write(_:id:type:)``, and refuse a save with ``refuseNextSave(of:with:type:)``.
-final class TestServer: Sendable {
+final class TestServer: SyncableServer {
     /// The record type, and table, of ``Note``.
     static let table: String = Database.tableName(for: Note.self)
 
@@ -84,9 +84,18 @@ final class TestServer: Sendable {
         var saves: Int = 0
         /// The tag of the version each accepted save's key made, so a save sent again is answered as it was.
         var saved: [UUID: Data] = [:]
+        /// The `@Asset` files uploads named, by name, when the server ``carriesFiles``.
+        var files: [String: Data] = [:]
     }
 
     let state: Mutex<State> = Mutex(State())
+    /// Whether the server keeps the files an upload's assets name and sends them with each record that names them, as
+    /// CloudKit keeps a `CKAsset`; otherwise it keeps only the names, and a scenario moves the files itself.
+    let carriesFiles: Bool
+
+    init(carriesFiles: Bool = false) {
+        self.carriesFiles = carriesFiles
+    }
 
     /// The tag of `version`, as the device stores it.
     static func tag(_ version: Int) -> Data { Data(String(version).utf8) }
@@ -95,6 +104,52 @@ final class TestServer: Sendable {
     static func version(_ tag: Data) -> Int { Int(String(decoding: tag, as: UTF8.self)) ?? 0 }
 
     // MARK: What a device calls
+
+    /// Every change since the session's token, saved as one page with the token that follows it. A record that is
+    /// not JSON throws as it arrives, and the page saves nothing.
+    func fetchChanges(into session: Database.Session) async throws {
+        let token: Int = try session.token().map { (token: Data) -> Int in TestServer.version(token) } ?? 0
+        let page: (changes: [(key: Key, record: Record)], token: Int) = changes(since: token)
+        // Each file a record names, written where a download would leave it, and removed once the page is saved.
+        let folder: URL = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let files: [String: Data] = carriesFiles ? state.withLock { (state: inout State) -> [String: Data] in state.files } : [:]
+        try session.transaction { (batch: Database.Batch) throws -> Void in
+            for change: (key: Key, record: Record) in page.changes {
+                let snapshot: Database.Snapshot = Database.Snapshot(type: change.key.type, id: change.key.id, json: change.record.json, tag: TestServer.tag(change.record.version))
+                var assets: [String: URL] = [:]
+                if !files.isEmpty, let json: String = change.record.json, case .object(let fields) = try JSONRepresentation(parsing: json) {
+                    for (key, value): (String, JSONRepresentation) in fields {
+                        guard case .string(let name) = value, let data: Data = files[name] else { continue }
+                        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                        let file: URL = folder.appending(path: UUID().uuidString)
+                        try data.write(to: file)
+                        assets[key] = file
+                    }
+                }
+                try batch.insert(snapshot, assets: assets)
+            }
+            batch.insert(token: TestServer.tag(page.token))
+        }
+    }
+
+    /// Sends every pending upload and records the answers, and sends again while an answer saved something and a
+    /// change still waits: a change made while an upload whose answer was lost was in flight uploads only once that
+    /// upload is sent again and answered, as an adapter's loop over its pending uploads sends it.
+    func sendChanges(from session: Database.Session) async throws {
+        for _ in 0..<4 {
+            let pending: [Database.Snapshot] = try session.pending()
+            guard !pending.isEmpty else { return }
+            let uploads: [(snapshot: Database.Snapshot, response: Response)] = pending.map { (snapshot: Database.Snapshot) -> (snapshot: Database.Snapshot, response: Response) in
+                (snapshot: snapshot, response: send(snapshot, from: session))
+            }
+            try answer(uploads, in: session)
+            let saved: Bool = uploads.contains { (upload: (snapshot: Database.Snapshot, response: Response)) -> Bool in
+                if case .saved = upload.response { return true } else { return false }
+            }
+            guard saved else { return }
+        }
+    }
 
     /// Every change after `token`, oldest first, and the token that follows them.
     func changes(since token: Int) -> (changes: [(key: Key, record: Record)], token: Int) {
@@ -124,6 +179,34 @@ final class TestServer: Sendable {
             state.records[key] = Record(json: json, version: version, sequence: state.sequence)
             state.saved[upload] = TestServer.tag(version)
             return .saved(tag: TestServer.tag(version))
+        }
+    }
+
+    // MARK: Syncing, as a SyncableServer
+
+    /// Sends `snapshot`, an upload `session` handed out, with the files its assets name when the server
+    /// ``carriesFiles``, and returns the server's answer without recording it.
+    func send(_ snapshot: Database.Snapshot, from session: Database.Session) -> Response {
+        guard let key: UUID = snapshot.upload else { preconditionFailure("Send a snapshot pending(limit:) handed out.") }
+        if carriesFiles {
+            for name: String in snapshot.assets.values {
+                guard let data: Data = try? Data(contentsOf: session.url(forAsset: name)) else { continue }
+                state.withLock { (state: inout State) -> Void in state.files[name] = data }
+            }
+        }
+        return save(type: snapshot.type, id: snapshot.id, json: snapshot.json, expecting: snapshot.tag, key: key)
+    }
+
+    /// Records the server's answers to `uploads` in one transaction of `session`.
+    func answer(_ uploads: [(snapshot: Database.Snapshot, response: Response)], in session: Database.Session) throws {
+        try session.transaction { (batch: Database.Batch) throws -> Void in
+            for (snapshot, response) in uploads {
+                switch response {
+                case .saved(let tag): try batch.insert(snapshot, tag: tag)
+                case .refused(let failure): try batch.insert(snapshot, failure: failure)
+                case .conflict: try batch.insert(conflicted: snapshot)
+                }
+            }
         }
     }
 

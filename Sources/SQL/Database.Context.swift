@@ -56,8 +56,11 @@ extension Database {
         /// Its connection's `schemas` keep each type the app touched here, inferred once and never registered, so
         /// saving knows the type of each table of app drafts.
         let drafts: Database
-        /// The change tokens waiting for ``save()``, keyed by zone, `""` for none; a nil token forgets that zone's.
-        let tokens: Mutex<[String: Data?]> = Mutex([:])
+        /// The change token waiting for ``save()``: nil when none waits, and `.some(nil)` to forget the saved one.
+        let token: Mutex<Data??> = Mutex(nil)
+        /// The `@Asset` files a server's downloads name, waiting for ``save()`` to copy them into the container's
+        /// folder under its write lock: each file's bytes, mapped, by the name its rows hold.
+        let files: Mutex<[String: Data]> = Mutex([:])
         /// A new, empty context for `container`, separate from its ``Database/mainContext``, as
         /// `ModelContext(container)` is: it keeps `container` alive for as long as the context lives.
         ///
@@ -66,8 +69,9 @@ extension Database {
             self.init(container, owner: container)
         }
 
-        /// The main context of `container`, which `container` owns, so it does not keep `container` alive.
-        convenience init(mainOf container: Database) {
+        /// A context `container` owns, its main context or the one its server syncs through, so it does not keep
+        /// `container` alive.
+        convenience init(ownedBy container: Database) {
             self.init(container, owner: nil)
         }
 
@@ -110,7 +114,7 @@ extension Database {
         main.withLock { (main: inout Context?) -> Context in
             if let main { return main }
             // Created on first use.
-            let context: Context = Context(mainOf: self)
+            let context: Context = Context(ownedBy: self)
             main = context
             return context
         }
@@ -164,7 +168,8 @@ extension Database.Context {
         precondition(container.isOpen, "The database is closed.")
         drafts.connection.withLock { (drafts: inout Database.Connection) -> Void in
             drafts.removeAll()
-            tokens.withLock { (tokens: inout [String: Data?]) -> Void in tokens = [:] }
+            token.withLock { (token: inout Data??) -> Void in token = nil }
+            files.withLock { (files: inout [String: Data]) -> Void in files = [:] }
         }
     }
 
@@ -457,12 +462,11 @@ extension Database.Context {
         try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Void in try drafts.insert(draft, into: type) }
     }
 
-    /// Receives `token`, the server's bookmark in its feed of changes for `zone`, or its loss when nil, as when
-    /// CloudKit answers `changeTokenExpired`. On save it is kept in the same transaction as the changes it ends; nil
-    /// `zone` is a feed of the whole database, the same as `""`.
-    func insert(token: Data?, zone: String? = nil) {
+    /// Receives `token`, the server's bookmark in its feed of changes, or its loss when nil, as when CloudKit answers
+    /// `changeTokenExpired`. On save it is kept in the same transaction as the changes it ends.
+    func insert(token: Data?) {
         precondition(container.isOpen, "The database is closed.")
-        // `.some`, so a nil token is kept as a forgetting rather than removing the key.
-        tokens.withLock { (tokens: inout [String: Data?]) -> Void in tokens[zone ?? ""] = .some(token) }
+        // `.some`, so a nil token is kept as a forgetting rather than as nothing waiting.
+        self.token.withLock { (waiting: inout Data??) -> Void in waiting = .some(token) }
     }
 }

@@ -37,8 +37,9 @@ extension Database {
     /// was sent. A refusal is stamped only while the row still holds what was refused; a new server version clears
     /// any failure. A row left with neither `ours` nor `theirs` is removed.
     ///
-    /// Each token is kept in this database's own `_tokens` table, which no type's table can be named, in the same
-    /// transaction as the changes it ends; a nil token forgets its zone's.
+    /// The token is kept in this database's own `_token` table, which no type's table can be named, in the same
+    /// transaction as the changes it ends; a nil token forgets it. The files a server's downloads name are copied into
+    /// ``assetsDirectory`` first, under the write lock, as an app's are.
     ///
     /// All or nothing: on any error nothing is written, the drafts stay, and the error is thrown.
     func save(_ context: Context) throws {
@@ -53,8 +54,9 @@ extension Database {
                 if local != nil, try !drafts.hasLocalDraft(in: table) { local = nil }
                 received.append((table: table, local: local))
             }
-            let tokens: [String: Data?] = context.tokens.withLock { (tokens: inout [String: Data?]) -> [String: Data?] in tokens }
-            guard !received.isEmpty || !tokens.isEmpty else { return }
+            let token: Data?? = context.token.withLock { (token: inout Data??) -> Data?? in token }
+            let files: [String: Data] = context.files.withLock { (files: inout [String: Data]) -> [String: Data] in files }
+            guard !received.isEmpty || token != nil else { return }
 
             // Apply delete rules once every table has merged, including links added in this save.
             var deleted: [Relationship.Endpoint: any Relationship.Model.Type] = [:]
@@ -63,8 +65,11 @@ extension Database {
             do {
                 // Reserve the writer before copying files so another connection opening the store cannot
                 // reclaim them before the rows that name them commit.
-                let copiesFiles: Bool = received.contains { $0.local?.assets != nil }
+                let copiesFiles: Bool = !files.isEmpty || received.contains { $0.local?.assets != nil }
                 try transaction(immediate: copiesFiles) { (connection: inout Connection) throws -> Void in
+                    for (name, data): (String, Data) in files {
+                        try Assets.store(data, named: name, in: assetsDirectory)
+                    }
                     for (table, local): (String, Schema?) in received {
                         let schema: Schema? = local ?? connection.schemas.values.first { (schema: Schema) -> Bool in schema.table == table }
                         if let schema { try connection.register(schema) }
@@ -178,29 +183,29 @@ extension Database {
 
                     try connection.applyDeleteRules(deleted: deleted, released: drafts.released, exclusive: drafts.exclusive)
 
-                    // The tokens, with the changes they end. A nil zone is stored as "", as SQLite would let many NULLs
-                    // share a primary key.
+                    // The token, with the changes it ends, in a table of one row.
                     guard let handle: OpaquePointer = connection.handle else { throw DatabaseError.closed }
-                    for (zone, token): (String, Data?) in tokens {
+                    if let token {
                         let sql: String = token == nil
-                            ? #"DELETE FROM "_tokens" WHERE zone = ?1"#
-                            : #"INSERT INTO "_tokens" (zone, token) VALUES (?1, ?2) ON CONFLICT (zone) DO UPDATE SET token = excluded.token"#
+                            ? #"DELETE FROM "_token""#
+                            : #"INSERT INTO "_token" (id, token) VALUES (1, ?1) ON CONFLICT (id) DO UPDATE SET token = excluded.token"#
                         var compiled: OpaquePointer? = try connection.statement(ifTablesExist: sql)
-                        if compiled == nil {
-                            // Nothing to forget yet.
-                            guard token != nil else { continue }
-                            let create: String = #"CREATE TABLE "_tokens" (zone TEXT PRIMARY KEY NOT NULL, token BLOB NOT NULL) STRICT"#
+                        if compiled == nil, token != nil {
+                            // Nothing to forget yet, when forgetting.
+                            let create: String = #"CREATE TABLE "_token" (id INTEGER PRIMARY KEY CHECK (id = 1), token BLOB NOT NULL) STRICT"#
                             let created: Int32 = sqlite3_exec(handle, create, nil, nil, nil)
                             guard created == SQLITE_OK else { throw DatabaseError(code: created, handle: handle) }
                             compiled = try connection.statement(sql)
                         }
-                        guard let statement: OpaquePointer = compiled else { continue }
-                        defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
-                        var code: Int32 = sqlite3_bind_text(statement, 1, zone, Int32(zone.utf8.count), Database.Connection.transient)
-                        if code == SQLITE_OK, let token { code = Database.Connection.bind(token, to: statement, at: 2) }
-                        guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
-                        let stepped: Int32 = sqlite3_step(statement)
-                        guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
+                        if let statement: OpaquePointer = compiled {
+                            defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
+                            if let token {
+                                let code: Int32 = Database.Connection.bind(token, to: statement, at: 1)
+                                guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
+                            }
+                            let stepped: Int32 = sqlite3_step(statement)
+                            guard stepped == SQLITE_DONE else { throw DatabaseError(code: stepped, handle: handle) }
+                        }
                     }
                 }
             } catch let failure as Failure {
@@ -213,12 +218,13 @@ extension Database {
             }
 
             // Saved: the drafts are done with. A token received on another thread while this saved waits for the
-            // next save, as only the tokens read above were saved.
+            // next save, as only the token read above was saved; so do files named since.
             drafts.removeAll()
-            context.tokens.withLock { (pending: inout [String: Data?]) -> Void in
-                for (zone, token): (String, Data?) in tokens where pending[zone] == .some(token) {
-                    pending.removeValue(forKey: zone)
-                }
+            context.token.withLock { (pending: inout Data??) -> Void in
+                if pending == token { pending = nil }
+            }
+            context.files.withLock { (pending: inout [String: Data]) -> Void in
+                for name: String in files.keys { pending.removeValue(forKey: name) }
             }
         }
     }

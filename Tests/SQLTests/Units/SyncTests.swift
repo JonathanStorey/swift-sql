@@ -563,30 +563,22 @@ import Versioning
 
     // MARK: Tokens
 
-    /// The token kept for `zone`.
-    func token(in zone: String?, in database: Database) throws -> Data? {
-        try Database.Context(database).fetchToken(zone: zone)
+    /// The token kept.
+    func token(in database: Database) throws -> Data? {
+        try Database.Context(database).fetchToken()
     }
 
-    @Test func tokensAreKeptPerZone() throws {
+    @Test func oneTokenIsKeptAndReplaced() throws {
         let database: Database = try Database()
         // None yet: the table does not even exist.
-        #expect(try token(in: nil, in: database) == nil)
-        try receive(in: database) { (context: Database.Context) -> Void in
-            context.insert(token: Data([1]), zone: "Notes")
-            context.insert(token: Data([2]))
-        }
-        #expect(try token(in: "Notes", in: database) == Data([1]))
-        #expect(try token(in: nil, in: database) == Data([2]))
-        #expect(try token(in: "", in: database) == Data([2]))
-        #expect(try token(in: "Other", in: database) == nil)
+        #expect(try token(in: database) == nil)
+        try receive(in: database) { (context: Database.Context) -> Void in context.insert(token: Data([1])) }
+        #expect(try token(in: database) == Data([1]))
         // A newer token replaces the older, and nil forgets it.
-        try receive(in: database) { (context: Database.Context) -> Void in
-            context.insert(token: Data([3]), zone: "Notes")
-            context.insert(token: nil)
-        }
-        #expect(try token(in: "Notes", in: database) == Data([3]))
-        #expect(try token(in: nil, in: database) == nil)
+        try receive(in: database) { (context: Database.Context) -> Void in context.insert(token: Data([3])) }
+        #expect(try token(in: database) == Data([3]))
+        try receive(in: database) { (context: Database.Context) -> Void in context.insert(token: nil) }
+        #expect(try token(in: database) == nil)
     }
 
     @Test func aTokenCommitsAndRollsBackWithItsBatch() throws {
@@ -595,18 +587,18 @@ import Versioning
         #expect(throws: Abandon.self) {
             try receive(in: database) { (context: Database.Context) -> Void in
                 try context.insert(json: try json(original), id: key, tag: Data([1]), type: table)
-                context.insert(token: Data([1]), zone: "Notes")
+                context.insert(token: Data([1]))
                 throw Abandon()
             }
         }
         #expect(try stored(in: database) == nil)
-        #expect(try token(in: "Notes", in: database) == nil)
+        #expect(try token(in: database) == nil)
         try receive(in: database) { (context: Database.Context) -> Void in
             try context.insert(json: try json(original), id: key, tag: Data([1]), type: table)
-            context.insert(token: Data([1]), zone: "Notes")
+            context.insert(token: Data([1]))
         }
         #expect(try stored(in: database) != nil)
-        #expect(try token(in: "Notes", in: database) == Data([1]))
+        #expect(try token(in: database) == Data([1]))
     }
 
     @Test func theTokensTableIsNotATypesTable() throws {
@@ -617,7 +609,7 @@ import Versioning
         #expect(try pending(in: database).count == 1)
         #expect(throws: DatabaseError.self) {
             try receive(in: database) { (context: Database.Context) -> Void in
-                try context.insert(json: "{}", id: key, tag: Data([1]), type: "_tokens")
+                try context.insert(json: "{}", id: key, tag: Data([1]), type: "_token")
             }
         }
     }

@@ -127,7 +127,7 @@ import Versioning
         }
     }
 
-    @Test func readableLimitsAcrossDraftsAndTiedRows() throws {
+    @Test func readableLimitsAcrossDraftsAndTiedRows() async throws {
         let server = TestServer()
         let phone = try TestDevice(server)
         try phone.register()
@@ -137,7 +137,7 @@ import Versioning
         for id in ["d", "e", "f"] {
             server.write(#"{"id":"\#(id)","title":"B","body":"","likes":0}"#, id: id)
         }
-        try phone.pull()
+        try await phone.pull()
         phone.draftDeletion(of: "e")
         phone.draft(Note(id: "g", title: "B"))
         phone.draft(Note(id: "d", title: "C"))
