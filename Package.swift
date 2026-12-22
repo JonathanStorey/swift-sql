@@ -25,7 +25,7 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/swiftlang/swift-syntax", from: "602.0.0"),
-        .package(url: "https://github.com/JonathanStorey/swift-versioning", revision: "09105d31d3649a9a1ba6ab36fa3a2c88d6ccc223"),
+        .package(url: "https://github.com/JonathanStorey/swift-versioning", .upToNextMinor(from: "0.7.1")),
     ],
     targets: [
         .macro(
