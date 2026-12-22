@@ -89,6 +89,8 @@ public final class Database: Sendable {
     /// Tells whoever read a table, such as a view, that a transaction committed to it: see ``changeCounts``.
     let registrar: ObservationRegistrar = ObservationRegistrar()
     /// The key path each table's commits are observed through, built once: see ``observeCommits(to:)``.
+    /// The file's `data_version` when ``noticeOtherConnectionsCommits()`` last looked, nil before.
+    let otherCommits: Mutex<Int64?> = Mutex(nil)
     let commitPaths: Mutex<[String: any KeyPath<Database, Int> & Sendable]> = Mutex([:])
     /// The URI a context attaches this database by, read-only: its file's, or its shared database in memory's.
     let readOnlyURI: String

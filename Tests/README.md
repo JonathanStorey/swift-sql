@@ -241,6 +241,16 @@ later or in reverse, relaunch, a newer app saving a field this one lacks), then 
 - `aFieldOnlyTheNewerAppKnowsSurvivesRandomSyncs(seed:)`: a field written by a newer app version survives every random sync, and its last value wins.
 
 
+## SwiftUI (`SQLUITests`, macOS only)
+
+Views hosted in an `NSHostingView`, laid out after each change, counting body runs.
+
+- `aListShowsTheContextsValuesAndFollowsThem`: `@Records` shows the saved notes and an insert.
+- `anEditToOneRowRedrawsThatRowAlone`: an edit to a note's body redraws its row, not the list or another row.
+- `aRecordShowsTheNewestValue`: `@Record` shows the context's value over the handed one, and follows an edit.
+- `aViewWithoutADatabaseShowsNothing`: with no context in the environment, a list is empty.
+- `openingTheSameFileTwiceSharesOneDatabase`: two `database(at:)` modifiers for one file open it once.
+
 ## Unit suites (`Units`)
 
 - `AssetTests`: The `@Asset` wrapper: files for set bytes, coding the URL, the `x-asset` schema, asset names, merging by name or by bytes, and counting the versions that name each file.

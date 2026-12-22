@@ -215,6 +215,37 @@ view model, a test, or anywhere else:
 alone. A `Database.Record` shows the context's value with the handed value's id, and setting it drafts the change
 unless it is what it shows.
 
+## SwiftUI
+
+The `SQLUI` library adds what only SwiftUI has. It builds empty on Linux, and `SQL` never imports SwiftUI.
+
+```swift
+import SQLUI
+
+WindowGroup {
+    NoteList()
+        .database(server: MyServer())   // opens Database.defaultURL once, saves when inactive, syncs
+}
+
+struct NoteList: View {
+    @Records(sortedBy: [SortDescriptor(\.title)]) private var notes: [Note]
+
+    var body: some View {
+        List {
+            ForEach($notes) { $note in TextField("Title", text: $note.title) }
+                .onDelete { $notes.delete(atOffsets: $0) }
+        }
+        .refreshable { try? await $notes.context.refresh() }
+    }
+}
+```
+
+`@Records` and `@Record` take the context from the environment and hold a `Database.Records` or `Database.Record`.
+`ForEach($notes)` hands each row a binding that edits its note as a draft, and an edit redraws that row alone.
+`.database(_:)` and `.databaseContext(_:)` put a database's main context, or another context, in the environment, and
+`onDatabaseError(perform:)` hears an autosave or autosync that failed. When the file cannot open, `onSetup` hears the
+error and the views show nothing, rather than keeping changes in memory that would be lost.
+
 ## When a save cannot merge
 
 A save merges each draft with the value it was made from and the database's current value. Most changes merge without

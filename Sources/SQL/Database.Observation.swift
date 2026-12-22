@@ -3,7 +3,7 @@ import SQLite3
 #else
 import CSQLite
 #endif
-import Foundation
+package import Foundation
 public import Observation
 import Synchronization
 package import Versioning
@@ -165,5 +165,44 @@ extension Database.Context {
             try PredicateSQL(predicate, on: Database.Connection.document).related
         } ?? []
         return [.table(Database.tableName(for: type))] + related.map { (type: any Relationship.Model.Type) -> Dependency in .table(Database.tableName(for: type)) }
+    }
+}
+
+extension Database {
+    /// Tells whoever read any table that another connection may have written it, when one committed to the file
+    /// since the last call, such as an app extension or a widget: what an app calls as it becomes active. The first
+    /// call only notes where the file stands.
+    package func noticeOtherConnectionsCommits() {
+        let tables: Set<String> = connection.withLock { (connection: inout Connection) -> Set<String> in
+            guard let version: Int64 = try? connection.dataVersion(of: "main") else { return [] }
+            let previous: Int64? = otherCommits.withLock { (seen: inout Int64?) -> Int64? in
+                defer { seen = version }
+                return seen
+            }
+            guard let previous, previous != version, let tables: [String] = try? connection.tables() else { return [] }
+            changeCounts.withLock { (counts: inout [String: Int]) -> Void in
+                for table: String in tables { counts[table, default: 0] += 1 }
+            }
+            return Set(tables)
+        }
+        if !tables.isEmpty { notifyCommits(to: tables) }
+    }
+}
+
+extension Database.Context {
+    /// What a list fetch of `type` with `predicate` and `sort` runs, as text: its table, its condition and each
+    /// constant it binds, and each sort's SQL, equal for two that read the same values in the same order, so a view
+    /// that makes its query again on every update keeps what it read. Nil when SQLite cannot run it.
+    package func key<T: Codable & Identifiable & SendableMetatype>(of type: T.Type, where predicate: Predicate<T>?, sortedBy sort: [SortDescriptor<T>]) -> [String]? {
+        guard let condition: PredicateSQL? = try? predicate.map({ (predicate: Predicate<T>) throws -> PredicateSQL in try PredicateSQL(predicate, on: Database.Connection.document) }) else {
+            return nil
+        }
+        var key: [String] = [Database.tableName(for: type), condition?.condition ?? ""]
+        key += condition?.arguments.map { (argument: any Sendable) -> String in String(describing: argument) } ?? []
+        for descriptor: SortDescriptor<T> in sort {
+            guard let term: String = descriptor.sql(on: Database.Connection.document) else { return nil }
+            key.append(term)
+        }
+        return key
     }
 }
