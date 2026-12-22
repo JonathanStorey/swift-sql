@@ -615,6 +615,70 @@ struct Benchmarks {
         #expect(sink > 0)
     }
 
+    // MARK: Watching
+
+    /// Times a list a view keeps, `Database.Records`, over 10,000 notes in memory showing the first 50 by title, as a
+    /// user types into one note:
+    /// - reading it again with nothing changed;
+    /// - a keystroke in a shown note's body, which no list reads: the draft, then the read, which reads that note alone;
+    /// - a keystroke in its title, which the list sorts by: the draft, then the read, which runs the page again;
+    /// - the draft alone, in a table a list reads and in one no list reads, for the cost of telling the list.
+    @Test func watchNotes() throws {
+        let count: Int = 10_000
+        let database: Database = try Database()
+        let seeding: Database.Context = Database.Context(database)
+        for index: Int in 0..<count { seeding.insert(Note(id: "n\(index)", title: "Note \(100_000 + index)")) }
+        try seeding.save()
+        let context: Database.Context = Database.Context(database)
+        let notes: Database.Records<Note> = Database.Records(in: context, sortedBy: [SortDescriptor(\Note.title)], batchSize: 50)
+        var sink: Int = 0
+        let first: Double = nanoseconds(20) {
+            sink &+= Database.Records<Note>(in: context, sortedBy: [SortDescriptor(\Note.title)], batchSize: 50).wrappedValue.count
+        }
+        sink &+= notes.wrappedValue.count
+        let unchanged: Double = nanoseconds(1_000) { sink &+= notes.wrappedValue.count }
+        var typed: Note = Note(id: "n3", title: "Note 100003")
+        var keystrokes: Int = 0
+        let body: Double = nanoseconds(1_000) {
+            keystrokes += 1
+            typed.body = "Body \(keystrokes)"
+            context.insert(typed)
+            sink &+= notes.wrappedValue.count
+        }
+        let title: Double = nanoseconds(200) {
+            keystrokes += 1
+            typed.title = "Note 100003 \(keystrokes)"
+            context.insert(typed)
+            sink &+= notes.wrappedValue.count
+        }
+        let watchedDraft: Double = nanoseconds(1_000) {
+            keystrokes += 1
+            typed.title = "Note 100003 \(keystrokes)"
+            context.insert(typed)
+        }
+        let unwatched: Database.Context = Database.Context(database)
+        let unwatchedDraft: Double = nanoseconds(1_000) {
+            keystrokes += 1
+            typed.title = "Note 100003 \(keystrokes)"
+            unwatched.insert(typed)
+        }
+        print("""
+            Watch Notes, \(count) rows in memory, the first 50 by title, best of 5
+              First read                     \(Int((first / 1_000).rounded())) µs
+              Read with nothing changed      \(Int(unchanged.rounded())) ns
+              Keystroke in a body, then read \(Int((body / 1_000).rounded())) µs
+              Keystroke in a title, then read \(Int((title / 1_000).rounded())) µs
+              The keystroke's draft alone    \(Int((watchedDraft / 1_000).rounded())) µs a list reads its table, \(Int((unwatchedDraft / 1_000).rounded())) µs none does
+            """)
+        Benchmark.check("Watch Notes: first read", nanoseconds: first)
+        Benchmark.check("Watch Notes: read with nothing changed", nanoseconds: unchanged)
+        Benchmark.check("Watch Notes: keystroke in a body, then read", nanoseconds: body)
+        Benchmark.check("Watch Notes: keystroke in a title, then read", nanoseconds: title)
+        Benchmark.check("Watch Notes: draft in a watched table", nanoseconds: watchedDraft)
+        Benchmark.check("Watch Notes: draft in an unwatched table", nanoseconds: unwatchedDraft)
+        #expect(sink > 0)
+    }
+
     // MARK: Overheads
 
     /// `@Asset` on a 1,000-row file, each row with its own 1 KiB file:

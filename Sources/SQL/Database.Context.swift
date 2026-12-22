@@ -4,7 +4,9 @@ import SQLite3
 import CSQLite
 #endif
 public import Foundation
+import Observation
 import Synchronization
+import Versioning
 
 extension Database {
     /// A scratchpad of uncommitted changes to a database, as SwiftData's `ModelContext` is to its container.
@@ -68,6 +70,10 @@ extension Database {
         let transactions: Mutex<UInt64> = Mutex(0)
         let running: Atomic<UInt64> = Atomic(0)
         let runningThread: Atomic<UInt> = Atomic(0)
+        /// Tells whoever read through the context, such as a view, that what it read changed: see ``Dependency``.
+        let registrar: ObservationRegistrar = ObservationRegistrar()
+        /// The key path each dependency is observed through, built once.
+        let paths: Mutex<[Dependency: any KeyPath<Database.Context, Int> & Sendable]> = Mutex([:])
         /// A new, empty context for `container`, separate from its ``Database/mainContext``, as
         /// `ModelContext(container)` is: it keeps `container` alive for as long as the context lives.
         ///
@@ -166,7 +172,13 @@ extension Database.Context {
     /// deleting again.
     public func save() throws {
         try requireOpen()
+        let hadChanges: Bool = drafts.connection.withLock { (drafts: inout Database.Connection) -> Bool in !drafts.changed.isEmpty }
         try container.save(self)
+        // What the drafts showed is now committed, which tells their readers; only whether any wait is new.
+        if hadChanges {
+            drafts.connection.withLock { (drafts: inout Database.Connection) -> Void in drafts.move([.drafts]) }
+            notify([.drafts])
+        }
     }
 
     /// Brings the server's changes, and sends the database's, through its ``Database/sync()``: what a list's
@@ -188,11 +200,16 @@ extension Database.Context {
     ///
     /// The drafts are in memory, so this works on a closed database too.
     public func rollback() {
-        drafts.connection.withLock { (drafts: inout Database.Connection) -> Void in
+        let dropped: [Dependency] = drafts.connection.withLock { (drafts: inout Database.Connection) -> [Dependency] in
+            // Each table that held drafts shows the container's values again.
+            let dropped: [Dependency] = drafts.changed.isEmpty ? [] : drafts.changed.map(Dependency.table) + [.drafts]
             drafts.removeAll()
+            drafts.move(dropped)
             token.withLock { (token: inout Data??) -> Void in token = nil }
             files.withLock { (files: inout [String: Data]) -> Void in files = [:] }
+            return dropped
         }
+        notify(dropped)
     }
 
     // MARK: The app's changes
@@ -253,6 +270,7 @@ extension Database.Context {
     public func fetch<T: Codable & Identifiable & SendableMetatype>(_ type: T.Type, id: T.ID) throws -> T? where T.ID: Encodable {
         try requireOpen()
         let key: Database.Row.ID = Database.Row.ID(key: id, of: type)
+        observe(.row(Database.tableName(for: type), id: key))
         let decoded: T? = try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> T? in
             let schema: Database.Schema = drafts.draftSchema(for: type)
 
@@ -283,6 +301,7 @@ extension Database.Context {
     public func failure<T: Codable & Identifiable & SendableMetatype>(of type: T.Type, id: T.ID) throws -> Database.Failure? where T.ID: Encodable {
         try requireOpen()
         let key: Database.Row.ID = Database.Row.ID(key: id, of: type)
+        observe(.row(Database.tableName(for: type), id: key))
         return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Database.Failure? in
             let schema: Database.Schema = drafts.draftSchema(for: type)
             if drafts.changed.contains(schema.table), let failure: Database.Failure = try drafts.fetch(id: key, in: schema.table)?.failure {
@@ -342,11 +361,23 @@ extension Database.Context {
             columns.append(ordering)
         }
         container.index(columns, on: Database.tableName(for: type))
+        // What the list depends on: its table, the keys its predicate and sort read, and every related table.
+        var keys: Set<String>? = condition.map { (condition: PredicateSQL) -> Set<String>? in condition.keys } ?? []
+        for descriptor: SortDescriptor<T> in sort {
+            guard let keyPath = descriptor.keyPath, case .key(let key)? = JSONRepresentation.Path(keyPath: keyPath)?.first else {
+                keys = nil
+                break
+            }
+            keys?.insert(key)
+        }
+        observe(.table(Database.tableName(for: type)))
+        for related in condition?.related ?? [] { observe(.table(Database.tableName(for: related))) }
         return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> [T] in
             // One snapshot of the container for server merges and the query, so both read the same commit.
             try drafts.snapshot { (drafts: inout Database.Connection) throws -> [T] in
-                for related in condition?.related ?? [] { _ = try update(related, drafts: &drafts) }
+                for related in condition?.related ?? [] { drafts.watch(nil, in: try update(related, drafts: &drafts)) }
                 let table: String = try update(type, drafts: &drafts)
+                drafts.watch(keys, in: table)
                 return try drafts.fetch(type, in: table, where: condition, orderedBy: order, limit: limit)
             }
         }
@@ -366,10 +397,15 @@ extension Database.Context {
         // As in `fetch(_:where:sortedBy:limit:)`.
         let condition: PredicateSQL? = try predicate.map { (predicate: Predicate<T>) throws -> PredicateSQL in try PredicateSQL(predicate, on: Database.Connection.document) }
         container.index((condition?.equalities ?? []) + (condition?.orderings.prefix(1) ?? []), on: Database.tableName(for: type))
+        // As in `fetch(_:where:sortedBy:limit:)`.
+        let keys: Set<String>? = condition.map { (condition: PredicateSQL) -> Set<String>? in condition.keys } ?? []
+        observe(.table(Database.tableName(for: type)))
+        for related in condition?.related ?? [] { observe(.table(Database.tableName(for: related))) }
         return try drafts.connection.withLock { (drafts: inout Database.Connection) throws -> Int in
             try drafts.snapshot { (drafts: inout Database.Connection) throws -> Int in
-                for related in condition?.related ?? [] { _ = try update(related, drafts: &drafts) }
+                for related in condition?.related ?? [] { drafts.watch(nil, in: try update(related, drafts: &drafts)) }
                 let table: String = try update(type, drafts: &drafts)
+                drafts.watch(keys, in: table)
                 return try drafts.count(in: table, where: condition)
             }
         }
@@ -391,23 +427,40 @@ extension Database.Context {
     /// Keeps `ours`, a value of `type` or a ``Database/Row/tombstone``, as the draft for `id`: the one write behind
     /// ``insert(_:)`` and ``delete(_:id:)``. The first touch of `id` keeps the container's value as `base`.
     private func insert<T: Codable & SendableMetatype>(ours: Data, id: Database.Row.ID, as type: T.Type) {
-        drafts.connection.withLock { (drafts: inout Database.Connection) -> Void in
+        let changes: [Dependency] = drafts.connection.withLock { (drafts: inout Database.Connection) -> [Dependency] in
             do {
                 // As in `fetch(_:id:)`.
                 let schema: Database.Schema = drafts.draftSchema(for: type)
+                let table: String = schema.table
                 let now: Date = Date()
+                let new: Data? = ours == Database.Row.tombstone ? nil : ours
+                // Who hears of the draft: readers of the value, of whether anything is unsaved when this is the first
+                // draft, and of the table's lists when it changes what they return.
+                var changes: [Dependency] = drafts.changed.isEmpty ? [.row(table, id: id), .drafts] : [.row(table, id: id)]
                 // A draft already kept: only its value changes, in one statement. A table with no drafts holds none.
-                if drafts.changed.contains(schema.table), try drafts.update(ours: ours, modified: now, id: id, in: schema.table) { return }
+                if drafts.changed.contains(table) {
+                    // What it showed, read only when a list here may change with it.
+                    let old: Data?? = drafts.watched[table] == nil ? .none : .some(try drafts.fetch(id: id, in: table)?.value)
+                    if try drafts.update(ours: ours, modified: now, id: id, in: table) {
+                        if let old, try drafts.changesLists(of: table, from: old, to: new) { changes.append(.table(table)) }
+                        drafts.move(changes)
+                        return changes
+                    }
+                }
                 // Capture resolved bytes, including any fields the app's decoder did not consume.
-                let stored: Database.Row? = try drafts.fetch(id: id, in: schema.table, of: "container")?.resolved(using: schema)
+                let stored: Database.Row? = try drafts.fetch(id: id, in: table, of: "container")?.resolved(using: schema)
                 let draft: Database.Row = Database.Row(id: id, schema: stored?.value == nil ? nil : stored?.schema, modified: now, ours: ours, base: stored?.value)
-                try drafts.insert(draft, into: schema.table)
+                try drafts.insert(draft, into: table)
+                if try drafts.changesLists(of: table, from: stored?.value, to: new) { changes.append(.table(table)) }
+                drafts.move(changes)
+                return changes
             } catch {
                 // The drafts live in memory, and the container is read without a lock to wait on: only a closed or
                 // failing database, or running out of memory, fails them.
                 preconditionFailure("A context could not keep a draft: \(error)")
             }
         }
+        notify(changes)
     }
 
     // MARK: Receiving from a server

@@ -64,6 +64,9 @@ struct PredicateSQL {
     private(set) var equalities: [String] = []
     /// The stored values the predicate orders against a constant at its top, with `<` and its kin, as ``equalities``.
     private(set) var orderings: [String] = []
+    /// The top-level keys of the predicate's own value that it reads, or nil when it reads the whole value: what a list
+    /// fetch depends on, so an edit to another key leaves the list alone. A relationship's values are in ``related``.
+    private(set) var keys: Set<String>? = []
     /// The predicate's own variable, whose stored values an index can keep.
     private let variable: PredicateExpressions.VariableID
     /// The SQL of each stored value of the predicate's own value read so far, by key path: finding a key path's place
@@ -90,7 +93,8 @@ struct PredicateSQL {
                 }
             },
             prefix: [],
-            document: document
+            document: document,
+            own: true
         )
         condition = try terms(of: predicate.expression).joined(separator: " AND ")
     }
@@ -106,6 +110,9 @@ extension PredicateSQL {
         let prefix: JSONRepresentation.Path
         /// The SQL holding the variable's value: the row's JSONB, or an element `json_each` reads.
         let document: String
+        /// Whether the variable's value is in the predicate's own value, whose ``PredicateSQL/keys`` a read adds to,
+        /// rather than in a related value.
+        var own: Bool = false
     }
 
     /// A stored value an expression reads: the variable it starts from, and the key path from that variable's value.
@@ -187,10 +194,13 @@ extension PredicateSQL {
     }
 
     /// Where `read`'s value is stored: its variable's scope, and its path within the variable's value.
-    fileprivate func stored(_ read: Read) throws -> (scope: Scope, path: JSONRepresentation.Path) {
+    fileprivate mutating func stored(_ read: Read) throws -> (scope: Scope, path: JSONRepresentation.Path) {
         guard let scope: Scope = scopes[read.variable], let path: JSONRepresentation.Path = scope.path(read.keyPath),
               path.starts(with: scope.prefix) else {
             throw unsupported(because: "reads \(type(of: read.keyPath).valueType) of \(type(of: read.keyPath).rootType), which is not stored")
+        }
+        if scope.own {
+            if case .key(let key)? = path.first { keys?.insert(key) } else { keys = nil }
         }
         return (scope, JSONRepresentation.Path(path.dropFirst(scope.prefix.count)))
     }
@@ -376,7 +386,8 @@ extension PredicateSQL {
         scopes[variable] = Scope(
             path: { (keyPath: AnyKeyPath) -> JSONRepresentation.Path? in first.appending(path: keyPath).flatMap(parent) },
             prefix: prefix,
-            document: "\(alias).value"
+            document: "\(alias).value",
+            own: scope.own
         )
         let met: String = try withoutUnwrapping { (query: inout PredicateSQL) throws -> String in try query.condition(of: test) }
         return all
@@ -909,7 +920,8 @@ extension PredicateExpressions.OptionalFlatMap: SQLExpression {
                     .flatMap(parent)
             },
             prefix: scope.prefix,
-            document: scope.document
+            document: scope.document,
+            own: scope.own
         )
         return wrapped
     }

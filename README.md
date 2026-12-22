@@ -188,7 +188,32 @@ try background.save()
 Each context keeps its own drafts, so two contexts can edit the same value. Changes to different fields both survive,
 and where both changed the same field, the later save wins.
 
-`rollback()` drops every draft a context holds.
+`rollback()` drops every draft a context holds, and `hasChanges` says whether any wait.
+
+## Watching values
+
+Every read through a context tells its reader when what it read changes, through Observation, which ships with Swift
+on every platform: a SwiftUI view's body, `withObservationTracking`, and `Observations` hear it alike. A list hears of
+values added or removed and of edits to the keys its predicate and sort read, a value read by id hears of its own
+changes, and every read hears of commits to its table, such as another context's save or the server's.
+
+`Database.Records` and `Database.Record` keep a list or one value up to date, reading again only what changed, in a
+view model, a test, or anywhere else:
+
+```swift
+@Observable final class NoteList {
+    @ObservationIgnored @Database.Records var notes: [Note]
+
+    init(context: Database.Context) {
+        _notes = Database.Records(in: context, sortedBy: [SortDescriptor(\.title)], batchSize: 50)
+    }
+}
+```
+
+`$notes` is the list's collection, with `totalCount`, `loadMore()`, `insert(_:)` and `delete(atOffsets:)`. Reading
+`notes` depends on each value too, and reading `$notes` on the list alone, so a row that reads its own value redraws
+alone. A `Database.Record` shows the context's value with the handed value's id, and setting it drafts the change
+unless it is what it shows.
 
 ## When a save cannot merge
 

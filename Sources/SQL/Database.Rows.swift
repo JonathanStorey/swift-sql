@@ -34,7 +34,8 @@ extension Database {
     /// it again.
     ///
     /// After the commit, the ``changeCounts`` of every table the transaction wrote move by one, still inside the lock,
-    /// so counts move in the order transactions commit.
+    /// so counts move in the order transactions commit. Once the lock is released, whoever read those tables through
+    /// Observation, such as a view, hears of it.
     ///
     /// The transaction is deferred, SQLite's default: it takes no lock until it first reads, and SQLite's write lock
     /// only when it first writes, so a transaction that only reads never blocks another connection's writer. One
@@ -44,7 +45,10 @@ extension Database {
     /// does, so no other process's open removes them before the rows naming them commit. `R` is `Sendable` because
     /// `Mutex.withLock(_:)` sends its result out of the lock.
     func transaction<R: Sendable>(immediate: Bool = false, _ body: (inout Connection) throws -> R) throws -> R {
-        try connection.withLock { (connection: inout Connection) throws -> R in
+        // The tables the transaction wrote, whose readers hear of it once the lock is released.
+        var written: Set<String> = []
+        defer { if !written.isEmpty { notifyCommits(to: written) } }
+        return try connection.withLock { (connection: inout Connection) throws -> R in
             guard let handle: OpaquePointer = connection.handle else { throw DatabaseError.closed }
             // Prepared once and kept, as every other statement is, so neither is parsed again per transaction.
             let begin: OpaquePointer = try connection.statement(immediate ? "BEGIN IMMEDIATE" : "BEGIN")
@@ -65,6 +69,7 @@ extension Database {
                 if let commitError { throw commitError }
                 if !connection.changed.isEmpty {
                     let changed: Set<String> = connection.changed
+                    written = changed
                     connection.changed.removeAll(keepingCapacity: true)
                     changeCounts.withLock { (counts: inout [String: Int]) -> Void in
                         for table: String in changed { counts[table, default: 0] += 1 }
